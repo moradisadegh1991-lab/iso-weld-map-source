@@ -1,7 +1,7 @@
 "use client";
 import { DUTY_PLANNING_FORMS } from "../../lib/eps/duty-forms.mjs";
 import InheritedStructure from "../contracts/InheritedStructure";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { usePlatform, useProjectData } from "../../lib/client/platform.mjs";
 import { useConfirm } from "../ui/ConfirmDialog";
 import Fold from "../../components/ui/Fold";
@@ -29,7 +29,7 @@ const blankDuty = { id: null, code: "", name: "", description: "", permissions: 
 export default function ReportSetup({ rolesOnly = false }) {
   const { projectId, contractId, call, reload: reloadShell } = usePlatform();
   const { t: tr, L } = usePrefs();
-  const { data, error, reload } = useProjectData((id) => `/api/report-setup?projectId=${id}&trees=1`, []);
+  const { data, error, reload } = useProjectData((id) => `/api/report-setup?projectId=${id}&trees=1${contractId ? `&contractId=${contractId}` : ""}`, [contractId]);
   const [msg, setMsg] = useState(null);
   const [ok, setOk] = useState(null);
   // a form's designer arrives from the forms page with ?type=ID: its workflow opens
@@ -43,6 +43,7 @@ export default function ReportSetup({ rolesOnly = false }) {
   const [dutyTab, setDutyTab] = useState("users");
   const shared = useProjectData((id) => rolesOnly && contractId ? `/api/org?projectId=${id}&contractId=${contractId}&inherited=roles` : null, [rolesOnly, contractId]);
   const [sharedSelection, setSharedSelection] = useState(null);
+  const [sharedDutyKey, setSharedDutyKey] = useState(null);
   const [confirm, confirmation] = useConfirm();
   const ask = (title) => confirm({ title, badge: "", confirmLabel: tr("tk.yes"), cancelLabel: tr("common.cancel") });
 
@@ -67,34 +68,33 @@ export default function ReportSetup({ rolesOnly = false }) {
 
   if (rolesOnly) {
     if (!may.duties) return null;
-    const localRoleIds = new Set(roleId ? [roleId] : []);
-    const collect = (id) => {
-      for (const role of data.roles.filter((r) => r.contract_id === contractId &&
-        (r.parent_id === id || !r.parent_id && r.stakeholder_id === id))) {
-        localRoleIds.add(role.id);
-        collect(role.id);
+    const roleDuties = data.duties.filter((d) => (d.roleId || null) === roleId);
+    const sharedParty = shared.data?.rows.find((row) => row.key === sharedSelection?.partyId);
+    function findNode(nodes, key) {
+      for (const node of nodes) {
+        if (node.key === key) return node;
+        const nested = findNode(node.children, key);
+        if (nested) return nested;
       }
-    };
-    if (roleId) collect(roleId);
-    const roleDuties = data.duties.filter((d) => roleId ? localRoleIds.has(d.roleId) : !d.roleId);
-    const sharedDuties = (nodes) => nodes.flatMap((n) => [
-      ...(n.kind === "duty" ? [n] : []), ...sharedDuties(n.children || []),
-    ]);
-    const inheritedDuties = sharedDuties(sharedSelection ? [sharedSelection] :
-      shared.data?.rows.find((p) => p.key === roleId)?.children || []);
+      return null;
+    }
+    const sharedRole = sharedParty && findNode(sharedParty.children, sharedSelection.key);
+    const inheritedDuties = sharedRole?.children.filter((node) => node.kind === "duty") || [];
+    const sharedDuty = inheritedDuties.find((duty) => duty.key === sharedDutyKey);
     async function changeLink(stakeholderId, fields) {
       setMsg(null);
       try {
         await call("/api/org", { method: "POST", body: JSON.stringify({
           projectId, contractId, stakeholderId, kind: "share-extension", category: "roles", ...fields,
         }) });
-        await shared.reload();
-      } catch (failure) { setMsg(failure.message); }
+        await Promise.all([shared.reload(), reload()]);
+        return true;
+      } catch (failure) { setMsg(failure.message); return false; }
     }
     const editingRole = data.roles.find(r=>r.id === (nd.roleId ?? roleId));
     const party = data.stakeholders.find(s=>s.id === editingRole?.stakeholder_id);
-    const allowedForms = new Set(data.types.filter(t=>(!t.form_contract_id || t.form_contract_id === contractId) &&
-      (!t.form_company_id || t.form_company_id === party?.company_id)).map(t=>"/forms/"+t.code));
+    const allowedForms = new Set((data.catalogForms || []).filter(t => (!t.form_contract_id || t.form_contract_id === contractId) &&
+      (!t.form_company_id || t.form_company_id === party?.company_id)).map(t => "/forms/" + t.code));
     const dutyCatalog = data.tileCatalog.map(g=>({...g,sections:g.sections.map(s=>({...s,
       tiles:s.tiles.filter(t=>!t.href.startsWith("/forms/") || allowedForms.has(t.href))}))}));
     const currentDuty = roleDuties.find((d) => d.id === dutyId);
@@ -113,6 +113,7 @@ export default function ReportSetup({ rolesOnly = false }) {
         selected={sharedSelection?.id || roleId} onSelect={(id, inheritedNode) => {
           const localDuty = data.duties.find((duty) => duty.id === id);
           setSharedSelection(inheritedNode || null);
+          setSharedDutyKey(null);
           setRoleId(localDuty ? localDuty.roleId : id);
           setDutyTab("users");
           if (localDuty) chooseDuty(localDuty);
@@ -120,7 +121,16 @@ export default function ReportSetup({ rolesOnly = false }) {
         }} />
       {inheritedDuties.length > 0 && <section className="card">
         <h2>وظایف زیرمجموعهٔ نقش</h2>
-        <ul>{inheritedDuties.map((duty) => <li key={duty.key}>{duty.label} {!duty.localId && <small className="err">(اشتراکی)</small>}</li>)}</ul>
+        <ul>{inheritedDuties.map((duty) => <li key={duty.key}>
+          <button type="button" className="link" aria-pressed={sharedDutyKey === duty.key} onClick={() => {
+            setDutyTab("users");
+            const local = data.duties.find((d) => d.id === duty.localKey);
+            if (local) { setSharedSelection(null); setRoleId(local.roleId); chooseDuty(local); }
+            else setSharedDutyKey(duty.key);
+          }}>{duty.label}</button> {!duty.localId && <small className="err">(اشتراکی)</small>}
+          {duty.localId && <button type="button" className="btn ghost sm"
+            onClick={() => changeLink(sharedParty.key, { removeId: duty.localId })}>حذف پیوند محلی</button>}
+        </li>)}</ul>
       </section>}
       {!sharedSelection && (
         <div className="card" data-duties>
@@ -190,7 +200,18 @@ export default function ReportSetup({ rolesOnly = false }) {
       {dutyTab === "users" && <div className="card" data-duty-members>
         {currentDuty
           ? <Holders key={currentDuty.id} duty={currentDuty} appointments={data.appointments.filter(a=>!party || party.company_id === a.company_id)} users={data.users} post={post} ask={ask} />
-          : <p className="empty-note">{tr("rs.pickDuty")}</p>}
+          : sharedDuty ? <>
+            <h3>{sharedDuty.label} <small className="err">(اشتراکی)</small></h3>
+            <ul>{sharedDuty.children.filter((node) => node.kind === "user").map((user) => <li key={user.key}>
+              {user.label} {user.localId ? <button type="button" className="btn ghost sm"
+                onClick={() => changeLink(sharedParty.key, { removeId: user.localId })}>حذف پیوند محلی</button> : <small className="err">(اشتراکی)</small>}
+            </li>)}</ul>
+            {!!sharedDuty.choices?.length && <label>الصاق کاربر محلی <select value="" onChange={(e) => {
+              if (e.target.value) changeLink(sharedParty.key, { parentKey: sharedDuty.key, localKey: e.target.value });
+            }}>
+              <option value="">انتخاب کاربر</option>{sharedDuty.choices.map((user) => <option key={user.key} value={user.key}>{user.label}</option>)}
+            </select></label>}
+          </> : <p className="empty-note">{tr("rs.pickDuty")}</p>}
       </div>}
       {dutyTab === "rights" && !currentDuty && <p className="empty-note">{tr("rs.pickDuty")}</p>}
       {dutyTab === "rights" && currentDuty && nd.id===currentDuty.id && <section className="card"><h2>سطح دسترسی وظیفه · {currentDuty.name}</h2>
@@ -449,6 +470,22 @@ function RenameNode({ kind, node, post }) {
 
 function Workflow({ wf, data, post, perm, tr }) {
   const { L } = usePrefs();
+  const [stageId, setStageId] = useState(null);
+  const [reordering, setReordering] = useState(false);
+  const dragging = useRef(null);
+  const selectedStage = wf.stageList.find((stage) => stage.id === stageId) || wf.stageList[0];
+  async function moveStage(sourceId, targetId) {
+    if (!sourceId || sourceId === targetId || reordering) return;
+    const ids = wf.stageList.map((stage) => stage.id);
+    const target = ids.indexOf(targetId);
+    const source = ids.indexOf(sourceId);
+    if (target < 0 || source < 0) return;
+    ids.splice(source, 1);
+    ids.splice(target, 0, sourceId);
+    setReordering(true);
+    try { await post({ kind: "stage-order", workflowId: wf.id, stageIds: ids }); }
+    finally { setReordering(false); }
+  }
   const [ns, setNs] = useState({ seq: "", name: "" });
   const [ng, setNg] = useState({});        // per stage: { seq, name, title, description }
   const [nm, setNm] = useState({});        // per group: { userId, permissions[] }
@@ -466,8 +503,24 @@ function Workflow({ wf, data, post, perm, tr }) {
         <p className="sm muted">{wf.forms.length ? tr("rs.followedBy", { forms: wf.forms.map((f) => `${f.code} ${f.name}`).join(tr("c.sep")) }) : tr("rs.followedByNone")}</p>
         {reports > 0 && <p className="muted sm">{tr("rs.hasReports", { n: reports })}</p>}
         {wf.stageList.length === 0 && <p className="empty-note">{tr("rs.noStages")}</p>}
-        {wf.stageList.map((st) => (
-          <div className="stagebox" key={st.id}>
+        <div className="ptabs" dir="ltr" role="tablist" aria-label={tr("rs.workflowStages")} style={{ overflowX: "auto", flexWrap: "nowrap" }}>
+          {wf.stageList.map((stage) => <div key={stage.id} data-stage-tile={stage.id} style={{ flexShrink: 0 }}
+            onDragOver={(e) => { if (dragging.current) e.preventDefault(); }}
+            onDrop={(e) => { if (dragging.current) { e.preventDefault(); moveStage(dragging.current, stage.id); dragging.current = null; } }}>
+            <span data-stage-grip draggable={!reordering} aria-hidden="true" style={{ cursor: "grab", paddingInline: 4 }}
+              onDragStart={(e) => { dragging.current = stage.id; e.dataTransfer.setData("text/plain", stage.id); }}
+              onDragEnd={() => { dragging.current = null; }}>⠿</span>
+            <button type="button" role="tab" aria-selected={selectedStage?.id === stage.id} onClick={() => setStageId(stage.id)}
+              onKeyDown={(e) => {
+                if (!(e.ctrlKey || e.metaKey) || !["ArrowLeft", "ArrowRight"].includes(e.key)) return;
+                e.preventDefault();
+                const index = wf.stageList.indexOf(stage) + (e.key === "ArrowLeft" ? -1 : 1);
+                moveStage(stage.id, wf.stageList[index]?.id);
+              }}>{stage.seq}. <bdi>{stage.name}</bdi></button>
+          </div>)}
+        </div>
+        {selectedStage && [selectedStage].map((st) => (
+          <div className="stagebox" role="tabpanel" key={st.id}>
             <h3>{tr("rs.stage", { seq: st.seq, name: st.name })}
               {reports === 0 && <button className="btn ghost sm" type="button" style={{ marginInlineStart: 8 }}
                 onClick={() => post({ kind: "stage-remove", stageId: st.id })}>{tr("rs.removeStage")}</button>}</h3>
@@ -590,8 +643,9 @@ function GroupDuties({ g, wf, data, post, perm, tr, secName }) {
   const fresh = { dutyId: "", permissions: [], reviewDays: "", pages: [], scope: [] };
   const [f, setF] = useState(fresh);
   const [open, setOpen] = useState(false);
+  const [rightsOpen, setRightsOpen] = useState(false);
   const duty = data.duties.find((d) => d.id === f.dutyId);
-  const edit = (d) => { setF({ dutyId: d.dutyId, permissions: d.permissions, reviewDays: d.reviewDays || "", pages: d.pages, scope: d.scope }); setOpen(true); };
+  const edit = (d) => { setF({ dutyId: d.dutyId, permissions: d.permissions, reviewDays: d.reviewDays || "", pages: d.pages, scope: d.scope }); setOpen(true); setRightsOpen(true); };
   return (
     <div style={{ marginTop: 6 }} data-group-duties={g.name}>
       {g.duties.length > 0 && (
@@ -617,6 +671,9 @@ function GroupDuties({ g, wf, data, post, perm, tr, secName }) {
               <div className="field"><label htmlFor={`gd-r-${g.id}`}>{tr("rs.reviewDays")}</label>
                 <input id={`gd-r-${g.id}`} type="number" min={1} dir="ltr" value={f.reviewDays} onChange={(e) => setF({ ...f, reviewDays: e.target.value })} /></div>
             </div>
+            <button type="button" className="btn ghost sm" aria-expanded={rightsOpen}
+              onClick={() => setRightsOpen(!rightsOpen)}>{rightsOpen ? "˄" : "˅"} {tr("rs.h.rights")}</button>
+            <div hidden={!rightsOpen}>
             {duty && <Rights value={f.permissions} on={(p) => setF({ ...f, permissions: p })} data={data} perm={perm} tr={tr} label={tr("rs.h.rights")} />}
             <div className="permgrid" role="group" aria-label={tr("rs.pages")} style={{ marginTop: 6 }}>
               <span className="sm muted">{tr("rs.pages")}:</span>
@@ -626,6 +683,7 @@ function GroupDuties({ g, wf, data, post, perm, tr, secName }) {
                   onChange={(e) => setF({ ...f, pages: e.target.checked ? [...f.pages, p.id] : f.pages.filter((x) => x !== p.id) })} /> {p.pageNo}. {p.name}</label>))}
             </div>
             <ScopePicker value={f.scope} on={(s) => setF({ ...f, scope: s })} trees={data.scope} tr={tr} />
+            </div>
             <button className="btn" type="submit" style={{ marginTop: 8 }}>{tr("rs.saveGroupDuty")}</button>
           </form>)}
       </details>
@@ -803,6 +861,7 @@ function StageApprover({ st, post, duties }) {
 function Roles({ data, inherited, onLink, post, tr, selected, onSelect }) {
   const { contractId } = usePlatform();
   const [draft, setDraft] = useState(null);
+  const [newSharedRole, setNewSharedRole] = useState("");
   const [saving, setSaving] = useState(false);
   const [confirm, dialog] = useConfirm();
   const rows = data.roles.filter((r) => r.contract_id === contractId);
@@ -810,11 +869,22 @@ function Roles({ data, inherited, onLink, post, tr, selected, onSelect }) {
   const parties = new Map(data.stakeholders.filter((s) => s.contract_id === contractId).map((s) =>
     [s.id, { id: s.id, party: true, name: s.name + " · " + ({ employer:"کارفرما",contractor:"پیمانکار",consultant:"مشاور",supervisor:"نظارت",inspector:"بازرس فنی",subcontractor:"پیمانکار جزء",other:"سایر" }[s.role] || s.role), children: [] }]));
   const roots = [...parties.values()];
-  for (const role of byId.values()) (byId.get(role.parent_id)?.children ?? parties.get(role.stakeholder_id)?.children ?? roots).push(role);
+  const sharedChildren = new Set();
+  function collectLinked(nodes) {
+    for (const node of nodes) {
+      if (node.kind === "role" && node.localKey) sharedChildren.add(node.localKey);
+      collectLinked(node.children);
+    }
+  }
+  for (const part of inherited) collectLinked(part.children);
+  for (const role of byId.values()) {
+    if (!sharedChildren.has(role.id)) (byId.get(role.parent_id)?.children ?? parties.get(role.stakeholder_id)?.children ?? roots).push(role);
+  }
 
-  const addInherited = (nodes, partyId) => nodes.map((n) => ({ ...n,
+  const addInherited = (nodes, partyId) => nodes.filter((n) => n.kind === "role").map((n) => ({ ...n,
     id: `${partyId}:${n.key}`, name: n.label, inherited: true, partyId,
-    children: addInherited(n.children, partyId),
+    children: [...(byId.get(n.localKey)?.children || []), ...addInherited(n.children.filter((child) => child.kind === "role"), partyId)],
+    duties: n.children.filter((child) => child.kind === "duty"),
   }));
   for (const p of inherited) parties.get(p.key)?.children.push(...addInherited(p.children, p.key));
 
@@ -860,14 +930,27 @@ function Roles({ data, inherited, onLink, post, tr, selected, onSelect }) {
         <TreeEditor key={contractId} nodes={roots} canDrag={(node) => !node.party && !node.inherited} editable={!draft && !saving} label={tr("rs.role")}
           onMove={(id, parentId) => { if (byId.has(id) && (!parentId || byId.has(parentId) || parties.has(parentId))) run({ kind: "role", id, contractId, parentId: byId.has(parentId) ? parentId : null, stakeholderId: parties.has(parentId) ? parentId : null }, "rs.roleSaved"); }}
           render={(role) => <>
-            <button type="button" aria-pressed={selected === role.id} className="btn ghost sm" disabled={saving}
+            <button type="button" aria-pressed={selected === role.id || selected === role.localKey} className="btn ghost sm" disabled={saving}
               onClick={() => {
+                setNewSharedRole("");
                 if (!role.party && !role.inherited) return edit(role);
+                if (byId.has(role.localKey)) return edit(byId.get(role.localKey));
                 setDraft(null);
                 onSelect(role.localKey || (role.party ? role.id : null), role.inherited && !role.localId ? role : null);
               }}>{role.name}</button>
             {role.inherited && !role.localId && <small className="err">(اشتراکی)</small>}
             {role.localId && <button type="button" className="btn ghost sm" onClick={() => onLink(role.partyId, { removeId: role.localId })}>حذف پیوند محلی</button>}
+            {role.inherited && !role.localId && role.kind === "role" && selected === role.id && <form className="row"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setSaving(true);
+                try {
+                  if (await onLink(role.partyId, { parentKey: role.key, newRole: { name: newSharedRole } })) setNewSharedRole("");
+                } finally { setSaving(false); }
+              }}>
+              <label>{tr("rs.newRole")} <input required maxLength={80} value={newSharedRole} onChange={(e) => setNewSharedRole(e.target.value)} /></label>
+              <button type="submit" className="btn ghost sm" disabled={saving}>{tr("common.save")}</button>
+            </form>}
             {!!role.choices?.length && selected === role.id && <label className="sm">افزودن ردیف محلی <select value=""
               onChange={(e) => onLink(role.partyId, { parentKey: role.key, localKey: e.target.value })}>
               <option value="">انتخاب کنید</option>{role.choices.map((choice) => <option key={choice.key} value={choice.key}>{choice.label}</option>)}

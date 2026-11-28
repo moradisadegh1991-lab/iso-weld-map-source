@@ -811,7 +811,9 @@ export default function TableKit({ children, name = "table", min = 1, onEdit, on
         const set = (v) => setEd((x) => ({ ...x, values: { ...x.values, [f.name]: v } }));
         return (
           <td key={h.key}>
-            {f ? (f.type === "select"
+            {f ? (f.readOnly
+              ? <input aria-label={h.label} dir="ltr" value={f.readOnly(ed.values)} readOnly />
+              : f.type === "select"
               ? <select aria-label={h.label} value={ed.values[f.name] ?? ""} onChange={(e) => set(e.target.value)}>
                   <option value="">—</option>{(f.options || []).map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
               : <input aria-label={h.label} type={f.type === "number" ? "number" : f.type === "date" ? "date" : "text"} step="any"

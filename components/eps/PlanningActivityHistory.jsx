@@ -14,6 +14,8 @@ export default function PlanningActivityHistory({ data, selected, loading, error
   if (error) return <p className="err" role="alert">{error}</p>;
   if (loading || !data) return <p className="muted">{t("common.loading")}</p>;
   const fields = [
+    ["activityCode", t("gr.code"), "identifier"],
+    ["activityNo", t("Activity ID"), "identifier"],
     ["versionCode", t("ep.historyVersionCode")],
     ["versionTitle", t("ep.historyVersionTitle")],
     ["versionDescription", t("ep.historyVersionDescription")],
@@ -35,6 +37,12 @@ export default function PlanningActivityHistory({ data, selected, loading, error
     ["status", t("ep.historyStatus")],
   ];
   const display = (row, key, kind) => {
+    if (kind === "identifier") {
+      const value = key === "activityCode" ? data.activity?.code : data.activity?.activityNo;
+      return onEditIdentifiers
+        ? <button type="button" className="link" onClick={onEditIdentifiers} dir="ltr">{value || "—"}</button>
+        : <bdi>{value || "—"}</bdi>;
+    }
     const v = row[key];
     if (v == null || v === "") return "—";
     if (kind === "date") return day(v);
@@ -46,7 +54,6 @@ export default function PlanningActivityHistory({ data, selected, loading, error
   return <section data-plan-history>
     <p className="sm muted">{t("ep.historyCaption")} <strong dir="ltr">{data.activity?.code || selected.item?.code}</strong> — {data.activity?.name || selected.item?.name || ""}
       {" · "}{t("ep.historyReadOnly")}
-      {onEditIdentifiers && <button type="button" className="btn ghost sm" onClick={onEditIdentifiers}>{t("ep.identifiers.edit")}</button>}
     </p>
     <p className="sm muted">{t("ep.historyLiveActuals")}</p>
     {!data.rows?.length ? <p className="empty-note">{t("ep.historyEmpty")}</p> :

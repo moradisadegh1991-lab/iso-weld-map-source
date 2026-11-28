@@ -14,7 +14,7 @@ import { LANGS } from "../../lib/i18n/index.mjs";
  * account — comes through as its own message, and that one is worth showing.
  */
 export default function SignIn() {
-  const { reload } = usePlatform();
+  const { reload, error } = usePlatform();
   const { t, lang, setPref } = usePrefs();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -90,7 +90,7 @@ export default function SignIn() {
                 </button>
               </div>
             </div>}
-            {err && <p className={styles.error} role="alert">{err}</p>}
+            {(err || error) && <p className={styles.error} role="alert">{err || error}</p>}
             {sent && <p className={styles.status} role="status">{sent}</p>}
             <button className={styles.submit} type="submit" disabled={busy || !email.trim() || (forgot ? !!sent : !password)}>
               {t(forgot ? (busy ? "signin.sending" : "signin.sendReset") : (busy ? "signin.submitting" : "signin.submit"))}
