@@ -5,7 +5,6 @@ import { can, ACTIONS } from "../../lib/authz.mjs";
 import ContractParties from "../../components/contracts/ContractParties";
 import TableKit from "../../components/ui/TableKit";
 import Fold from "../../components/ui/Fold";
-import EntityLog from "../../components/ui/EntityLog";
 import { money, Field } from "../../components/contracts/ui";
 import FormNo from "../../components/ui/FormNo";
 import { usePrefs } from "../../lib/client/prefs.mjs";
@@ -147,8 +146,7 @@ function Stakeholders({ contractId, refresh }) {
 function ContractDetail({ c, data, may, post, onEdit }) {
   const { t, L, date } = usePrefs();
   const [reason, setReason] = useState("");
-  const [refresh, setRefresh] = useState(0);
-  const status = async (to) => { if (await post({ kind: "contract-status", contractId: c.id, to, comment: reason })) { setReason(""); setRefresh((n) => n + 1); } };
+  const status = async (to) => { if (await post({ kind: "contract-status", contractId: c.id, to, comment: reason })) { setReason(""); } };
   const open = ["draft", "in_review"].includes(c.status);
   return (
     <div className="card">
@@ -202,9 +200,6 @@ function ContractDetail({ c, data, may, post, onEdit }) {
           {s.net !== null && t("ct.net", { x: money(s.net, c.currency) })}</li>)}</ul>
       )}
 
-      <h3>{t("ct.flow")}</h3>
-      {/* i18n: stored — the log keeps its label with each event, in Persian whatever the reader's language */}
-      <EntityLog section="contracts" entityType="contract" entityId={c.id} label={`قرارداد ${c.no}`} refreshKey={refresh} />
     </div>
   );
 }

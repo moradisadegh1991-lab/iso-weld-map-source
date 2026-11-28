@@ -3,7 +3,7 @@ export const dynamic = "force-dynamic";
 
 import { tileCatalog, cleanTiles } from "../../../lib/platform/tiles.mjs";
 import { SECTIONS } from "../../../lib/platform/navigation.mjs";
-import { contractAccess } from "../../../lib/db/repos/users.mjs";
+import { assertContractAccess, contractAccess } from "../../../lib/db/repos/users.mjs";
 import { authenticate, errorResponse } from "../../../lib/server/session.mjs";
 import { withProject } from "../../../lib/db/scope.mjs";
 import { assertCan, can, ACTIONS } from "../../../lib/authz.mjs";
@@ -31,22 +31,29 @@ export async function GET(request) {
     if (!membership) return Response.json({ error: "not found" }, { status: 404 });
     const admin = can(membership, ACTIONS.MANAGE_MEMBERS);
     return await withProject(db, projectId, async () => {
+      const contractId = url.searchParams.get("contractId");
+      if (contractId) await assertContractAccess(db, { projectId, contractId, userId: user.id, role: membership.role });
       const users = (await listProjectUsers(db, { projectId }))
         .map((u) => ({ id: u.user_id, name: u.display_name || u.email, email: u.email, party: u.inspection_party, role: u.role, active: u.is_active }));
       const all = await rp.reportTypes(db, { projectId });
       const designable = await Promise.all(all.map(async (t) => admin || (t.form && forms.companyFormAllowed(membership,t.form_company_id) && forms.mayDesign(membership, t.section)
         && (!t.form_contract_id || await contractAccess(db, { projectId, contractId: t.form_contract_id, userId: user.id, role: membership.role })))));
-      const types = all.filter((_, index) => designable[index]);
+      const types = all.filter((type, index) => designable[index] && (!contractId || !type.form_contract_id || type.form_contract_id === contractId));
       if (!admin && !types.length) throw forbidden();
       // the workflow tree: an admin sees it whole; a form's designer, the workflows their forms follow
       const mine = new Set(types.map((t) => t.workflow_id).filter(Boolean));
-      const tree = (await wfs.workflowTree(db, { projectId })).filter((w) => admin || mine.has(w.id));
+      const tree = (await wfs.workflowTree(db, { projectId })).filter((w) => {
+        if (!admin) return mine.has(w.id);
+        return !contractId || !w.forms.length || mine.has(w.id);
+      });
       const workflows = await Promise.all(tree.map(async (w) => ({ ...w,
         stageList: await rp.workflowOf(db, { projectId, workflowId: w.id }), pages: await rp.pagesOf(db, { workflowId: w.id }) })));
       const scope = url.searchParams.get("trees") ? await wfs.scopeTrees(db, { projectId }) : null;
       const contracts = admin ? (await db.query("SELECT id, contract_no, title FROM contract WHERE project_id = $1 ORDER BY contract_no", [projectId])).rows : [];
+      const catalogForms = admin ? (await forms.formTypes(db, { projectId, published: true })).filter((form) => form.active) : [];
       return Response.json({ types, users, permissions: PERMISSIONS, workflows, duties: admin ? await wfs.duties(db, { projectId }) : (await wfs.duties(db, { projectId })).map((d) => ({ ...d, members: [], formRules: [], pmsScope: [], planningForms: {} })),
-        tileCatalog: admin ? tileCatalog(SECTIONS, (await forms.formTypes(db, { projectId, published: true })).filter((form) => form.active)) : [],
+        tileCatalog: admin ? tileCatalog(SECTIONS, catalogForms) : [],
+        catalogForms: catalogForms.map(({code, form_company_id, form_contract_id}) => ({code, form_company_id, form_contract_id})),
         appointments: admin ? await contractMembers(db,{projectId}) : [],
         stakeholders: admin ? (await db.query("SELECT s.id,s.contract_id,s.company_id,s.role,c.name FROM contract_stakeholder s JOIN company c ON c.id=s.company_id WHERE s.project_id=$1 ORDER BY c.name,s.role",[projectId])).rows : [],
         roles: admin ? await wfs.roles(db, { projectId }) : [], contracts,
@@ -65,6 +72,7 @@ const LABEL = {
   "group-duty": () => "وظیفه در گروه", "group-duty-remove": () => "برداشتن وظیفه از گروه",
   role: (b) => b.name ? `نقش «${b.name}»` : "جابه‌جایی نقش", "role-remove": () => "حذف نقش", "duty-member": () => "دارندهٔ وظیفه و دسترسی او", "duty-member-remove": () => "برداشتن دارندهٔ وظیفه",
   "stage-deadline": () => "مهلت مرحله",
+  "stage-order": () => "ترتیب مراحل گردش کار",
 };
 // what only the project's manager decides: the duties, the tree, and which workflow a form follows
 const ADMIN_ONLY = ["type", "template", "duty", "duty-remove", "duty-members", "duty-member", "duty-member-remove", "role", "role-remove", "workflow", "workflow-remove", "attach"];
@@ -124,6 +132,7 @@ export async function POST(request) {
         "duty-member": () => wfs.setDutyMember(db, a).then(() => null),
         "duty-member-remove": () => wfs.removeDutyMember(db, a).then(() => null),
         "stage-deadline": () => rp.setStageDeadline(db, a),
+        "stage-order": () => rp.reorderStages(db, a),
       }[kind]();
       // who changed who may sign what is itself on the record
       await logEvent(db, { projectId, section: "reports", entityType: "report_setup", entityId: row?.id || null,

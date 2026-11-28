@@ -171,16 +171,17 @@ function ResetRequests({ data, post, setLink }) {
 }
 
 function Invite({ data, onSubmit }) {
-  const blank = { email: "", displayName: "", role: "qc", areas: [], party: "" };
+  const blank = { email: "", displayName: "", personnel: "", role: "qc", areas: [], party: "" };
   const [f, setF] = useState(blank);
   return (
-    <form onSubmit={async (e) => { e.preventDefault(); await onSubmit({ ...f, party: f.party || null }); setF(blank); }}
+    <form onSubmit={async (e) => { e.preventDefault(); if (await onSubmit({ ...f, party: f.party || null })) setF(blank); }}
           style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       <div className="grid2">
         <div className="field"><label htmlFor="u-email">ایمیل</label>
           <input id="u-email" type="email" dir="ltr" required value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} /></div>
         <div className="field"><label htmlFor="u-name">نام و نام خانوادگی</label>
           <input id="u-name" value={f.displayName} onChange={(e) => setF({ ...f, displayName: e.target.value })} /></div>
+        <label>شماره پرسنلی <input dir="ltr" required maxLength={64} value={f.personnel} onChange={(e) => setF({ ...f, personnel: e.target.value })} /></label>
         <RoleSelect id="u-role" value={f.role} on={(role) => setF({ ...f, role })} roles={data.roles} />
         <PartySelect id="u-party" value={f.party} on={(party) => setF({ ...f, party })} />
       </div>
@@ -192,7 +193,7 @@ function Invite({ data, onSubmit }) {
 
 function Profile({ m, data, post }) {
   const [p, setP] = useState({ username: m.username || "", displayName: m.display_name || "", jobTitle: m.job_title || "", specialty: m.specialty || "",
-    phone: m.phone || "", companyId: m.company_id || "" });
+    phone: m.phone || "", personnel: m.personnel_code || "", companyId: m.company_id || "" });
   const F = (k, l, dir) => (
     <div className="field"><label htmlFor={`pf-${k}-${m.user_id}`}>{l}</label>
       <input id={`pf-${k}-${m.user_id}`} dir={dir} value={p[k]} onChange={(e) => setP({ ...p, [k]: e.target.value })} /></div>);
@@ -201,6 +202,8 @@ function Profile({ m, data, post }) {
       <legend className="sm muted" style={{ padding: "0 6px" }}>مشخصات کاربر</legend>
       <div className="grid2">
         {F("displayName", "نام و نام خانوادگی")}{F("username", "نام کاربری (برای ورود، کنار ایمیل)", "ltr")}
+        <label>ایمیل <input dir="ltr" type="email" value={m.email || ""} readOnly /></label>
+        {F("personnel", "شماره پرسنلی", "ltr")}
         {F("jobTitle", "عنوان شغلی")}{F("specialty", "حوزهٔ تخصص")}{F("phone", "تلفن", "ltr")}
         <div className="field"><label htmlFor={`pf-co-${m.user_id}`}>شرکت شاغل</label>
           <select id={`pf-co-${m.user_id}`} value={p.companyId} onChange={(e) => setP({ ...p, companyId: e.target.value })}>
@@ -214,19 +217,19 @@ function Profile({ m, data, post }) {
 }
 
 function ContractMembers({ data, post, contractId }) {
-  const blank = { userId: "", position: "", access: "edit", decree: "", personnel: "", status: "active", startsOn: "", endsOn: "" };
+  const blank = { userId: "", position: "", access: "edit", decree: "", status: "active", startsOn: "", endsOn: "" };
   const [f, setF] = useState(blank);
   const [selected, select] = useState("");
   const members = data.contractMembers.filter((m) => m.contract_id === contractId);
   const current = members.find((m) => m.id === selected);
   const contract = data.contracts.find((c) => c.id === contractId);
   const eligible = contract ? data.members.filter((m) => m.company_id && (contract.companies || []).includes(m.company_id)) : [];
+  const selectedUser = eligible.find((m) => m.user_id === f.userId);
   const statusOptions = [["active", "فعال"], ["inactive", "غیرفعال"]];
   const fields = [
-    { col: "کاربر", name: "userId", type: "select", options: eligible.map((m) => [m.user_id, m.display_name || m.email]) },
+    { col: "کاربر", name: "userId", type: "select", options: eligible.map((m) => [m.user_id, [m.display_name || m.email, m.company_name && `(${m.company_name})`].filter(Boolean).join(" ")]) },
     { col: "سمت", name: "position", type: "text" },
     { col: "شماره حکم", name: "decree", type: "text" },
-    { col: "شماره پرسنلی", name: "personnel", type: "text" },
     { col: "وضعیت", name: "status", type: "select", options: statusOptions },
     { col: "شروع", name: "startsOn", type: "date" },
     { col: "پایان", name: "endsOn", type: "date" },
@@ -256,25 +259,29 @@ function ContractMembers({ data, post, contractId }) {
             </select>
           : <input type={type} required={["position", "decree"].includes(name)} value={f[name]}
               min={name === "endsOn" ? f.startsOn : undefined} onChange={(e) => setF({ ...f, [name]: e.target.value })} />}
+          {name === "userId" && selectedUser?.company_name && <small className="muted">({selectedUser.company_name})</small>}
         </label>)}
+        <label>شماره پرسنلی <input dir="ltr" readOnly value={selectedUser?.personnel_code || ""} /></label>
         <button className="btn" type="submit" disabled={!eligible.length}>ثبت حکم</button>
       </form> : <p className="empty-note">قرارداد جاری را در بالای صفحه انتخاب کنید.</p>}
       {contract && (members.length ? <TableKit name="contract-appointments" onRowNavigate={select}
         onDelete={(id) => post({ kind: "contract-member-remove", id })} rowEdit={{
-          fields,
+          fields: [...fields, { col: "شماره پرسنلی", name: "personnel", readOnly: (values) => {
+            return eligible.find((m) => m.user_id === values.userId)?.personnel_code || "";
+          } }],
           value: (id) => {
             const m = members.find((row) => row.id === id);
             return { userId: m.user_id, position: m.position, access: m.access, decree: m.decree || "",
-              personnel: m.personnel || "", status: m.status, startsOn: m.starts_on?.slice(0, 10) || "", endsOn: m.ends_on?.slice(0, 10) || "" };
+              status: m.status, startsOn: m.starts_on?.slice(0, 10) || "", endsOn: m.ends_on?.slice(0, 10) || "" };
           },
           onSave: (id, values) => save(values, id),
         }}>
         <table className="dtable">
-          <thead><tr>{fields.map((field) => <th key={field.name}>{field.col}</th>)}<th /></tr></thead>
+          <thead><tr>{fields.map((field) => <th key={field.name}>{field.col}</th>)}<th>شماره پرسنلی</th><th /></tr></thead>
           <tbody>{members.map((m) => <tr key={m.id} data-key={m.id} className={selected === m.id ? "sel" : undefined}>
-            <td>{m.display_name || m.email}</td><td>{m.position}</td><td>{m.decree}</td><td>{m.personnel}</td>
+            <td>{m.display_name || m.email}{m.company_name && <div className="sm muted">({m.company_name})</div>}</td><td>{m.position}</td><td>{m.decree}</td>
             <td>{m.status === "active" ? "فعال" : "غیرفعال"}</td><td>{m.starts_on?.slice(0, 10)}</td><td>{m.ends_on?.slice(0, 10)}</td>
-            <td>{data.contractAccess[m.access]}</td><td />
+            <td>{data.contractAccess[m.access]}</td><td>{m.personnel}</td><td />
           </tr>)}</tbody>
         </table>
       </TableKit> : <p className="empty-note">برای این قرارداد حکمی ثبت نشده است.</p>)}

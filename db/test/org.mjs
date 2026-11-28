@@ -183,6 +183,21 @@ test("multiple appointments keep individual IDs and only confirmed replacement d
   });
 });
 
+test("personnel numbers are unique and employee numbers on appointments come from the profile", async () => {
+  const users = await import("../../lib/db/repos/users.mjs");
+  const { rows: [bob] } = await db.query("SELECT id, company_id, username FROM app_user WHERE email='bob@x.test'");
+  const { rows: [carol] } = await db.query("SELECT id FROM app_user WHERE email='carol@x.test'");
+  await inP(async () => {
+    const profile = await users.updateProfile(db, { userId: bob.id, companyId: bob.company_id, username: bob.username, personnel: " HR-101 " });
+    equal(profile.personnel_code, "HR-101");
+    await throws(() => users.updateProfile(db, { userId: carol.id, personnel: "HR-101" }), "قبلاً ثبت شده");
+    const ctx = { projectId: P, contractId: contract.id, userId: bob.id };
+    const [{ id }] = (await users.contractMembers(db, ctx)).filter((row) => row.user_id === bob.id && row.status === "active");
+    await users.setContractMember(db, { ...ctx, id, position: "Site", access: "view", personnel: "OVERRIDE" });
+    equal((await users.contractMembers(db, ctx)).find((row) => row.id === id).personnel, "HR-101");
+  });
+});
+
 test("project code edits preserve identity and enforce uniqueness", async () => {
   const other = await projects.createProject(db, { code: "ROLE-TEST-OTHER", name: "Other project" });
   const before = await projects.getProjectProfile(db, { projectId: P });

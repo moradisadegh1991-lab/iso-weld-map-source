@@ -6,6 +6,8 @@ import TableKit from "../ui/TableKit";
 
 export default function Parties({ data, C, may, post }) {
   const BLANK = { id: null, companyId: "", role: "", note: "" };
+  const [stakeholderId, selectStakeholder] = useState("");
+  const stakeholder = C.stakeholders.find((row) => row.id === stakeholderId);
   const [f, setF] = useState(BLANK);
   const [p, setP] = useState({ employerId: C.contract.employer_company_id || "", contractorId: C.contract.contractor_company_id || "" });
   const { t, L } = usePrefs();
@@ -40,11 +42,12 @@ export default function Parties({ data, C, may, post }) {
           {f.id && <button className="btn ghost" type="button" onClick={() => setF(BLANK)}>{t("common.cancel")}</button>}
         </form>)}
       {C.stakeholders.length === 0 ? <p className="empty-note">{t("cs.none")}</p> : (
-        <TableKit name="contracts-setup-2"><table className="dtable"><thead><tr><th>{t("cs.role")}</th><th>{t("cs.company")}</th><th>{t("cs.note")}</th>{may && <th />}</tr></thead>
-          <tbody>{C.stakeholders.map((s) => <tr key={s.id}><td>{roleNames[s.role] || s.role}</td><td><span className="mono">{s.code}</span> — {s.name}</td><td className="sm">{s.note || "—"}</td>
+        <TableKit name="contracts-setup-2" onRowNavigate={selectStakeholder}><table className="dtable"><thead><tr><th>{t("cs.role")}</th><th>{t("cs.company")}</th><th>{t("cs.note")}</th>{may && <th />}</tr></thead>
+          <tbody>{C.stakeholders.map((s) => <tr key={s.id} data-key={s.id} className={stakeholderId === s.id ? "sel" : undefined}><td>{roleNames[s.role] || s.role}</td><td>
+            <button type="button" className="link" aria-pressed={stakeholderId === s.id} onClick={() => selectStakeholder(s.id)}><bdi>{s.code}</bdi> — {s.name}</button></td><td className="sm">{s.note || "—"}</td>
             {may && <td><button className="btn ghost sm" type="button" onClick={() => setF({ id: s.id, companyId: s.company_id, role: s.role, note: s.note || "" })}>{t("cs.edit")}</button>
               <button className="btn ghost sm" type="button" onClick={() => post({ kind: "contract-stakeholder-remove", id: s.id })}>{t("cs.remove")}</button></td>}</tr>)}</tbody></table></TableKit>)}
-      {may && C.stakeholders.length > 0 && <StructureSharing contractId={C.contract.id} stakeholders={C.stakeholders} labels={roleNames} />}
+      {may && stakeholder && <StructureSharing key={stakeholder.id} contractId={C.contract.id} party={stakeholder} role={roleNames[stakeholder.role]} />}
     </div>
   );
 }

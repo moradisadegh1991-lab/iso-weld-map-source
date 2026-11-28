@@ -153,6 +153,31 @@ test("the last stage's approval makes its version the record: hash kept, report 
   });
 });
 
+test("approved history keeps stage, group, and signer names when the live setup changes", async () => {
+  await as(async () => {
+    const input = { projectId: P, reportId: r1.id, userId: client.id };
+    const before = await rp.reportView(db, input);
+    const current = await rp.workflowOf(db, { projectId: P, reportTypeId: r1.report_type_id });
+    const stage = current.at(-1), group = stage.groups[0];
+    const { rows: [person] } = await db.query("SELECT display_name FROM app_user WHERE id=$1", [client.id]);
+    try {
+      await rp.renameWorkflowNode(db, { projectId: P, kind: "stage", id: stage.id, name: "Renamed stage" });
+      await rp.renameWorkflowNode(db, { projectId: P, kind: "group", id: group.id, name: "Renamed group" });
+      await db.query("UPDATE app_user SET display_name='Renamed signer' WHERE id=$1", [client.id]);
+      const after = await rp.reportView(db, input);
+      equal(after.signatureBoxes, before.signatureBoxes);
+      equal(after.decisions, before.decisions);
+      equal(after.report.stage_name, before.report.stage_name);
+      equal((await rp.listReports(db, { projectId: P, reportTypeId: r1.report_type_id, userId: client.id })).find((row) => row.id === r1.id).stage_name,
+        before.report.stage_name);
+    } finally {
+      await rp.renameWorkflowNode(db, { projectId: P, kind: "stage", id: stage.id, name: stage.name });
+      await rp.renameWorkflowNode(db, { projectId: P, kind: "group", id: group.id, name: group.name });
+      await db.query("UPDATE app_user SET display_name=$2 WHERE id=$1", [client.id, person.display_name]);
+    }
+  });
+});
+
 test("a report is cancelled, with a reason, only at the first stage and only if no stage ever approved it", async () => {
   await as(async () => {
     const r2 = await rp.createReport(db, { projectId: P, reportTypeId: type.id, reportDate: today, content: content(3), userId: planner.id });
@@ -327,6 +352,25 @@ test("content rights: adding rows, changing rows and removing rows are separate;
   equal(wf.checkEdit(back, "rev", { changed: 1 }).ok, true, "returned to stage 1: the reviewer of stage 2 may correct it too");
   const forward = { ...snap, stageSeq: 1, decisions: [] };
   equal(wf.checkEdit(forward, "rev", { changed: 1 }).ok, false, "without a return, stage 2 does not touch stage 1's report");
+});
+
+test("stage reordering preserves group identity and rejects a workflow with an open report", async () => {
+  await as(async () => {
+    const type = await rp.upsertReportType(db, { projectId: P, code: "ORDER", name: "Stage order" });
+    const first = await rp.upsertStage(db, { projectId: P, reportTypeId: type.id, seq: 1, name: "First" });
+    const last = await rp.upsertStage(db, { projectId: P, reportTypeId: type.id, seq: 3, name: "Last" });
+    const group = await rp.upsertGroup(db, { projectId: P, stageId: first.id, seq: 1, name: "Group" });
+    await rp.reorderStages(db, { projectId: P, workflowId: first.workflow_id, stageIds: [last.id, first.id] });
+    const order = await rp.workflowOf(db, { projectId: P, workflowId: first.workflow_id });
+    equal(order.map((stage) => [stage.id, stage.seq]), [[last.id, 1], [first.id, 3]]);
+    equal(order[1].groups[0].id, group.id);
+    const main = await rp.workflowOf(db, { projectId: P, reportTypeId: type.id });
+    equal(main.length, 2);
+    const openGroup = await rp.upsertGroup(db, { projectId: P, stageId: last.id, seq: 1, name: "Create" });
+    await rp.setGroupMember(db, { projectId: P, groupId: openGroup.id, userId: planner.id, permissions: ["create", "view"] });
+    await rp.createReport(db, { projectId: P, reportTypeId: type.id, reportDate: "2026-01-01", reportNo: "ORDER-1", userId: planner.id });
+    await throws(() => rp.reorderStages(db, { projectId: P, workflowId: first.workflow_id, stageIds: [first.id, last.id] }), "گزارش باز");
+  });
 });
 
 await run();

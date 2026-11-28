@@ -6,13 +6,10 @@ import { selectedStructure } from "../../lib/org/shared-selection.mjs";
 const labels = {users:"کاربران",roles:"نقش‌ها و وظایف",forms:"فرم‌ها",workflows:"گردش کارها"};
 const blocked = {users:"کاربر جاری به دلیل عدم اشتراک در بخش کاربر نمی‌تواند انتخاب گردد.",roles:"به دلیل عدم اشتراک در بخش نقش‌ها و وظایف ردیف جاری قابل انتخاب نیست."};
 
-export default function StructureSharing({contractId,stakeholders,labels:roles}) {
-  const [id,select] = useState("");
-  const party = stakeholders.find(p=>p.id===id);
-  return <section><h3>اشتراک‌گذاری ساختار</h3>
-    <label>شرکت و نقش <select value={party?.id || ""} onChange={e=>select(e.target.value)}>
-      <option value="">انتخاب ذی‌نفع</option>{stakeholders.map(s=><option key={s.id} value={s.id}>{s.name} · {roles[s.role]}</option>)}</select></label>
-    {party && <Subscription key={party.id} party={party} contractId={contractId} role={roles[party.role]} />}
+export default function StructureSharing({ contractId, party, role }) {
+  return <section data-stakeholder-sharing>
+    <h3>قرارداد مبنا و اشتراک‌گذاری · {party.name}</h3>
+    <Subscription party={party} contractId={contractId} role={role} />
   </section>;
 }
 

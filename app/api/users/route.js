@@ -43,6 +43,9 @@ export async function POST(request) {
   try {
     const body = await request.json().catch(() => ({}));
     const { projectId, kind, userId } = body;
+    if (["invite", "profile"].includes(kind) && (typeof body.personnel !== "string" || !body.personnel.trim())) {
+      return Response.json({ error: "شمارهٔ پرسنلی لازم است." }, { status: 400 });
+    }
     if (!projectId) return Response.json({ error: "projectId is required" }, { status: 400 });
     const { db, user, membership } = await authenticate(request, { projectId });
     if (!membership) return Response.json({ error: "not found" }, { status: 404 });
@@ -71,7 +74,7 @@ export async function POST(request) {
       if (kind === "remove") return Response.json(await users.removeMember(db, a));
       if (kind === "link") return Response.json({ link: await users.issueSetupLink(db, a) });
       if (kind === "profile") return Response.json({ user: await users.updateProfile(db, { userId, username: body.username, displayName: body.displayName,
-        jobTitle: body.jobTitle, specialty: body.specialty, phone: body.phone, companyId: body.companyId }) });
+        jobTitle: body.jobTitle, specialty: body.specialty, phone: body.phone, companyId: body.companyId, personnel: body.personnel }) });
       if (kind === "contract-member") return Response.json({ member: await users.setContractMember(db, a) });
       if (kind === "revoke") return Response.json(await users.endSessions(db, a));
       if (kind === "tiles") return Response.json({ member: await users.setMemberTiles(db, { projectId, userId, tiles: body.tiles || [], cleanTiles,

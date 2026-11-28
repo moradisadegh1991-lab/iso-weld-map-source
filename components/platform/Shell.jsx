@@ -99,7 +99,7 @@ function Frame({ p, pathname, children }) {
   }, [rail]);
 
   const planningHeader = /^\/eps\/(wbs|activities|planning(?:\/preview)?|progress(?:\/(?:preview|days))?)\/?$/.test(pathname);
-  const membership = { role: p.role, areas: p.project?.areas || [], tiles: p.project?.tiles || [], party: p.project?.inspection_party || null };
+  const membership = { role: p.role, areas: p.project?.areas || [], tiles: p.project?.contractTiles?.[p.contractId] ?? p.project?.tiles ?? [], party: p.project?.inspection_party || null };
   const forms = p.project?.forms || [];
   const nav = localizeNav(navigationFor(membership, can, { forms: formsForContract(forms, p.contractId) }), lang);
   const tab = activeTab(pathname, forms);
