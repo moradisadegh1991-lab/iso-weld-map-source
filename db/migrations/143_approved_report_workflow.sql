@@ -1,5 +1,6 @@
 CREATE TABLE approved_report_workflow (
-  report_id uuid PRIMARY KEY REFERENCES report(id) ON DELETE CASCADE,
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  report_id uuid NOT NULL UNIQUE REFERENCES report(id) ON DELETE CASCADE,
   project_id uuid NOT NULL REFERENCES project(id) ON DELETE CASCADE,
   record jsonb NOT NULL
 );
