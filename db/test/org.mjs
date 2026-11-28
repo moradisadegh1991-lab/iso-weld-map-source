@@ -425,6 +425,24 @@ test("company-role sharing resolves live source rows across project scopes and b
   equal((await read()).tree.roles.map((item) => item.label), ["Lead inspector"]);
 
 
+  const createDuty = (newDuty) => inP(() => editExtension(db, {
+    ...target, category:"roles", parentKey:role.id, newDuty,
+  }), P2);
+  await throws(() => createDuty({ name:"Foreign duty", roleId:role.id }), "نقش محلی");
+  await throws(() => createDuty({ name:"", roleName:"Rolled-back role" }), "نام وظیفه");
+  const localRoleRows = () => inP(async () => (await db.query("SELECT id,name FROM contract_role WHERE contract_id=$1", [target.contractId])).rows, P2);
+  assert(!(await localRoleRows()).some((row) => row.name === "Rolled-back role"));
+  await createDuty({ name:"Local inspection", code:"LOC-INSP", roleName:"Local inspection team" });
+  const carrier = (await localRoleRows()).find((row) => row.name === "Local inspection team");
+  assert(carrier);
+  await createDuty({ name:"Local review", roleId:carrier.id });
+  const linkedDuties = (await inherited())[0].children[0].children.filter((item) => item.kind === "duty");
+  equal(linkedDuties.map((item) => item.label).sort(), ["Local inspection","Local review"]);
+  const localRows = await inP(async () => (await db.query("SELECT id,role_id,permissions FROM duty WHERE role_id=$1", [carrier.id])).rows, P2);
+  equal(localRows.map((row) => row.id).sort(), linkedDuties.map((item) => item.localKey).sort());
+  assert(localRows.every((row) => row.permissions.length === 1 && row.permissions[0] === "view"));
+  assert(!(await read()).tree.roles[0].children.some((item) => item.label === "Local inspection"));
+
   const reports = await import("../../lib/db/repos/reports.mjs");
   const {decideSharedSigner} = await import("../../lib/db/repos/structure-sharing.mjs");
   const signer = await projects.ensureUser(db,{subject:"shared-signer"});
