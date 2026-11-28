@@ -483,6 +483,8 @@ test("company-role sharing resolves live source rows across project scopes and b
     selection:{users:[signer.id],roles:[role.id,sourceDuty.id],workflows},
   }),P2);
   await saveSelection(sourceWorkflow);
+  const picker = async () => (await read()).signing.sourceGroups.map((entry) => [entry.group_id, entry.user_id, entry.permissions]);
+  equal(await picker(), [[sharedGroup.id, signer.id, ["view"]]]);
   const grant = { ...approve, sourceGroupId:sharedGroup.id, permissions:["view","edit"] };
   const edit = (n) => inP(() => reports.editReport(db,{projectId:P2,reportId:secondReport.id,userId:signer.id,content:{test:n}}),P2);
   await throws(() => decide(grant),"همهٔ مجوزهای انتخاب‌شده");
@@ -491,11 +493,13 @@ test("company-role sharing resolves live source rows across project scopes and b
   await inP(() => setDutyMember(db,{projectId:P,dutyId:sourceDuty.id,userId:signer.id,decree:"SOURCE-10",active:true,permissions:["view"]}));
   await throws(() => decide(grant),"همهٔ مجوزهای انتخاب‌شده");
   await inP(() => setDutyMember(db,{projectId:P,dutyId:sourceDuty.id,userId:signer.id,decree:"SOURCE-10",active:true,permissions:null}));
+  equal(await picker(), [[sharedGroup.id, signer.id, ["edit", "view"]]]);
   await decide(grant);
   await edit(1);
   await throws(() => sign(secondReport),"حق امضا ندارید");
   await inP(() => setGroupDuty(db,{projectId:P,groupId:sharedGroup.id,dutyId:sourceDuty.id,permissions:["view","edit"],scope:["source-only"]}));
   equal(await effective(),[]);
+  equal(await picker(), []);
   await inP(() => setGroupDuty(db,{projectId:P,groupId:sharedGroup.id,dutyId:sourceDuty.id,permissions:["view"]}));
   equal((await effective())[0].permissions,["view"]);
   await throws(() => edit(2),"ویرایش");

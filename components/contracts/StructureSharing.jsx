@@ -81,41 +81,42 @@ function SignerApproval({data,save}) {
   const [appointmentId,setAppointment] = useState("");
   const [groupKey,setGroup] = useState("");
   const [sourceGroupId, setSourceGroup] = useState("");
-  const [permissions, setPermissions] = useState(["view"]);
+  const [permissions, setPermissions] = useState([]);
   const {appointments,groups,approvals} = data.signing;
   const appointment = appointments.find(a=>a.id===appointmentId);
   const person = data.tree.users.find(u=>u.key===appointment?.user_id);
   const group = groups.find(g=>g.type_id+"/"+g.group_id===groupKey);
-  const selected = new Set(data.selection.workflows || []);
-  const sourceGroups = data.tree.workflows?.filter((flow) => selected.has(flow.key)).flatMap((flow) =>
-    flow.children.filter((stage) => selected.has(stage.key)).flatMap((stage) =>
-      stage.children.filter((candidate) => selected.has(candidate.key)).map((candidate) => ({
-        id: candidate.key, label: [flow.label, stage.label, candidate.label].join(" · "),
-      })))) || [];
-  const activeSourceGroup = sourceGroups.find((item) => item.id === sourceGroupId);
+  const sourceGroups = (data.signing.sourceGroups || []).filter((item) => item.user_id === appointment?.user_id);
+  const activeSourceGroup = sourceGroups.find((item) => item.group_id === sourceGroupId);
+  const transferable = activeSourceGroup?.permissions || [];
+  const selectedPermissions = permissions.filter((permission) => transferable.includes(permission));
+  function pickSourceGroup(id) {
+    setSourceGroup(id);
+    const rights = sourceGroups.find((item) => item.group_id === id)?.permissions || [];
+    setPermissions(rights.includes("view") ? ["view"] : []);
+  }
   const approval = () => save({ kind: "share-signer", sourceId: data.sourceId, appointmentId,
     destinationDecree: appointment.decree, sourceDecree: person.decree, groupId: group.group_id, typeId: group.type_id,
-    ...(activeSourceGroup ? { sourceGroupId: activeSourceGroup.id, permissions } : {}),
+    ...(activeSourceGroup ? { sourceGroupId: activeSourceGroup.group_id, permissions: selectedPermissions } : {}),
   });
   return <section><h4>تأیید حکم و مجوزهای گردش کار در قرارداد مقصد</h4>
     {appointments.length && groups.length ? <>
-      <label>کاربر و حکم مقصد <select value={appointmentId} onChange={e=>setAppointment(e.target.value)}>
+      <label>کاربر و حکم مقصد <select value={appointmentId} onChange={e=>{ setAppointment(e.target.value); setSourceGroup(""); setPermissions([]); }}>
         <option value="">انتخاب حکم</option>{appointments.map(a=><option key={a.id} value={a.id}>{a.display_name} · {a.decree}</option>)}</select></label>
       {person && <p>حکم مبنا: {person.decree || "ثبت نشده"}</p>}
       <label>فرم و گروه مقصد <select value={groupKey} onChange={e=>setGroup(e.target.value)}>
         <option value="">انتخاب فرم، مرحله و گروه</option>{groups.map(g=><option key={g.type_id+"/"+g.group_id} value={g.type_id+"/"+g.group_id}>{g.form} · {g.stage} · {g.name}</option>)}</select></label>
-      {!!sourceGroups.length && <label>گروه اشتراکی مبنا <select value={sourceGroupId} onChange={(e) => {
-        setSourceGroup(e.target.value); setPermissions(["view"]);
-      }}>
+      {appointment && (sourceGroups.length || sourceGroupId) ? <label>گروه اشتراکی مبنا <select value={sourceGroupId} onChange={(e) => pickSourceGroup(e.target.value)}>
         <option value="">تأیید مستقل مشاهده و امضا</option>
-        {sourceGroups.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
-      </select></label>}
+        {sourceGroupId && !activeSourceGroup && <option value={sourceGroupId} disabled>گروه دیگر در دسترس نیست</option>}
+        {sourceGroups.map((item) => <option key={item.group_id} value={item.group_id}>{item.label}</option>)}
+      </select></label> : null}
       {activeSourceGroup && <fieldset className="permgrid"><legend>مجوزهای همان گروه در فرم مقصد</legend>
-        {Object.entries(PERMISSIONS).map(([key, title]) => <label key={key}><input type="checkbox"
-          checked={permissions.includes(key)} onChange={(e) => setPermissions((current) => e.target.checked ? [...current, key] : current.filter((item) => item !== key))} />
+        {Object.entries(PERMISSIONS).filter(([key]) => transferable.includes(key)).map(([key, title]) => <label key={key}><input type="checkbox"
+          checked={selectedPermissions.includes(key)} onChange={(e) => setPermissions((current) => e.target.checked ? [...current, key] : current.filter((item) => item !== key))} />
           {title}</label>)}
       </fieldset>}
-      <button type="button" disabled={!group || !person?.decree || !!activeSourceGroup && !permissions.length}
+      <button type="button" disabled={!group || !person?.decree || !!sourceGroupId && !selectedPermissions.length}
         onClick={approval}>{activeSourceGroup ? "تأیید حکم و مجوزهای فرم" : "تأیید حکم و اجازهٔ امضا"}</button>
     </> : <p>برای تأیید، کاربر اشتراکی باید عضو پروژه و دارای حکم فعال در قرارداد مقصد باشد و فرم قراردادی مقصد گروه گردش کار داشته باشد.</p>}
     {approvals.map(a=><p key={a.id}>{a.display_name} · {a.destination_decree} · {a.form} · {a.name} · {a.permissions.map((key) => PERMISSIONS[key]).join("، ") || "مجوز غیرفعال"}
