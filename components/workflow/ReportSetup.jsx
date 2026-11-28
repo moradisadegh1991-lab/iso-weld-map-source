@@ -97,7 +97,9 @@ export default function ReportSetup({ rolesOnly = false }) {
       (!t.form_company_id || t.form_company_id === party?.company_id)).map(t => "/forms/" + t.code));
     const dutyCatalog = data.tileCatalog.map(g=>({...g,sections:g.sections.map(s=>({...s,
       tiles:s.tiles.filter(t=>!t.href.startsWith("/forms/") || allowedForms.has(t.href))}))}));
-    const currentDuty = roleDuties.find((d) => d.id === dutyId);
+    const currentDuty = sharedDuty?.localKey
+      ? data.duties.find((d) => d.id === sharedDuty.localKey)
+      : roleDuties.find((d) => d.id === dutyId);
     const chooseDuty = (d) => {
       setDutyId(d.id);
       setNd({ id: d.id, code: d.code || "", name: d.name, description: d.description || "", permissions: d.permissions,
@@ -119,18 +121,25 @@ export default function ReportSetup({ rolesOnly = false }) {
           if (localDuty) chooseDuty(localDuty);
           else { setDutyId(null); setNd(blankDuty); }
         }} />
-      {inheritedDuties.length > 0 && <section className="card">
-        <h2>وظایف زیرمجموعهٔ نقش</h2>
-        <ul>{inheritedDuties.map((duty) => <li key={duty.key}>
-          <button type="button" className="link" aria-pressed={sharedDutyKey === duty.key} onClick={() => {
-            setDutyTab("users");
-            const local = data.duties.find((d) => d.id === duty.localKey);
-            if (local) { setSharedSelection(null); setRoleId(local.roleId); chooseDuty(local); }
-            else setSharedDutyKey(duty.key);
-          }}>{duty.label}</button> {!duty.localId && <small className="err">(اشتراکی)</small>}
-          {duty.localId && <button type="button" className="btn ghost sm"
-            onClick={() => changeLink(sharedParty.key, { removeId: duty.localId })}>حذف پیوند محلی</button>}
-        </li>)}</ul>
+      {sharedRole && <section className="card" data-shared-role-duties>
+        <h2>وظایف زیرمجموعهٔ نقش · {sharedRole.label}</h2>
+        <SharedDutyCreate key={sharedSelection.id} tr={tr}
+          roles={data.roles.filter((role) => role.contract_id === contractId && role.stakeholder_id === sharedParty.key)}
+          save={(newDuty) => changeLink(sharedParty.key, { parentKey: sharedRole.key, newDuty })} />
+        <ul>{inheritedDuties.map((duty) => {
+          const local = data.duties.find((d) => d.id === duty.localKey);
+          return <li key={duty.key}>
+            <button type="button" className="link" disabled={!!duty.localKey && !local}
+              aria-pressed={sharedDutyKey === duty.key} onClick={() => {
+                setDutyTab("users");
+                setSharedDutyKey(duty.key);
+                if (local) chooseDuty(local);
+                else { setDutyId(null); setNd(blankDuty); }
+              }}>{duty.label}</button> {!duty.localId && <small className="err">(اشتراکی)</small>}
+            {duty.localId && <button type="button" className="btn ghost sm"
+              onClick={() => changeLink(sharedParty.key, { removeId: duty.localId })}>حذف پیوند محلی</button>}
+          </li>;
+        })}</ul>
       </section>}
       {!sharedSelection && (
         <div className="card" data-duties>
@@ -215,6 +224,11 @@ export default function ReportSetup({ rolesOnly = false }) {
       </div>}
       {dutyTab === "rights" && !currentDuty && <p className="empty-note">{tr("rs.pickDuty")}</p>}
       {dutyTab === "rights" && currentDuty && nd.id===currentDuty.id && <section className="card"><h2>سطح دسترسی وظیفه · {currentDuty.name}</h2>
+              {sharedDuty?.localKey && <div className="grid2">
+                <label>{tr("rs.duty")} <input required value={nd.name} onChange={(e) => setNd({ ...nd, name: e.target.value })} /></label>
+                <label>{tr("rs.code")} <input dir="ltr" value={nd.code} onChange={(e) => setNd({ ...nd, code: e.target.value })} /></label>
+                <label>{tr("rs.desc")} <input value={nd.description} onChange={(e) => setNd({ ...nd, description: e.target.value })} /></label>
+              </div>}
               <Rights value={nd.permissions} on={(p) => setNd({ ...nd, permissions: p })} data={data} perm={perm} tr={tr} label={tr("rs.dutyRights")} />
               <DutyTiles catalog={dutyCatalog} value={nd.tiles} onChange={(tiles) => setNd({ ...nd, tiles })} tr={tr} />
               <DutyForms key={nd.id || "new"} data={data} roleId={nd.roleId ?? roleId} value={nd.formRules} onChange={(formRules) => setNd({ ...nd, formRules })} tr={tr} />
@@ -222,7 +236,9 @@ export default function ReportSetup({ rolesOnly = false }) {
                 onChange={(planningForms) => setNd({ ...nd, planningForms })} tr={tr} />
               {Object.keys(nd.planningForms).length === 0 && <DutyPmsPicker data={data} roleId={nd.roleId ?? roleId} value={nd.pmsScope}
                 onChange={(pmsScope) => setNd({ ...nd, pmsScope })} tr={tr} />}
-        <button type="button" className="btn" onClick={()=>post({kind:"duty", ...nd}, tr("rs.dutySaved"))}>{tr("common.save")}</button>
+        <button type="button" className="btn" disabled={!nd.name.trim()} onClick={async () => {
+          if (await post({ kind: "duty", ...nd }, tr("rs.dutySaved"))) await shared.reload();
+        }}>{tr("common.save")}</button>
       </section>}
     </section>;
   }
@@ -855,6 +871,41 @@ function StageApprover({ st, post, duties }) {
       </div>
     </div>
   );
+}
+
+function SharedDutyCreate({ roles, save, tr }) {
+  const defaults = { name: "", code: "", description: "", roleId: roles[0]?.id || "", roleName: "" };
+  const [draft, setDraft] = useState(defaults);
+  const [busy, setBusy] = useState(false);
+  const [open, setOpen] = useState(false);
+  const set = (name, value) => setDraft((old) => ({ ...old, [name]: value }));
+  return <details className="inlinefold" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+    <summary>تعریف وظیفهٔ محلی زیر نقش اشتراکی</summary>
+    <form onSubmit={async (event) => {
+      event.preventDefault();
+      if (busy) return;
+      setBusy(true);
+      try {
+        if (await save({ ...draft, roleName: draft.roleId ? undefined : draft.roleName })) {
+          setDraft(defaults);
+          setOpen(false);
+        }
+      } finally { setBusy(false); }
+    }}>
+      <fieldset className="grid2" disabled={busy}>
+        <label>نقش محلی مسئول <select aria-label="نقش محلی مسئول" value={draft.roleId} onChange={(e) => set("roleId", e.target.value)}>
+          <option value="">ایجاد نقش محلی جدید</option>
+          {roles.map((role) => <option key={role.id} value={role.id}>{role.name}</option>)}
+        </select></label>
+        {!draft.roleId && <label>نام نقش محلی جدید <input value={draft.roleName} required maxLength={80}
+          onChange={(e) => set("roleName", e.target.value)} /></label>}
+        <label>{tr("rs.duty")} <input value={draft.name} required onChange={(e) => set("name", e.target.value)} /></label>
+        <label>{tr("rs.code")} <input value={draft.code} maxLength={24} dir="ltr" onChange={(e) => set("code", e.target.value)} /></label>
+        <label>{tr("rs.desc")} <input value={draft.description} onChange={(e) => set("description", e.target.value)} /></label>
+        <button type="submit" className="btn">{tr("rs.saveDuty")}</button>
+      </fieldset>
+    </form>
+  </details>;
 }
 
 /** Roles retain their own duties when moved under another role. */
