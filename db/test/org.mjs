@@ -392,7 +392,7 @@ test("a contract's resources sit in its resource tree, move between branches, an
 
 test("company-role sharing resolves live source rows across project scopes and blocks a chained base", async () => {
   const {saveShare,shareState,editExtension,inheritedStructure} = await import("../../lib/db/repos/structure-sharing.mjs");
-  const {saveRole} = await import("../../lib/db/repos/workflows.mjs");
+  const {saveRole, saveDuty, setDutyMember, setGroupDuty} = await import("../../lib/db/repos/workflows.mjs");
   const register = (projectId,contractId) => inP(() => org.addContractStakeholder(db,{projectId,contractId,companyId:kavian.id,role:"inspector"}),projectId);
   const origin = await register(P,contract.id);
   const source = {projectId:P,contractId:contract.id,stakeholderId:origin.id};
@@ -419,6 +419,11 @@ test("company-role sharing resolves live source rows across project scopes and b
   await throws(() => inP(() => editExtension(db,{...child,localKey:role.id}),P2),"سازگار");
   await inP(() => editExtension(db,{...child,removeId:linked.localId}),P2);
   equal((await inherited())[0].children[0].children,[]);
+  await inP(() => editExtension(db,{...target,category:"roles",parentKey:role.id,newRole:{name:"Local branch from shared role"}}),P2);
+  const localBranch = (await inherited())[0].children[0].children.find((item) => item.label === "Local branch from shared role");
+  assert(localBranch?.localKey);
+  equal((await read()).tree.roles.map((item) => item.label), ["Lead inspector"]);
+
 
   const reports = await import("../../lib/db/repos/reports.mjs");
   const {decideSharedSigner} = await import("../../lib/db/repos/structure-sharing.mjs");
@@ -429,6 +434,16 @@ test("company-role sharing resolves live source rows across project scopes and b
     VALUES($1,$2,$3,'Inspector','view',$4) RETURNING id`,[ctx.projectId,ctx.contractId,signer.id,decree])).rows[0],ctx.projectId);
   const originAppointment = await appoint(source,"SOURCE-10");
   const destinationAppointment = await appoint(target,"DEST-20");
+  const sourceDuty = await inP(() => saveDuty(db,{projectId:P,roleId:role.id,name:"Source reviewer",permissions:["view"]}));
+  await inP(() => setDutyMember(db,{projectId:P,dutyId:sourceDuty.id,userId:signer.id,decree:"SOURCE-10",active:true}));
+  const sharedType = await inP(() => reports.upsertReportType(db,{projectId:P,code:"DUTYSHARE",name:"Duty-linked report"}));
+  const sharedStage = await inP(() => reports.upsertStage(db,{projectId:P,reportTypeId:sharedType.id,seq:1,name:"Observe"}));
+  const sharedGroup = await inP(() => reports.upsertGroup(db,{projectId:P,stageId:sharedStage.id,seq:1,name:"Reviewers"}));
+  await inP(() => setGroupDuty(db,{projectId:P,groupId:sharedGroup.id,dutyId:sourceDuty.id}));
+  const sourceFlow = (await read()).tree.workflows.find((item) => item.key === sharedStage.workflow_id);
+  const dutyNode = sourceFlow?.children[0].children[0].children[0];
+  equal(dutyNode?.requires, ["roles",sourceDuty.id]);
+  equal(dutyNode?.children[0].requires, ["users",signer.id]);
   const subscribe = users => inP(()=>saveShare(db,{...target,kind:"share-selection",sourceId:base.id,selection:{users}}),P2);
   await subscribe([signer.id]);
   const type = await inP(()=>reports.upsertReportType(db,{projectId:P2,code:"SIG",name:"Shared signing"}),P2);

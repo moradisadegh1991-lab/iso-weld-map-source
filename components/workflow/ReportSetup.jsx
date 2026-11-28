@@ -504,18 +504,20 @@ function Workflow({ wf, data, post, perm, tr }) {
         {reports > 0 && <p className="muted sm">{tr("rs.hasReports", { n: reports })}</p>}
         {wf.stageList.length === 0 && <p className="empty-note">{tr("rs.noStages")}</p>}
         <div className="ptabs" dir="ltr" role="tablist" aria-label={tr("rs.workflowStages")} style={{ overflowX: "auto", flexWrap: "nowrap" }}>
-          {wf.stageList.map((stage) => <button type="button" key={stage.id} role="tab" draggable={!reordering}
-            aria-selected={selectedStage?.id === stage.id} onClick={() => setStageId(stage.id)}
-            onDragStart={(e) => { dragging.current = stage.id; e.dataTransfer.setData("text/plain", stage.id); }}
-            onDragEnd={() => { dragging.current = null; }}
+          {wf.stageList.map((stage) => <div key={stage.id} data-stage-tile={stage.id} style={{ flexShrink: 0 }}
             onDragOver={(e) => { if (dragging.current) e.preventDefault(); }}
-            onDrop={(e) => { e.preventDefault(); moveStage(dragging.current, stage.id); dragging.current = null; }}
-            onKeyDown={(e) => {
-              if (!(e.ctrlKey || e.metaKey) || !["ArrowLeft", "ArrowRight"].includes(e.key)) return;
-              e.preventDefault();
-              const index = wf.stageList.indexOf(stage) + (e.key === "ArrowLeft" ? -1 : 1);
-              moveStage(stage.id, wf.stageList[index]?.id);
-            }}>{stage.seq}. <bdi>{stage.name}</bdi></button>)}
+            onDrop={(e) => { if (dragging.current) { e.preventDefault(); moveStage(dragging.current, stage.id); dragging.current = null; } }}>
+            <span data-stage-grip draggable={!reordering} aria-hidden="true" style={{ cursor: "grab", paddingInline: 4 }}
+              onDragStart={(e) => { dragging.current = stage.id; e.dataTransfer.setData("text/plain", stage.id); }}
+              onDragEnd={() => { dragging.current = null; }}>⠿</span>
+            <button type="button" role="tab" aria-selected={selectedStage?.id === stage.id} onClick={() => setStageId(stage.id)}
+              onKeyDown={(e) => {
+                if (!(e.ctrlKey || e.metaKey) || !["ArrowLeft", "ArrowRight"].includes(e.key)) return;
+                e.preventDefault();
+                const index = wf.stageList.indexOf(stage) + (e.key === "ArrowLeft" ? -1 : 1);
+                moveStage(stage.id, wf.stageList[index]?.id);
+              }}>{stage.seq}. <bdi>{stage.name}</bdi></button>
+          </div>)}
         </div>
         {selectedStage && [selectedStage].map((st) => (
           <div className="stagebox" role="tabpanel" key={st.id}>
