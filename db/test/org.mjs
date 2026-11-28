@@ -476,6 +476,33 @@ test("company-role sharing resolves live source rows across project scopes and b
   await subscribe([]);
   await subscribe([signer.id]);
   equal(await effective(),[]);
+  // Link the explicitly shared source group to the destination form/group.
+  const sourceWorkflow = [sourceFlow.key, sharedStage.id, sharedGroup.id, dutyNode.key, dutyNode.children[0].key];
+  const saveSelection = workflows => inP(() => saveShare(db, {
+    ...target, kind:"share-selection", sourceId:base.id,
+    selection:{users:[signer.id],roles:[role.id,sourceDuty.id],workflows},
+  }),P2);
+  await saveSelection(sourceWorkflow);
+  const grant = { ...approve, sourceGroupId:sharedGroup.id, permissions:["view","edit"] };
+  const edit = (n) => inP(() => reports.editReport(db,{projectId:P2,reportId:secondReport.id,userId:signer.id,content:{test:n}}),P2);
+  await throws(() => decide(grant),"همهٔ مجوزهای انتخاب‌شده");
+  equal(await effective(),[]);
+  await inP(() => setGroupDuty(db,{projectId:P,groupId:sharedGroup.id,dutyId:sourceDuty.id,permissions:["view","edit"]}));
+  await inP(() => setDutyMember(db,{projectId:P,dutyId:sourceDuty.id,userId:signer.id,decree:"SOURCE-10",active:true,permissions:["view"]}));
+  await throws(() => decide(grant),"همهٔ مجوزهای انتخاب‌شده");
+  await inP(() => setDutyMember(db,{projectId:P,dutyId:sourceDuty.id,userId:signer.id,decree:"SOURCE-10",active:true,permissions:null}));
+  await decide(grant);
+  await edit(1);
+  await throws(() => sign(secondReport),"حق امضا ندارید");
+  await inP(() => setGroupDuty(db,{projectId:P,groupId:sharedGroup.id,dutyId:sourceDuty.id,permissions:["view","edit"],scope:["source-only"]}));
+  equal(await effective(),[]);
+  await inP(() => setGroupDuty(db,{projectId:P,groupId:sharedGroup.id,dutyId:sourceDuty.id,permissions:["view"]}));
+  equal((await effective())[0].permissions,["view"]);
+  await throws(() => edit(2),"ویرایش");
+  await saveSelection(sourceWorkflow.slice(0,-1));
+  await saveSelection(sourceWorkflow);
+  equal(await effective(),[]);
+  equal((await read()).signing.approvals,[]);
   await throws(() => inP(() => saveShare(db,{...target,kind:"share-base",enabled:true,sourceId:""}),P2),"استفاده‌کننده");
 });
 
