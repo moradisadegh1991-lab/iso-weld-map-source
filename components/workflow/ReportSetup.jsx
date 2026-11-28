@@ -126,17 +126,20 @@ export default function ReportSetup({ rolesOnly = false }) {
         <SharedDutyCreate key={sharedSelection.id} tr={tr}
           roles={data.roles.filter((role) => role.contract_id === contractId && role.stakeholder_id === sharedParty.key)}
           save={(newDuty) => changeLink(sharedParty.key, { parentKey: sharedRole.key, newDuty })} />
-        <ul>{inheritedDuties.map((duty) => <li key={duty.key}>
-          <button type="button" className="link" aria-pressed={sharedDutyKey === duty.key} onClick={() => {
-            setDutyTab("users");
-            setSharedDutyKey(duty.key);
-            const local = data.duties.find((d) => d.id === duty.localKey);
-            if (local) chooseDuty(local);
-            else { setDutyId(null); setNd(blankDuty); }
-          }}>{duty.label}</button> {!duty.localId && <small className="err">(اشتراکی)</small>}
-          {duty.localId && <button type="button" className="btn ghost sm"
-            onClick={() => changeLink(sharedParty.key, { removeId: duty.localId })}>حذف پیوند محلی</button>}
-        </li>)}</ul>
+        <ul>{inheritedDuties.map((duty) => {
+          const local = data.duties.find((d) => d.id === duty.localKey);
+          return <li key={duty.key}>
+            <button type="button" className="link" disabled={!!duty.localKey && !local}
+              aria-pressed={sharedDutyKey === duty.key} onClick={() => {
+                setDutyTab("users");
+                setSharedDutyKey(duty.key);
+                if (local) chooseDuty(local);
+                else { setDutyId(null); setNd(blankDuty); }
+              }}>{duty.label}</button> {!duty.localId && <small className="err">(اشتراکی)</small>}
+            {duty.localId && <button type="button" className="btn ghost sm"
+              onClick={() => changeLink(sharedParty.key, { removeId: duty.localId })}>حذف پیوند محلی</button>}
+          </li>;
+        })}</ul>
       </section>}
       {!sharedSelection && (
         <div className="card" data-duties>
@@ -890,7 +893,7 @@ function SharedDutyCreate({ roles, save, tr }) {
       } finally { setBusy(false); }
     }}>
       <fieldset className="grid2" disabled={busy}>
-        <label>نقش محلی مسئول <select value={draft.roleId} onChange={(e) => set("roleId", e.target.value)}>
+        <label>نقش محلی مسئول <select aria-label="نقش محلی مسئول" value={draft.roleId} onChange={(e) => set("roleId", e.target.value)}>
           <option value="">ایجاد نقش محلی جدید</option>
           {roles.map((role) => <option key={role.id} value={role.id}>{role.name}</option>)}
         </select></label>
