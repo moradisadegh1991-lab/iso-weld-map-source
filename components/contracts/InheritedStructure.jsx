@@ -19,7 +19,7 @@ export default function InheritedStructure({category,title}) {
   function item(n,stakeholderId) {
     const label = <>{n.label} {n.localId
       ? <button type="button" disabled={busy} onClick={()=>change(stakeholderId,{removeId:n.localId})}>حذف پیوند محلی</button>
-      : <small className="err">(اشتراکی)</small>}</>;
+      : <small className="shared-mark">(اشتراکی)</small>}</>;
     return <li key={n.key}>{n.children.length || n.choices?.length ? <details open><summary>{label}</summary>
       {!!n.choices?.length && <label>افزودن ردیف محلی <select value="" disabled={busy}
         onChange={e=>change(stakeholderId,{parentKey:n.key,localKey:e.target.value})}><option value="">انتخاب</option>

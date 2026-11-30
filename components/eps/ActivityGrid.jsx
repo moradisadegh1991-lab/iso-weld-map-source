@@ -75,7 +75,7 @@ export function Hl({ text, q }) {
   return <>{splitHits(text, q).map((p, i) => (p.hit ? <mark key={i} style={{ background: "#ffe14d", color: "#111", padding: 0 }}>{p.text}</mark> : <span key={i}>{p.text}</span>))}</>;
 }
 
-export default function ActivityGrid({ data, columns: own, defaultCols, storeKey, selected, onSelect, onOpen = null, keep = null, onVisible = null, gantt = true, toolbar = null, persist = true, ops = null, customKey = null, planningDates = false, onEditIdentifiers }) {
+export default function ActivityGrid({ data, columns: own, defaultCols, storeKey, selected, onSelect, onOpen = null, keep = null, onVisible = null, gantt = true, toolbar = null, persist = true, ops = null, customKey = null, planningDates = false, onEditIdentifiers, onEditActivityNo }) {
   const all = useMemo(() => flatRows(data.roots), [data]);
   const { t, locale } = usePrefs();
   // the project's own columns (owner's requirements 2026-10-22, item 7): shown after the page's, unless unticked; a row's value kept by its id
@@ -90,6 +90,7 @@ export default function ActivityGrid({ data, columns: own, defaultCols, storeKey
   const x = { ...useEpsFmt(), t };
   const [picked, setPicked] = useState(() => new Set());
   const [editing, setEditing] = useState(null);         // { id, row, values, orig, draftOf? }
+  const [activityNoEdit, setActivityNoEdit] = useState(null); // { id, value, orig }
   const [ask, setAsk] = useState(null);                 // leaving a changed row: { next }
   const [menu, setMenu] = useState(null);               // the right-click menu: { x, y, row }
   const [clip, setClip] = useState(null);               // { mode: copy|cut, rows }
@@ -355,9 +356,31 @@ export default function ActivityGrid({ data, columns: own, defaultCols, storeKey
     if (c.hits && typeof v === "string") return c.key === "name" ? <bdi><Hl text={v} q={q} /></bdi> : <Hl text={v} q={q} />;
     return v;
   };
+  const saveActivityNo = async (r, nextVal, origVal) => {
+    setActivityNoEdit(null);
+    if (!onEditActivityNo || nextVal === origVal) return;
+    await onEditActivityNo(r, nextVal);
+  };
   const displayCell = (r, c) => {
     const value = cell(r, c);
-    if (!onEditIdentifiers || r.kind !== "act" || !r.item.plan || !["code", "activityNo"].includes(c.key)) return value;
+    if (r.kind !== "act" || !r.item.plan) return value;
+    if (c.key === "activityNo" && onEditActivityNo) {
+      if (activityNoEdit?.id === r.id) {
+        return <input className="p6-in" dir="ltr" autoFocus aria-label={`${t(c.title)} · ${r.item.code}`}
+          value={activityNoEdit.value}
+          onClick={(e) => e.stopPropagation()}
+          onChange={(e) => setActivityNoEdit({ ...activityNoEdit, value: e.target.value })}
+          onBlur={() => saveActivityNo(r, activityNoEdit.value, activityNoEdit.orig)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") { e.preventDefault(); saveActivityNo(r, activityNoEdit.value, activityNoEdit.orig); }
+            if (e.key === "Escape") { e.preventDefault(); setActivityNoEdit(null); }
+          }} />;
+      }
+      const rawNo = r.item.activity_no ?? r.item.activityNo ?? "";
+      return <button type="button" className="link" aria-label={`${t(c.title)} · ${r.item.code}`}
+        onClick={(e) => { e.stopPropagation(); guard(() => { onSelect?.(r); setEditing(null); setActivityNoEdit({ id: r.id, value: rawNo, orig: rawNo }); }); }}>{value || "—"}</button>;
+    }
+    if (!onEditIdentifiers || !["code", "activityNo"].includes(c.key)) return value;
     return <button type="button" className="link" aria-label={`${t(c.title)} · ${r.item.code}`}
       onClick={() => guard(() => { onSelect?.(r); setEditing(null); onEditIdentifiers(r); })}>{value || "—"}</button>;
   };

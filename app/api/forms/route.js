@@ -43,7 +43,7 @@ export async function GET(request) {
       const labels = { fieldTypes: FIELD_TYPES, sources: SOURCES, claimFields: CLAIM_FIELDS, sections: AREAS };
       const id = q("id");
       if (id) {
-        const v = await forms.formReportView(db, { projectId, reportId: id, userId: user.id });
+        const v = await forms.formReportView(db, { projectId, reportId: id, userId: user.id, contractId });
         if (!forms.companyFormAllowed(membership, v.type.companyId)) throw notFound();
         if (v.type.formContractId && v.type.formContractId !== contractId) throw notFound();
         if (!formAllowed(membership, v.type.code)) throw notFound();
@@ -57,13 +57,13 @@ export async function GET(request) {
         if (t.template) return Response.json({ type: t, stages: [], reports: [], users: [], labels,
           may: { create: false, hasWorkflowAccess: false, install: forms.mayDesign(membership, t.section) } });
         if (q("work")) return Response.json({ work: await forms.acceptedWork(db, { projectId, section: t.section, date: q("work") }) });
-        const stages = await rp.workflowOf(db, { projectId, reportTypeId: t.id });
+        const stages = await rp.workflowOf(db, { projectId, reportTypeId: t.id, contractId });
         const { rows: users } = await db.query(
           `SELECT u.id, COALESCE(u.display_name, u.email) AS name FROM project_member m JOIN app_user u ON u.id = m.user_id
             WHERE m.project_id = $1 AND u.is_active ORDER BY 2`, [projectId]);
         return Response.json({ type: { id: t.id, code: t.code, name: t.name, description: t.description, section: t.section, form: t.form },
           stages: stages.map((s) => ({ seq: s.seq, name: s.name, groups: s.groups.map((g) => ({ name: g.name, members: g.members.length })) })),
-          reports: await rp.listReports(db, { projectId, reportTypeId: t.id, userId: user.id }), users, labels,
+          reports: await rp.listReports(db, { projectId, reportTypeId: t.id, userId: user.id, contractId }), users, labels,
           may: { create: checkCreate(stages, user.id).ok, hasWorkflowAccess: canView(stages, user.id), design: forms.mayDesign(membership, t.section) } });
       }
       const all = (await forms.formTypes(db, { projectId, contractId, published: true })).filter((form) => form.active && forms.companyFormAllowed(membership, form.form_company_id));

@@ -162,9 +162,12 @@ export default function PlanningPage() {
         <PlanningActivityHistory data={history.data} selected={sel} loading={history.busy} error={history.error}
           onEditIdentifiers={may && selectedActivityId && plan.has(selectedActivityId) ? () => {
             setIdentifierEdit({ versionId, activity: plan.get(selectedActivityId), planId: plan.get(selectedActivityId).id });
-          } : undefined} />
+          } : undefined}
+          onEditActivityNo={may && selectedActivityId && plan.has(selectedActivityId) ? (activityNo) =>
+            post({ kind: "plan-identifiers", id: plan.get(selectedActivityId).id, code: plan.get(selectedActivityId).code, activityNo }, () => t("ep.identifiers.saved"))
+          : undefined} />
         {identifierEdit?.versionId === versionId && <PlanIdentifiers key={identifierEdit.planId} {...identifierEdit}
-          save={post} onClose={() => setIdentifierEdit(null)} />}
+          roots={tree.data?.roots || []} save={post} onClose={() => setIdentifierEdit(null)} />}
       </div>
     </div>
   );

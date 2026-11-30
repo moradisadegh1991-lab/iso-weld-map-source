@@ -44,7 +44,7 @@ export function Workflow({ v }) {
   );
 }
 
-export function Actions({ v, users, post }) {
+export function Actions({ v, users, post, readOnly = false }) {
   const [comment, setComment] = useState("");
   const [to, setTo] = useState([]);
   const [note, setNote] = useState("");
@@ -56,6 +56,7 @@ export function Actions({ v, users, post }) {
   return (
     <div className="card">
       <h2>{t("wf.actions")}</h2>
+      <fieldset disabled={readOnly} style={{ border: "none", padding: 0, margin: 0 }}>
       <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
         {m.signFor.map((g) => <button key={g} className="btn" type="button" onClick={() => post({ kind: "sign", groupId: g, acceptChanges: accept }, () => t("wf.signed"))}>{t("wf.signFor", { group: groupName(g) })}</button>)}
         {m.withdraw && <button className="btn ghost" type="button" onClick={() => post({ kind: "withdraw" }, () => t("wf.withdrawn"))}>{t("wf.withdraw")}</button>}
@@ -80,6 +81,7 @@ export function Actions({ v, users, post }) {
         <button className="btn" type="button" disabled={!to.length} onClick={async () => { if (await post({ kind: "send", userIds: to, note }, (r) => t("wf.sent", { n: r.row }))) setTo([]); }}>{t("wf.sendBtn")}</button>
       </div>
       </>}
+      </fieldset>
     </div>
   );
 }

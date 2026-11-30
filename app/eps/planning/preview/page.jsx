@@ -134,11 +134,13 @@ export default function PlanningPreviewPage() {
       {ok && <p className="okmsg toast" role="status">{ok}</p>}
       {data.roots.length === 0 ? <p className="empty-note">{t("ep.pl.empty")}</p> : (
         <div style={{ height }}>
-          <ActivityGrid onEditIdentifiers={may ? (row) => setIdentifierEdit(row.item) : undefined} planningDates data={data} columns={columns} defaultCols={["code", "activityNo", "name", "unit", "volActual", "done", "pct", "pStart", "pDays", "pFinish", "pBefore", "pPlanned", "pDesc", ...PLAN_COST_COLUMNS.map((c) => c.key)]}
+          <ActivityGrid onEditIdentifiers={may ? (row) => setIdentifierEdit(row.item) : undefined}
+            onEditActivityNo={may ? (row, activityNo) => postPlan({ kind: "plan-identifiers", id: row.item.plan.id, code: row.item.code, activityNo }, () => t("ep.identifiers.saved")) : undefined}
+            planningDates data={data} columns={columns} defaultCols={["code", "activityNo", "name", "unit", "volActual", "done", "pct", "pStart", "pDays", "pFinish", "pBefore", "pPlanned", "pDesc", ...PLAN_COST_COLUMNS.map((c) => c.key)]}
             storeKey="p6-plan-preview" selected={sel?.id} onSelect={(r) => setSel(r)} ops={ops} />
         </div>)}
       {identifierEdit && <PlanIdentifiers key={identifierEdit.id} activity={identifierEdit} planId={identifierEdit.plan.id}
-        save={postPlan} onClose={() => setIdentifierEdit(null)} />}
+        roots={tree.data?.roots || []} save={postPlan} onClose={() => setIdentifierEdit(null)} />}
       {grip}
       <div className="p6-detail" data-preview-tabs>
         <div className="p6-tabs" role="tablist">{TABS.map((k) => <button key={k} type="button" role="tab" data-tab={k} aria-selected={tab === k} className={tab === k ? "on" : undefined}

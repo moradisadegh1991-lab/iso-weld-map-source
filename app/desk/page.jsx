@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { usePlatform, useProjectData } from "../../lib/client/platform.mjs";
 import { usePrefs } from "../../lib/client/prefs.mjs";
 import TableKit from "../../components/ui/TableKit";
@@ -26,6 +27,7 @@ export default function DeskPage() {
 }
 
 function RequestLists({ data, t, date }) {
+  const router = useRouter();
   const [filter, setFilter] = useState("types");
   const [status, setStatus] = useState("");
   const [codes, setCodes] = useState([]);
@@ -63,7 +65,8 @@ function RequestLists({ data, t, date }) {
           <TableKit name="desk-requests" min={1} onRowNavigate={setId}><table className="dtable" data-desk-list={status || "all"}>
             <thead><tr><th>{t("dk.form")}</th><th>{t("dk.no")}</th><th>{t("dk.date")}</th><th>{t("dk.titleCol")}</th><th>{t("dk.status")}</th></tr></thead>
             <tbody>{rows.map((row) => <tr key={row.id} data-key={row.id} data-request={row.reportNo} data-current={row.id === id || undefined}
-              onClick={() => setId(row.id)} style={{ fontWeight: row.acted === false ? 700 : undefined }}>
+              onClick={() => setId(row.id)} onDoubleClick={() => row.href && router.push(row.href)}
+              style={{ cursor: row.href ? "pointer" : undefined, fontWeight: row.acted === false ? 700 : undefined }}>
               <td className="mono">{row.typeCode}</td>
               <td><button className="linkbtn mono" type="button" onClick={() => setId(row.id)}>{row.reportNo}</button></td>
               <td className="mono">{date(row.reportDate)}</td><td>{row.title || "—"}</td>

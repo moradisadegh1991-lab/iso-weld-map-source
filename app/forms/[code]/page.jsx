@@ -46,10 +46,10 @@ export default function FormReportsPage() {
     <div className="page">
       <div className="pagehead"><h1>{T.name}</h1>
         <span className="sub"><span className="mono">{T.code}</span> · {data.labels.sections[T.section]} · گردش کار: {data.stages.map((s) => s.name).join(" ← ")}</span></div>
-      {data.may.hasWorkflowAccess === false && <p className="sm muted" role="status">سطح دسترسی به این فرم برای شما تعریف نشده است</p>}
+      {data.may.hasWorkflowAccess === false && <div className="check warn" role="alert">سطح دسترسی به این فرم برای شما تعریف نشده است.</div>}
       {!openId && msg && <p className="err" role="alert">{msg}</p>}
       {!openId && ok && <p className="okmsg" role="status">{ok}</p>}
-      {openId ? <ReportView key={`${contractId}:${openId}`} projectId={projectId} contractId={contractId} id={openId} call={call} users={data.users} close={() => { setOpenId(null); reload(); }} />
+      {openId ? <ReportView key={`${contractId}:${openId}`} projectId={projectId} contractId={contractId} id={openId} call={call} users={data.users} readOnly={data.may.hasWorkflowAccess === false} close={() => { setOpenId(null); reload(); }} />
         : <>
           {T.template && data.may.install && <button className="btn" type="button" onClick={async () => {
             if (await post({ kind: "install-type" }, () => "فرم در این پروژه فعال شد. گردش کار و اعضا را در همین پروژه تعیین کنید.")) reloadShell();
@@ -103,7 +103,7 @@ function NewReport({ T, projectId, contractId, code, call, post, open }) {
   );
 }
 
-function ReportView({ projectId, contractId, id, call, users, close }) {
+function ReportView({ projectId, contractId, id, call, users, readOnly = false, close }) {
   const [v, setV] = useState(null);
   const [err, setErr] = useState(null);
   const [msg, setMsg] = useState(null);
@@ -165,7 +165,7 @@ function ReportView({ projectId, contractId, id, call, users, close }) {
               <tfoot><tr><td><b>جمع</b></td>{def.columns.map((x) => <td key={x.key} className="mono">{x.type === "number" ? <b>{sum(x.key).toLocaleString("fa-IR")}</b> : ""}</td>)}{editing && <td />}</tr></tfoot>)}
           </table></TableKit></div>
           {c.rows.length === 0 && <p className="empty-note">ردیفی ثبت نشده.</p>}
-          {v.may.edit && !editing && <button className="btn" type="button" onClick={() => setDraft(structuredClone(v.content))}>ویرایش</button>}
+          {!readOnly && v.may.edit && !editing && <button className="btn" type="button" onClick={() => setDraft(structuredClone(v.content))}>ویرایش</button>}
           {editing && (
             <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
               <button className="btn ghost" type="button" onClick={() => setDraft({ ...c, rows: [...c.rows, { id: `n${Date.now().toString(36)}` }] })}>+ ردیف</button>
@@ -173,7 +173,7 @@ function ReportView({ projectId, contractId, id, call, users, close }) {
               <button className="btn ghost" type="button" onClick={() => setDraft(null)}>انصراف</button>
             </div>)}
         </div>)}
-      {tab === "actions" && <Actions v={v} users={users} post={post} />}
+      {tab === "actions" && <Actions v={v} users={users} post={post} readOnly={readOnly} />}
       {tab === "history" && <History v={v} />}
     </>
   );

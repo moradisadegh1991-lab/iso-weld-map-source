@@ -1,13 +1,15 @@
 "use client";
+import { useState } from "react";
 import { usePrefs } from "../../lib/client/prefs.mjs";
 import { useEpsFmt } from "./ActivityDetail";
 
 /** The bottom panel shows only the selected activity's history, not all
  * planning rows. Derived quantities are read-only and computed server-side.
  */
-export default function PlanningActivityHistory({ data, selected, loading, error, onEditIdentifiers }) {
+export default function PlanningActivityHistory({ data, selected, loading, error, onEditIdentifiers, onEditActivityNo }) {
   const { t } = usePrefs();
   const { fmt, day } = useEpsFmt();
+  const [editingNo, setEditingNo] = useState(null);
   if (!selected || selected.kind !== "act") {
     return <p className="empty-note" data-plan-history-empty>{t("ep.historySelect")}</p>;
   }
@@ -36,8 +38,27 @@ export default function PlanningActivityHistory({ data, selected, loading, error
     ["remark", t("ep.historyRemark")],
     ["status", t("ep.historyStatus")],
   ];
+  const saveNo = async (nextVal, origVal) => {
+    setEditingNo(null);
+    if (!onEditActivityNo || nextVal === origVal) return;
+    await onEditActivityNo(nextVal);
+  };
   const display = (row, key, kind) => {
     if (kind === "identifier") {
+      if (key === "activityNo" && onEditActivityNo) {
+        const currentNo = data.activity?.activityNo ?? "";
+        if (editingNo !== null) {
+          return <input type="text" dir="ltr" autoFocus aria-label="Activity ID (Activity NO)"
+            value={editingNo.value}
+            onChange={(e) => setEditingNo({ ...editingNo, value: e.target.value })}
+            onBlur={() => saveNo(editingNo.value, editingNo.orig)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") { e.preventDefault(); saveNo(editingNo.value, editingNo.orig); }
+              if (e.key === "Escape") { e.preventDefault(); setEditingNo(null); }
+            }} />;
+        }
+        return <button type="button" className="link" dir="ltr" onClick={() => setEditingNo({ value: currentNo, orig: currentNo })}>{currentNo || "—"}</button>;
+      }
       const value = key === "activityCode" ? data.activity?.code : data.activity?.activityNo;
       return onEditIdentifiers
         ? <button type="button" className="link" onClick={onEditIdentifiers} dir="ltr">{value || "—"}</button>

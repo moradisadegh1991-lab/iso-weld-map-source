@@ -63,7 +63,7 @@ function Branch({category,nodes,selection,update}) {
     if(!showAll && !matches(n)) return null;
     const control = <><label style={{color:allowed(n) ? undefined : "var(--dim)"}}>
       <input type="checkbox" checked={chosen.has(n.key)} disabled={!allowed(n)} onChange={e=>toggle([n],e.target.checked)} /> {n.label}</label>
-      {chosen.has(n.key) && <small className="err"> (اشتراکی)</small>}
+      {chosen.has(n.key) && <small className="shared-mark">(اشتراکی)</small>}
       {!allowed(n) && n.requires && <small className="err"> {blocked[n.requires[0]]}</small>}</>;
     return <li key={n.key}>{n.children.length ? <details open={query ? true : undefined}><summary>{control}</summary><ul>
       {n.children.map(c=>item(c,showAll || !!query && n.label.includes(query)))}</ul></details> : control}</li>;

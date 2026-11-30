@@ -1,6 +1,6 @@
 "use client";
 import InheritedStructure from "../../components/contracts/InheritedStructure";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import TreeEditor from "../../components/ui/TreeEditor";
 import { SECTIONS } from "../../lib/platform/navigation.mjs";
@@ -41,6 +41,7 @@ export default function FormsPage() {
   const [msg, setMsg] = useState(null);
   const [ok, setOk] = useState(null);
   const [busy, setBusy] = useState(false);
+  useEffect(() => { setF(null); setMsg(null); setOk(null); }, [contractId]);
   if (error) return <p className="err">{error}</p>;
   if (!data) return <p className="muted">در حال بارگذاری…</p>;
   const L = data.labels;

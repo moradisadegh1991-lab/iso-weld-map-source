@@ -10,6 +10,7 @@ import { assertCan, can, ACTIONS } from "../../../lib/authz.mjs";
 import * as forms from "../../../lib/db/repos/forms.mjs";
 import * as rp from "../../../lib/db/repos/reports.mjs";
 import * as wfs from "../../../lib/db/repos/workflows.mjs";
+import { inheritedWorkflowNodes } from "../../../lib/db/repos/structure-sharing.mjs";
 import { contractMembers, listProjectUsers } from "../../../lib/db/repos/users.mjs";
 import { logEvent } from "../../../lib/db/repos/log.mjs";
 import { PERMISSIONS } from "../../../lib/reports/workflow.mjs";
@@ -42,16 +43,22 @@ export async function GET(request) {
       if (!admin && !types.length) throw forbidden();
       // the workflow tree: an admin sees it whole; a form's designer, the workflows their forms follow
       const mine = new Set(types.map((t) => t.workflow_id).filter(Boolean));
-      const tree = (await wfs.workflowTree(db, { projectId })).filter((w) => {
+      const tree = (await wfs.workflowTree(db, { projectId, contractId })).filter((w) => {
         if (!admin) return mine.has(w.id);
         return !contractId || !w.forms.length || mine.has(w.id);
       });
       const workflows = await Promise.all(tree.map(async (w) => ({ ...w,
-        stageList: await rp.workflowOf(db, { projectId, workflowId: w.id }), pages: await rp.pagesOf(db, { workflowId: w.id }) })));
+        stageList: await rp.workflowOf(db, { projectId, workflowId: w.id, contractId }), pages: await rp.pagesOf(db, { workflowId: w.id }) })));
+      const inheritedWorkflows = admin && contractId
+        ? await inheritedWorkflowNodes(db, { projectId, contractId }, async (tx, srcPid, wid) => ({
+            stageList: await rp.workflowOf(tx, { projectId: srcPid, workflowId: wid }),
+            pages: await rp.pagesOf(tx, { workflowId: wid }),
+          }))
+        : [];
       const scope = url.searchParams.get("trees") ? await wfs.scopeTrees(db, { projectId }) : null;
       const contracts = admin ? (await db.query("SELECT id, contract_no, title FROM contract WHERE project_id = $1 ORDER BY contract_no", [projectId])).rows : [];
       const catalogForms = admin ? (await forms.formTypes(db, { projectId, published: true })).filter((form) => form.active) : [];
-      return Response.json({ types, users, permissions: PERMISSIONS, workflows, duties: admin ? await wfs.duties(db, { projectId }) : (await wfs.duties(db, { projectId })).map((d) => ({ ...d, members: [], formRules: [], pmsScope: [], planningForms: {} })),
+      return Response.json({ types, users, permissions: PERMISSIONS, workflows, inheritedWorkflows, duties: admin ? await wfs.duties(db, { projectId }) : (await wfs.duties(db, { projectId })).map((d) => ({ ...d, members: [], formRules: [], pmsScope: [], planningForms: {} })),
         tileCatalog: admin ? tileCatalog(SECTIONS, catalogForms) : [],
         catalogForms: catalogForms.map(({code, form_company_id, form_contract_id}) => ({code, form_company_id, form_contract_id})),
         appointments: admin ? await contractMembers(db,{projectId}) : [],
@@ -125,7 +132,29 @@ export async function POST(request) {
         attach: () => wfs.attachWorkflow(db, a),
         page: () => wfs.savePage(db, a),
         "page-remove": () => wfs.removePage(db, a),
-        "group-duty": () => wfs.setGroupDuty(db, a),
+        "group-duty": async () => {
+          const res = await wfs.setGroupDuty(db, a);
+          if (body.tiles !== undefined || body.formRules !== undefined || body.planningForms !== undefined || body.pmsScope !== undefined) {
+            const existing = (await wfs.duties(db, { projectId })).find((d) => d.id === body.dutyId);
+            if (existing) {
+              let nextTiles = existing.tiles;
+              if (body.tiles !== undefined) {
+                const found = cleanTiles(body.tiles, (await forms.formTypes(db, { projectId, published: true })).filter((form) => form.active));
+                if (found.unknown.length) throw Object.assign(new Error("تایل ناشناخته است."), { status: 400 });
+                nextTiles = found.tiles;
+              }
+              await wfs.saveDuty(db, {
+                projectId, id: existing.id, code: existing.code, name: existing.name, description: existing.description,
+                permissions: existing.permissions, roleId: existing.roleId, active: existing.active,
+                tiles: nextTiles,
+                formRules: body.formRules !== undefined ? body.formRules : existing.formRules,
+                planningForms: body.planningForms !== undefined ? body.planningForms : existing.planningForms,
+                pmsScope: body.pmsScope !== undefined ? body.pmsScope : existing.pmsScope,
+              });
+            }
+          }
+          return res;
+        },
         "group-duty-remove": () => wfs.removeGroupDuty(db, a),
         role: () => wfs.saveRole(db, a),
         "role-remove": () => wfs.removeRole(db, a),
