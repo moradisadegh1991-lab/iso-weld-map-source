@@ -6,10 +6,11 @@ import { SECTIONS } from "../../../lib/platform/navigation.mjs";
 import { assertContractAccess, contractAccess } from "../../../lib/db/repos/users.mjs";
 import { authenticate, errorResponse } from "../../../lib/server/session.mjs";
 import { withProject } from "../../../lib/db/scope.mjs";
-import { assertCan, can, ACTIONS } from "../../../lib/authz.mjs";
+import { can, ACTIONS } from "../../../lib/authz.mjs";
 import * as forms from "../../../lib/db/repos/forms.mjs";
 import * as rp from "../../../lib/db/repos/reports.mjs";
 import * as wfs from "../../../lib/db/repos/workflows.mjs";
+import * as swfs from "../../../lib/db/repos/shared-workflows.mjs";
 import { inheritedWorkflowNodes } from "../../../lib/db/repos/structure-sharing.mjs";
 import { contractMembers, listProjectUsers } from "../../../lib/db/repos/users.mjs";
 import { logEvent } from "../../../lib/db/repos/log.mjs";
@@ -23,6 +24,8 @@ import { PERMISSIONS } from "../../../lib/reports/workflow.mjs";
  * designs it (lib/db/repos/forms.mjs): they decide who signs their own forms.
  */
 const forbidden = () => Object.assign(new Error("تنظیم گردش کار با مدیر پروژه است؛ نظارت کارفرمای هر بخش فقط فرم‌های تحویل بخش خود را تنظیم می‌کند."), { status: 403, code: "FORBIDDEN" });
+const sharedLocked = () => Object.assign(new Error("گردش کار اشتراکی قفل است و قابل ویرایش نیست."), { status: 403, code: "FORBIDDEN" });
+
 export async function GET(request) {
   try {
     const url = new URL(request.url);
@@ -45,16 +48,32 @@ export async function GET(request) {
       const mine = new Set(types.map((t) => t.workflow_id).filter(Boolean));
       const tree = (await wfs.workflowTree(db, { projectId, contractId })).filter((w) => {
         if (!admin) return mine.has(w.id);
-        return !contractId || !w.forms.length || mine.has(w.id);
+        return !contractId || w.contractId === contractId || !w.forms.length || mine.has(w.id);
       });
       const workflows = await Promise.all(tree.map(async (w) => ({ ...w,
         stageList: await rp.workflowOf(db, { projectId, workflowId: w.id, contractId }), pages: await rp.pagesOf(db, { workflowId: w.id }) })));
-      const inheritedWorkflows = admin && contractId
-        ? await inheritedWorkflowNodes(db, { projectId, contractId }, async (tx, srcPid, wid) => ({
-            stageList: await rp.workflowOf(tx, { projectId: srcPid, workflowId: wid }),
-            pages: await rp.pagesOf(tx, { workflowId: wid }),
-          }))
+      let inheritedWorkflows = admin && contractId
+        ? await inheritedWorkflowNodes(db, { projectId, contractId }, async (tx, srcPid, wid) => {
+            const { rows: [meta] } = await tx.query(
+              `SELECT w.code, w.description, k.contract_no
+                 FROM workflow w LEFT JOIN contract k ON k.id = w.contract_id
+                WHERE w.id = $1`, [wid]);
+            const { rows: wForms } = await tx.query(
+              `SELECT id, code, name, (SELECT count(*)::int FROM report r WHERE r.report_type_id = report_type.id) AS reports
+                 FROM report_type WHERE workflow_id = $1 ORDER BY code`, [wid]);
+            return {
+              code: meta?.code || "",
+              description: meta?.description || "",
+              sourceContractNo: meta?.contract_no || null,
+              forms: wForms,
+              stageList: await rp.workflowOf(tx, { projectId: srcPid, workflowId: wid }),
+              pages: await rp.pagesOf(tx, { workflowId: wid }),
+            };
+          })
         : [];
+      if (inheritedWorkflows.length) {
+        inheritedWorkflows = await swfs.mergeSharedWorkflowAdditions(db, { projectId, contractId, items: inheritedWorkflows });
+      }
       const scope = url.searchParams.get("trees") ? await wfs.scopeTrees(db, { projectId }) : null;
       const contracts = admin ? (await db.query("SELECT id, contract_no, title FROM contract WHERE project_id = $1 ORDER BY contract_no", [projectId])).rows : [];
       const catalogForms = admin ? (await forms.formTypes(db, { projectId, published: true })).filter((form) => form.active) : [];
@@ -94,6 +113,38 @@ export async function POST(request) {
     if (!LABEL[kind]) return Response.json({ error: `unknown kind: ${kind}` }, { status: 400 });
     const admin = can(membership, ACTIONS.MANAGE_MEMBERS);
     return await withProject(db, projectId, async () => {
+      if (body.contractId) await assertContractAccess(db, { projectId, contractId: body.contractId, userId: user.id, role: membership.role });
+      if (body.shared) {
+        if (!admin) throw forbidden();
+        const a = { ...body, projectId };
+        if (["group-duty", "member"].includes(kind) && body.tiles !== undefined) {
+          const found = cleanTiles(body.tiles, (await forms.formTypes(db, { projectId, published: true })).filter((form) => form.active));
+          if (found.unknown.length) return Response.json({ error: "تایل ناشناخته است." }, { status: 400 });
+          a.tiles = found.tiles;
+        }
+        const handler = {
+          stage: () => swfs.saveSharedStage(db, { ...a, seq: Number(body.seq) }),
+          "rename-stage": () => swfs.renameSharedNode(db, { projectId, kind: "stage", id: body.id, name: body.name }),
+          "stage-remove": () => swfs.removeSharedStage(db, a),
+          approver: () => swfs.setSharedStageApprover(db, a),
+          "stage-color": () => swfs.setSharedStageColor(db, a),
+          "stage-deadline": () => swfs.setSharedStageDeadline(db, a),
+          group: () => swfs.saveSharedGroup(db, { ...a, seq: Number(body.seq) }),
+          "rename-group": () => swfs.renameSharedNode(db, { projectId, kind: "group", id: body.id, name: body.name }),
+          "group-remove": () => swfs.removeSharedGroup(db, a),
+          "group-duty": () => swfs.setSharedGroupDuty(db, a),
+          "group-duty-remove": () => swfs.removeSharedGroupDuty(db, a),
+          member: () => swfs.setSharedGroupMember(db, a),
+          "member-remove": () => swfs.removeSharedGroupMember(db, a),
+        }[kind];
+        if (!handler) throw sharedLocked();
+        const row = await handler();
+        await logEvent(db, { projectId, section: "reports", entityType: "report_setup", entityId: row?.id || null,
+          label: `${LABEL[kind](body)} (اشتراکی)`, action: kind.endsWith("remove") ? "cancelled" : "updated",
+          comment: ["member", "group-duty"].includes(kind) ? (body.permissions || []).map((p) => PERMISSIONS[p] || p).join("، ") || null
+            : kind === "stage-deadline" ? (body.days ? `${body.days} روز: ${body.text}` : "بی‌مهلت") : null, userId: user.id });
+        return Response.json({ ok: true, row: row || null });
+      }
       if (!admin) {
         // a form's designer: only a workflow every form of which is one of a section they design
         if (ADMIN_ONLY.includes(kind)) throw forbidden();
@@ -105,8 +156,18 @@ export async function POST(request) {
           if (t.form_contract_id && !await contractAccess(db, { projectId, contractId: t.form_contract_id, userId: user.id, role: membership.role })) throw forbidden();
         }
       }
+      if (body.contractId && ["workflow", "workflow-remove", "stage", "stage-remove", "stage-order", "rename-stage", "approver", "stage-color", "stage-deadline", "group", "group-remove", "rename-group", "group-duty", "group-duty-remove", "member", "member-remove", "page", "page-remove"].includes(kind)) {
+        await wfs.assertWorkflowEditable(db, {
+          projectId,
+          contractId: body.contractId,
+          workflowId: kind === "workflow-remove" ? body.id : (body.workflowId || (kind === "workflow" ? body.id : null)),
+          stageId: kind === "rename-stage" ? body.id : (body.stageId || null),
+          groupId: kind === "rename-group" ? body.id : (body.groupId || null),
+          pageId: kind === "page-remove" ? body.id : (kind === "page" ? body.id : null),
+        });
+      }
       const a = { ...body, projectId };
-      if (kind === "duty" && body.tiles !== undefined) {
+      if (["duty", "group-duty", "member"].includes(kind) && body.tiles !== undefined) {
         const found = cleanTiles(body.tiles, (await forms.formTypes(db, { projectId, published: true })).filter((form) => form.active));
         if (found.unknown.length) return Response.json({ error: "تایل ناشناخته است." }, { status: 400 });
         a.tiles = found.tiles;
@@ -132,29 +193,7 @@ export async function POST(request) {
         attach: () => wfs.attachWorkflow(db, a),
         page: () => wfs.savePage(db, a),
         "page-remove": () => wfs.removePage(db, a),
-        "group-duty": async () => {
-          const res = await wfs.setGroupDuty(db, a);
-          if (body.tiles !== undefined || body.formRules !== undefined || body.planningForms !== undefined || body.pmsScope !== undefined) {
-            const existing = (await wfs.duties(db, { projectId })).find((d) => d.id === body.dutyId);
-            if (existing) {
-              let nextTiles = existing.tiles;
-              if (body.tiles !== undefined) {
-                const found = cleanTiles(body.tiles, (await forms.formTypes(db, { projectId, published: true })).filter((form) => form.active));
-                if (found.unknown.length) throw Object.assign(new Error("تایل ناشناخته است."), { status: 400 });
-                nextTiles = found.tiles;
-              }
-              await wfs.saveDuty(db, {
-                projectId, id: existing.id, code: existing.code, name: existing.name, description: existing.description,
-                permissions: existing.permissions, roleId: existing.roleId, active: existing.active,
-                tiles: nextTiles,
-                formRules: body.formRules !== undefined ? body.formRules : existing.formRules,
-                planningForms: body.planningForms !== undefined ? body.planningForms : existing.planningForms,
-                pmsScope: body.pmsScope !== undefined ? body.pmsScope : existing.pmsScope,
-              });
-            }
-          }
-          return res;
-        },
+        "group-duty": () => wfs.setGroupDuty(db, a),
         "group-duty-remove": () => wfs.removeGroupDuty(db, a),
         role: () => wfs.saveRole(db, a),
         "role-remove": () => wfs.removeRole(db, a),
