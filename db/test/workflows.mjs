@@ -13,6 +13,7 @@
  */
 import { test, run, assert, equal, throws, scratchDir } from "./harness.mjs";
 
+process.env.AUTH_MODE = "dev";
 process.env.PGLITE_DIR = await scratchDir("workflows-db-");
 const { getDb } = await import("../../lib/server/db.mjs");
 const { withProject } = await import("../../lib/db/scope.mjs");
@@ -279,6 +280,155 @@ test("a stage's deadline: days and text, both or neither; when they run out the 
     await rp.setStageDeadline(db, { projectId: P, stageId: st1.id, days: null, text: null });
     await rp.setStageDeadline(db, { projectId: P, stageId: st2.id, days: null });
     equal((await rp.workflowOf(db, { projectId: P, workflowId: flow.id })).map((x) => x.deadlineDays), [null, null], "no days, no limit");
+  });
+});
+
+test("per-workflow access level on duty and user attachments stays isolated to that workflow without mutating global duty settings", async () => {
+  await as(async () => {
+    const wf1 = await wfs.saveWorkflow(db, { projectId: P, contractId: K.id, code: "WF-ACC-1", name: "گردش دسترسی ۱" });
+    const wf2 = await wfs.saveWorkflow(db, { projectId: P, contractId: K.id, code: "WF-ACC-2", name: "گردش دسترسی ۲" });
+    const s1 = await rp.upsertStage(db, { projectId: P, workflowId: wf1.id, seq: 1, name: "بررسی ۱" });
+    const s2 = await rp.upsertStage(db, { projectId: P, workflowId: wf2.id, seq: 1, name: "بررسی ۲" });
+    const g1 = await rp.upsertGroup(db, { projectId: P, stageId: s1.id, seq: 1, name: "گروه ۱" });
+    const g2 = await rp.upsertGroup(db, { projectId: P, stageId: s2.id, seq: 1, name: "گروه ۲" });
+    const f1 = await rp.upsertReportType(db, { projectId: P, code: "F-ACC-1", name: "فرم ۱" });
+    const f2 = await rp.upsertReportType(db, { projectId: P, code: "F-ACC-2", name: "فرم ۲" });
+    await wfs.attachWorkflow(db, { projectId: P, reportTypeId: f1.id, workflowId: wf1.id });
+    await wfs.attachWorkflow(db, { projectId: P, reportTypeId: f2.id, workflowId: wf1.id });
+
+    const scopedDuty = await wfs.saveDuty(db, { projectId: P, code: "SCD", name: "وظیفهٔ پایه", permissions: ["view", "edit"], tiles: [] });
+    await wfs.setDutyMembers(db, { projectId: P, dutyId: scopedDuty.id, userIds: [sara.id] });
+
+    // Attach scopedDuty to wf1 with workflow-specific tiles and formRules (only F-ACC-1)
+    await wfs.setGroupDuty(db, {
+      projectId: P, groupId: g1.id, dutyId: scopedDuty.id,
+      permissions: ["view", "edit"], tiles: ["/piping"], formRules: [{ formId: f1.id, rows: [] }],
+    });
+    // Attach the same scopedDuty to wf2 without overrides: it keeps global duty settings (empty tiles & empty formRules)
+    await wfs.setGroupDuty(db, { projectId: P, groupId: g2.id, dutyId: scopedDuty.id });
+
+    const globalDuty = (await wfs.duties(db, { projectId: P })).find((d) => d.id === scopedDuty.id);
+    equal(globalDuty.tiles, [], "global duty tiles untouched");
+    equal(globalDuty.formRules, [], "global duty formRules untouched");
+
+    const wf2Duty = (await rp.workflowOf(db, { projectId: P, workflowId: wf2.id }))[0].groups[0].duties[0];
+    equal([wf2Duty.tiles, wf2Duty.formRules], [[], []], "second workflow unaffected by first workflow's access rules");
+
+    // In wf1, Sara reaches f1 but not f2
+    const f1Members = (await rp.workflowOf(db, { projectId: P, reportTypeId: f1.id }))[0].groups[0].members.map((m) => m.userId);
+    const f2Members = (await rp.workflowOf(db, { projectId: P, reportTypeId: f2.id }))[0].groups[0].members.map((m) => m.userId);
+    assert(f1Members.includes(sara.id), "Sara reaches F-ACC-1 in wf1");
+    assert(!f2Members.includes(sara.id), "Sara excluded from F-ACC-2 by wf1's per-workflow formRules");
+
+    // Effective tiles for Sara include /piping from wf1's group_duty
+    const saraTiles = await projects.effectiveTiles(db, { projectId: P, userId: sara.id, role: "viewer", tiles: [] });
+    assert(saraTiles.includes("/piping"), "workflow group_duty tiles granted to holder");
+
+    // Direct user attachment with per-workflow tiles & formRules
+    await rp.setGroupMember(db, {
+      projectId: P, groupId: g1.id, userId: reza.id, permissions: ["view", "sign"],
+      tiles: ["/civil"], formRules: [{ formId: f2.id, rows: [] }],
+    });
+    const f1After = (await rp.workflowOf(db, { projectId: P, reportTypeId: f1.id }))[0].groups[0].members.map((m) => m.userId);
+    const f2After = (await rp.workflowOf(db, { projectId: P, reportTypeId: f2.id }))[0].groups[0].members.map((m) => m.userId);
+    assert(!f1After.includes(reza.id), "direct member formRules exclude F-ACC-1");
+    assert(f2After.includes(reza.id), "direct member formRules allow F-ACC-2");
+    const rezaTiles = await projects.effectiveTiles(db, { projectId: P, userId: reza.id, role: "viewer", tiles: [] });
+    assert(rezaTiles.includes("/civil"), "direct workflow member tiles granted");
+  });
+});
+
+test("contract-registered workflows, hybrid tree with locked shared workflows, and isolated per-contract additions", async () => {
+  const ctr = await import("../../lib/db/repos/contracts.mjs");
+  const org = await import("../../lib/db/repos/org.mjs");
+  const sharing = await import("../../lib/db/repos/structure-sharing.mjs");
+  const setup = await import("../../app/api/report-setup/route.js");
+  const req = (url, body) => new Request(`http://x${url}`, {
+    method: body ? "POST" : "GET",
+    headers: { authorization: "Bearer kc|wf-pm", "content-type": "application/json" },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const out = async (res) => ({ status: res.status, body: await res.json() });
+
+  await as(async () => {
+    const co = await org.upsertCompany(db, { projectId: P, code: "SHCO", name: "SharedCo" });
+    const cBase = await ctr.upsertContract(db, { projectId: P, contractNo: "SH-BASE", title: "Base Contract", kind: "main", counterparty: "SharedCo", currency: "IRR", userId: pm.id });
+    const cDest = await ctr.upsertContract(db, { projectId: P, contractNo: "SH-DEST", title: "Dest Contract", kind: "main", counterparty: "SharedCo", currency: "IRR", userId: pm.id });
+    const cOther = await ctr.upsertContract(db, { projectId: P, contractNo: "SH-OTHER", title: "Other Contract", kind: "main", counterparty: "SharedCo", currency: "IRR", userId: pm.id });
+    const sBase = await org.addContractStakeholder(db, { projectId: P, contractId: cBase.id, companyId: co.id, role: "contractor" });
+    const sDest = await org.addContractStakeholder(db, { projectId: P, contractId: cDest.id, companyId: co.id, role: "contractor" });
+
+    // Create a contract-bound workflow in cBase via POST /api/report-setup
+    const createdWf = (await out(await setup.POST(req("/api/report-setup", {
+      projectId: P, contractId: cBase.id, kind: "workflow", code: "SH-WF1", name: "گردش مشترک پایه", description: "شرح گردش مشترک",
+    })))).body.row;
+    equal(createdWf.contract_id, cBase.id, "new workflow registered under current contract");
+    const baseSt = (await out(await setup.POST(req("/api/report-setup", {
+      projectId: P, contractId: cBase.id, kind: "stage", workflowId: createdWf.id, seq: 1, name: "مرحلهٔ پایه",
+    })))).body.row;
+    const baseGrp = (await out(await setup.POST(req("/api/report-setup", {
+      projectId: P, contractId: cBase.id, kind: "group", stageId: baseSt.id, seq: 1, name: "گروه پایه",
+    })))).body.row;
+
+    // Foreign contract cannot edit cBase's workflow directly
+    equal((await setup.POST(req("/api/report-setup", {
+      projectId: P, contractId: cDest.id, kind: "workflow", id: createdWf.id, name: "دستکاری",
+    }))).status, 403, "foreign contract cannot edit base contract's workflow");
+
+    // Mark cBase stakeholder as structure source and subscribe cDest to SH-WF1
+    await sharing.saveShare(db, { projectId: P, contractId: cBase.id, stakeholderId: sBase.id, kind: "share-base", enabled: true });
+    const state0 = await sharing.shareState(db, { projectId: P, contractId: cDest.id, stakeholderId: sDest.id });
+    const sourceId = state0.sources[0].id;
+    await sharing.saveShare(db, {
+      projectId: P, contractId: cDest.id, stakeholderId: sDest.id, kind: "share-selection", sourceId,
+      selection: { workflows: [createdWf.id, baseSt.id, baseGrp.id] },
+    });
+
+    // Also create a local workflow in cDest
+    const localDestWf = (await out(await setup.POST(req("/api/report-setup", {
+      projectId: P, contractId: cDest.id, kind: "workflow", code: "DEST-LOCAL", name: "گردش محلی مقصد",
+    })))).body.row;
+
+    // Hybrid tree in cDest includes localDestWf (editable) and SH-WF1 (inherited/shared), and NOT cBase workflows as local
+    let destData = (await out(await setup.GET(req(`/api/report-setup?projectId=${P}&contractId=${cDest.id}`)))).body;
+    assert(destData.workflows.some((w) => w.id === localDestWf.id), "local workflow of current contract present");
+    assert(!destData.workflows.some((w) => w.id === createdWf.id), "base contract workflow not listed as local in destination");
+    const sharedWf = destData.inheritedWorkflows.find((w) => w.workflowKey === createdWf.id);
+    assert(sharedWf && sharedWf.inherited === true, "shared workflow present in inheritedWorkflows");
+    equal([sharedWf.code, sharedWf.description, sharedWf.sourceContractNo], ["SH-WF1", "شرح گردش مشترک", "SH-BASE"], "full shared workflow details loaded");
+
+    // Shared workflow itself and its pages are locked
+    equal((await setup.POST(req("/api/report-setup", {
+      projectId: P, contractId: cDest.id, shared: true, kind: "page", workflowId: createdWf.id, pageNo: 1, name: "قفل",
+    }))).status, 403, "shared workflow pages are locked");
+
+    // Add isolated subgroup, duty (with tiles), and user onto inherited stage/group in cDest, plus a new isolated stage & group
+    const subCtx = { projectId: P, contractId: cDest.id, shared: true, stakeholderId: sDest.id, sourceWorkflowId: createdWf.id };
+    equal((await setup.POST(req("/api/report-setup", { ...subCtx, kind: "group", sourceStageId: baseSt.id, seq: 2, name: "زیرگروه محلی روی مرحلهٔ اشتراکی" }))).status, 200);
+    equal((await setup.POST(req("/api/report-setup", { ...subCtx, kind: "group-duty", sourceGroupId: baseGrp.id, dutyId: clerk.id, permissions: ["view", "edit"], tiles: ["/electrical"] }))).status, 200);
+    equal((await setup.POST(req("/api/report-setup", { ...subCtx, kind: "member", sourceGroupId: baseGrp.id, userId: reza.id, permissions: ["view", "sign"], tiles: ["/hse"] }))).status, 200);
+    const addedStage = (await out(await setup.POST(req("/api/report-setup", { ...subCtx, kind: "stage", seq: 2, name: "مرحلهٔ ایزولهٔ مقصد" })))).body.row;
+    const addedGroup = (await out(await setup.POST(req("/api/report-setup", { ...subCtx, kind: "group", localStageId: addedStage.id, seq: 1, name: "گروه مرحلهٔ ایزوله" })))).body.row;
+    equal((await setup.POST(req("/api/report-setup", { ...subCtx, kind: "member", localGroupId: addedGroup.id, userId: ali.id, permissions: ["view", "approve"] }))).status, 200);
+
+    // Reload cDest: merged structure contains both inherited (locked) and local (editable) items
+    destData = (await out(await setup.GET(req(`/api/report-setup?projectId=${P}&contractId=${cDest.id}`)))).body;
+    const merged = destData.inheritedWorkflows.find((w) => w.workflowKey === createdWf.id);
+    equal(merged.stageList.map((s) => [s.name, s.inherited]), [["مرحلهٔ پایه", true], ["مرحلهٔ ایزولهٔ مقصد", false]]);
+    equal(merged.stageList[0].groups.map((g) => [g.name, g.inherited]), [["گروه پایه", true], ["زیرگروه محلی روی مرحلهٔ اشتراکی", false]]);
+    equal(merged.stageList[0].groups[0].duties.map((d) => [d.code, d.inherited, d.tiles]), [["RC", false, ["/electrical"]]]);
+    assert(merged.stageList[0].groups[0].members.some((m) => m.userId === reza.id && m.directLocal === true));
+
+    // Source workflow in cBase and other contracts (cOther) remain 100% untouched!
+    const baseData = (await out(await setup.GET(req(`/api/report-setup?projectId=${P}&contractId=${cBase.id}`)))).body;
+    const baseOrig = baseData.workflows.find((w) => w.id === createdWf.id);
+    equal(baseOrig.stageList.length, 1, "source workflow still has only 1 stage");
+    equal(baseOrig.stageList[0].groups.length, 1, "source stage still has only 1 group");
+    equal(baseOrig.stageList[0].groups[0].duties.length, 0, "source group still has 0 duties");
+    equal(baseOrig.stageList[0].groups[0].members.length, 0, "source group still has 0 members");
+
+    const otherData = (await out(await setup.GET(req(`/api/report-setup?projectId=${P}&contractId=${cOther.id}`)))).body;
+    equal(otherData.inheritedWorkflows, [], "unsubscribed third contract sees no shared workflows or additions");
   });
 });
 
