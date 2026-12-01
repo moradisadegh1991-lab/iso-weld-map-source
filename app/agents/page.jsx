@@ -32,6 +32,9 @@ const MODULE_LABELS = {
   piping: "پایپینگ، جوشکاری و NDT",
   documents: "کنترل مدارک و MDR",
   procurement: "تدارکات، خرید و متریال",
+  completions: "تکمیل، کیفیت و MC",
+  commercial: "قرارداد، بودجه و صورت‌وضعیت",
+  hse: "ایمنی HSE و SIMOPS",
 };
 
 export default function AgentsControlTowerPage() {
@@ -281,6 +284,9 @@ function ControlTowerBody({ projectId, contractId, data, reload, dateTime }) {
               <option value="piping">پایپینگ، جوشکاری و NDT</option>
               <option value="documents">کنترل مدارک و MDR</option>
               <option value="procurement">تدارکات، خرید و متریال</option>
+              <option value="completions">تکمیل، کیفیت و MC</option>
+              <option value="commercial">قرارداد، بودجه و صورت‌وضعیت</option>
+              <option value="hse">ایمنی HSE و SIMOPS</option>
             </select>
           </div>
         </div>
