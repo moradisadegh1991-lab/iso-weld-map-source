@@ -15,6 +15,7 @@ import { inheritedWorkflowNodes } from "../../../lib/db/repos/structure-sharing.
 import { contractMembers, listProjectUsers } from "../../../lib/db/repos/users.mjs";
 import { logEvent } from "../../../lib/db/repos/log.mjs";
 import { PERMISSIONS } from "../../../lib/reports/workflow.mjs";
+import { invalidatePermissionCache } from "../../../lib/permissions/effective.mjs";
 
 /**
  * The workflow of each report type: its stages, their review groups and the
@@ -192,6 +193,7 @@ export async function POST(request) {
           label: `${LABEL[kind](body)} (اشتراکی)`, action: kind.endsWith("remove") ? "cancelled" : "updated",
           comment: ["member", "group-duty"].includes(kind) ? (body.permissions || []).map((p) => PERMISSIONS[p] || p).join("، ") || null
             : kind === "stage-deadline" ? (body.days ? `${body.days} روز: ${body.text}` : "بی‌مهلت") : null, userId: user.id });
+        invalidatePermissionCache(projectId, body.contractId || null);
         return Response.json({ ok: true, row: row || null });
       }
       if (!admin) {
@@ -257,6 +259,7 @@ export async function POST(request) {
         comment: ["member", "group-duty", "duty", "duty-member"].includes(kind) ? [(body.permissions || []).map((p) => PERMISSIONS[p] || p).join("، "),
           kind === "duty-member" && body.temporary ? `موقت ${body.startsOn} تا ${body.endsOn}` : ""].filter(Boolean).join(" · ") || null
           : kind === "stage-deadline" ? (body.days ? `${body.days} روز: ${body.text}` : "بی‌مهلت") : null, userId: user.id });
+      invalidatePermissionCache(projectId, body.contractId || null);
       return Response.json({ ok: true, row: row || null });
     });
   } catch (e) { return errorResponse(e); }

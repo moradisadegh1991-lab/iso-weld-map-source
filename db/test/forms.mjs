@@ -248,4 +248,83 @@ test("contract forms are scoped, global definitions can be installed without sha
   });
 });
 
+test("Phase 03: EffectivePermissionEngine priority resolution, Default Read-Only with exact banner, and Explicit Deny blocking fallback", async () => {
+  const { upsertContract } = await import("../../lib/db/repos/contracts.mjs");
+  const org = await import("../../lib/db/repos/org.mjs");
+  const users = await import("../../lib/db/repos/users.mjs");
+  const wfs = await import("../../lib/db/repos/workflows.mjs");
+  const route = await import("../../app/api/forms/route.js");
+  const { READ_ONLY_BANNER } = await import("../../lib/permissions/effective.mjs");
+
+  const maker = await projects.ensureUser(db, { subject: "kc|p3-maker", email: "p3-maker@x.test", displayName: "P3 Maker" });
+  const reader = await projects.ensureUser(db, { subject: "kc|p3-reader", email: "p3-reader@x.test", displayName: "P3 Reader" });
+  const denied = await projects.ensureUser(db, { subject: "kc|p3-denied", email: "p3-denied@x.test", displayName: "P3 Denied" });
+  for (const u of [maker, reader, denied]) await projects.addMember(db, { projectId: P, userId: u.id, role: "engineer" });
+
+  let cP3, repId;
+  await inP(async () => {
+    const co = await org.upsertCompany(db, { projectId: P, code: "P3CO", name: "Phase 3 Co" });
+    for (const u of [maker, reader, denied]) await users.updateProfile(db, { userId: u.id, companyId: co.id });
+    cP3 = await upsertContract(db, { projectId: P, contractNo: "K-P3", title: "Phase 3 Contract", kind: "main", counterparty: "X", currency: "IRR", userId: U.admin.id });
+    await org.addContractStakeholder(db, { projectId: P, contractId: cP3.id, companyId: co.id, role: "contractor" });
+    await users.setContractMember(db, { projectId: P, contractId: cP3.id, userId: maker.id, position: "کارشناس", access: "view", status: "active", decree: "P3-M" });
+    await users.setContractMember(db, { projectId: P, contractId: cP3.id, userId: reader.id, position: "ناظر", access: "view", status: "active", decree: "P3-R" });
+    await users.setContractMember(db, { projectId: P, contractId: cP3.id, userId: denied.id, position: "محدود", access: "view", status: "active", decree: "P3-D" });
+
+    const def = { columns: [{ key: "item", label: "شرح", type: "text" }] };
+    const f1 = await forms.saveFormType(db, {
+      projectId: P, code: "P3-F1", name: "فرم فاز ۳ اصلی", section: "quality", definition: def,
+      membership: { role: "admin" }, visibility: "contract", formContractId: cP3.id, userId: U.admin.id,
+    });
+    const f2 = await forms.saveFormType(db, {
+      projectId: P, code: "P3-F2", name: "فرم فاز ۳ دیگر", section: "quality", definition: def,
+      membership: { role: "admin" }, visibility: "contract", formContractId: cP3.id, userId: U.admin.id,
+    });
+    const wf = await wfs.saveWorkflow(db, { projectId: P, contractId: cP3.id, code: "P3-WF", name: "گردش فاز ۳" });
+    const st = await rp.upsertStage(db, { projectId: P, workflowId: wf.id, seq: 1, name: "ثبت" });
+    const gr = await rp.upsertGroup(db, { projectId: P, stageId: st.id, seq: 1, name: "گروه" });
+    await rp.setGroupMember(db, { projectId: P, groupId: gr.id, userId: maker.id, permissions: ["view", "create", "edit"] });
+    // `denied` is in the workflow, but explicitly restricted by formRules to ONLY f2 (so f1 is Explicit Deny!)
+    await rp.setGroupMember(db, { projectId: P, groupId: gr.id, userId: denied.id, permissions: ["view"], formRules: [{ formId: f2.id, rows: [] }] });
+    await wfs.attachWorkflow(db, { projectId: P, reportTypeId: f1.id, workflowId: wf.id });
+    await wfs.attachWorkflow(db, { projectId: P, reportTypeId: f2.id, workflowId: wf.id });
+
+    const created = await forms.createFormReport(db, {
+      projectId: P, code: "P3-F1", reportDate: "2026-06-01", title: "گزارش تست فاز ۳",
+      header: {}, rows: [{ item: "بند ۱" }], userId: maker.id,
+    });
+    repId = created.id;
+  });
+
+  const req = (sub, path, body = null) => new Request(`http://x${path}`, {
+    method: body ? "POST" : "GET",
+    headers: { authorization: `Bearer kc|${sub}`, "content-type": "application/json" },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+
+  // 1. Priority 1 (Local Workflow): maker has full workflow access
+  const makerList = await (await route.GET(req("p3-maker", `/api/forms?projectId=${P}&contractId=${cP3.id}&code=P3-F1`))).json();
+  equal([makerList.may.hasWorkflowAccess, makerList.may.permissionSource, makerList.may.readOnlyBanner, makerList.may.create], [true, "local_workflow", null, true]);
+
+  // 2. Priority 3 (Default Read-Only): active contract member NOT in workflow sees list + report in Read-Only with exact banner
+  const readerList = await (await route.GET(req("p3-reader", `/api/forms?projectId=${P}&contractId=${cP3.id}&code=P3-F1`))).json();
+  equal([readerList.may.hasWorkflowAccess, readerList.may.permissionSource, readerList.may.readOnlyBanner, readerList.may.create], [false, "default_read_only", READ_ONLY_BANNER, false]);
+  assert(readerList.reports.some((r) => r.id === repId), "Default Read-Only user sees existing reports of the form");
+
+  const readerViewRes = await route.GET(req("p3-reader", `/api/forms?projectId=${P}&contractId=${cP3.id}&id=${repId}`));
+  equal(readerViewRes.status, 200, "Default Read-Only user opens report instead of 403");
+  const readerView = await readerViewRes.json();
+  equal([readerView.may.hasWorkflowAccess, readerView.may.readOnlyBanner, readerView.may.edit, readerView.may.cancel], [false, READ_ONLY_BANNER, false, false]);
+
+  // Mutations are refused for Default Read-Only user
+  const readerEdit = await route.POST(req("p3-reader", "/api/forms", { projectId: P, contractId: cP3.id, kind: "edit", reportId: repId, header: {}, rows: [{ item: "هک" }] }));
+  equal(readerEdit.status, 403);
+
+  // 3. Explicit Deny (restrictive formRules excluding P3-F1): blocks Default Read-Only fallback!
+  const deniedList = await (await route.GET(req("p3-denied", `/api/forms?projectId=${P}&contractId=${cP3.id}&code=P3-F1`))).json();
+  equal([deniedList.may.permissionSource, deniedList.may.readOnlyBanner, deniedList.reports.length], ["deny", null, 0]);
+  const deniedView = await route.GET(req("p3-denied", `/api/forms?projectId=${P}&contractId=${cP3.id}&id=${repId}`));
+  equal(deniedView.status, 403, "Explicit Deny strictly blocks Default Read-Only fallback on report view");
+});
+
 await run();

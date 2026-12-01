@@ -12,6 +12,7 @@ import { AREAS } from "../../../lib/platform/areas.mjs";
 import { formAllowed } from "../../../lib/platform/tiles.mjs";
 import { assertContractAccess } from "../../../lib/db/repos/users.mjs";
 import { narrowed } from "../../../lib/platform/navigation.mjs";
+import { resolveFormPermission } from "../../../lib/permissions/effective.mjs";
 
 /**
  * Handover forms (lib/db/repos/forms.mjs). Designing a form is its
@@ -43,11 +44,29 @@ export async function GET(request) {
       const labels = { fieldTypes: FIELD_TYPES, sources: SOURCES, claimFields: CLAIM_FIELDS, sections: AREAS };
       const id = q("id");
       if (id) {
-        const v = await forms.formReportView(db, { projectId, reportId: id, userId: user.id, contractId });
-        if (!forms.companyFormAllowed(membership, v.type.companyId)) throw notFound();
-        if (v.type.formContractId && v.type.formContractId !== contractId) throw notFound();
-        if (!formAllowed(membership, v.type.code)) throw notFound();
-        return Response.json({ ...v, labels });
+        const { rows: [meta] } = await db.query(
+          `SELECT r.contract_id, t.id AS type_id, t.code, t.workflow_id, t.form_contract_id, t.form_company_id
+             FROM report r JOIN report_type t ON t.id = r.report_type_id
+            WHERE r.id = $1 AND r.project_id = $2`, [id, projectId]);
+        if (!meta) throw notFound();
+        if (!forms.companyFormAllowed(membership, meta.form_company_id)) throw notFound();
+        if (meta.form_contract_id && meta.form_contract_id !== contractId) throw notFound();
+        if (!formAllowed(membership, meta.code)) throw notFound();
+        const effContract = meta.contract_id || meta.form_contract_id || contractId || null;
+        const stages = await rp.workflowOf(db, { projectId, reportTypeId: meta.type_id, contractId: effContract });
+        const eff = await resolveFormPermission(db, {
+          projectId, contractId: effContract, user, membership,
+          reportType: { id: meta.type_id, code: meta.code, workflow_id: meta.workflow_id, form_company_id: meta.form_company_id },
+          stages,
+        });
+        const v = await forms.formReportView(db, {
+          projectId, reportId: id, userId: user.id, contractId: effContract,
+          allowReadOnly: eff.allowed && eff.readOnly,
+        });
+        return Response.json({
+          ...v, labels,
+          may: { ...v.may, hasWorkflowAccess: eff.hasWorkflowAccess, readOnlyBanner: eff.banner, permissionSource: eff.source },
+        });
       }
       const code = q("code");
       if (code) {
@@ -58,13 +77,25 @@ export async function GET(request) {
           may: { create: false, hasWorkflowAccess: false, install: forms.mayDesign(membership, t.section) } });
         if (q("work")) return Response.json({ work: await forms.acceptedWork(db, { projectId, section: t.section, date: q("work") }) });
         const stages = await rp.workflowOf(db, { projectId, reportTypeId: t.id, contractId });
+        const eff = await resolveFormPermission(db, {
+          projectId, contractId: t.form_contract_id || contractId || null, user, membership, reportType: t, stages,
+        });
         const { rows: users } = await db.query(
           `SELECT u.id, COALESCE(u.display_name, u.email) AS name FROM project_member m JOIN app_user u ON u.id = m.user_id
             WHERE m.project_id = $1 AND u.is_active ORDER BY 2`, [projectId]);
         return Response.json({ type: { id: t.id, code: t.code, name: t.name, description: t.description, section: t.section, form: t.form },
           stages: stages.map((s) => ({ seq: s.seq, name: s.name, groups: s.groups.map((g) => ({ name: g.name, members: g.members.length })) })),
-          reports: await rp.listReports(db, { projectId, reportTypeId: t.id, userId: user.id, contractId }), users, labels,
-          may: { create: checkCreate(stages, user.id).ok, hasWorkflowAccess: canView(stages, user.id), design: forms.mayDesign(membership, t.section) } });
+          reports: await rp.listReports(db, {
+            projectId, reportTypeId: t.id, userId: user.id, contractId,
+            allowReadOnly: eff.allowed && eff.readOnly,
+          }), users, labels,
+          may: {
+            create: eff.canCreate,
+            hasWorkflowAccess: eff.hasWorkflowAccess,
+            readOnlyBanner: eff.banner,
+            permissionSource: eff.source,
+            design: forms.mayDesign(membership, t.section),
+          } });
       }
       const all = (await forms.formTypes(db, { projectId, contractId, published: true })).filter((form) => form.active && forms.companyFormAllowed(membership, form.form_company_id));
       const sections = forms.designableSections(membership);

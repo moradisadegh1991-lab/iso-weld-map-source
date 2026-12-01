@@ -10,6 +10,7 @@ import { cleanTiles } from "../../../lib/platform/tiles.mjs";
 import * as forms from "../../../lib/db/repos/forms.mjs";
 import * as org from "../../../lib/db/repos/org.mjs";
 import { assertContractAccess } from "../../../lib/db/repos/users.mjs";
+import { invalidatePermissionCache } from "../../../lib/permissions/effective.mjs";
 
 /**
  * The organisation's process, steps 1–2 (lib/db/repos/org.mjs).
@@ -99,8 +100,8 @@ export async function POST(request) {
       }
       const ok = (x) => Response.json({ ok: true, ...x });
       switch (kind) {
-        case "share-signer": await decideSharedSigner(db,body,userId); return ok({});
-        case "share-extension": await editExtension(db,body); return ok({});
+        case "share-signer": await decideSharedSigner(db,body,userId); invalidatePermissionCache(projectId, body.contractId || null); return ok({});
+        case "share-extension": await editExtension(db,body); invalidatePermissionCache(projectId, body.contractId || null); return ok({});
         case "share-duty-access": {
           let tiles = body.tiles;
           if (!body.remove && tiles !== undefined) {
@@ -108,9 +109,11 @@ export async function POST(request) {
             if (found.unknown.length) return Response.json({ error: "تایل ناشناخته است." }, { status: 400 });
             tiles = found.tiles;
           }
-          return ok({ row: await saveSharedDutyAccess(db, { ...body, projectId, tiles, userId }) });
+          const row = await saveSharedDutyAccess(db, { ...body, projectId, tiles, userId });
+          invalidatePermissionCache(projectId, body.contractId || null);
+          return ok({ row });
         }
-        case "share-base": case "share-selection": return ok({ row:await saveShare(db,body) });
+        case "share-base": case "share-selection": { const row = await saveShare(db,body); invalidatePermissionCache(projectId, body.contractId || null); return ok({ row }); }
         case "company": return ok({ company: await org.upsertCompany(db, { ...body, userId }) });
         case "logo": return ok({ logo: await org.addCompanyLogo(db, { companyId: body.companyId, name: body.name, bytes: file, store, userId }) });
         case "logo-active": return ok({ logo: await org.setCompanyLogoActive(db, { logoId: body.id, active: body.active }) });
