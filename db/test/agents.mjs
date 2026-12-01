@@ -111,7 +111,7 @@ test("Agents run in Contract A, deduplicate proposals, and isolate Contract B", 
   }));
   equal(res1.status, 200);
   const body1 = await res1.json();
-  equal(body1.runs.length, 3);
+  equal(body1.runs.length, 6);
   assert(body1.proposals.some((p) => p.agent_code === "eps-schedule-guardian" && p.action_type === "create_activity_comment"), "EPS hold/overdue proposal created");
   assert(body1.proposals.some((p) => p.agent_code === "workflow-sla-watchdog" && p.action_type === "send_notification"), "Workflow SLA proposal created");
   assert(body1.proposals.some((p) => p.agent_code === "workfront-daily-synthesizer" && p.action_type === "draft_daily_summary"), "Daily summary proposal created");
@@ -193,6 +193,96 @@ test("Autonomy policy governance: only managers update policy, and L0 observe-on
   }));
   equal(polRes.status, 200);
   equal((await polRes.json()).policy.autonomy_level, "L0");
+});
+
+test("Phase C agents: Piping Integrity, Doc Control Gatekeeper, and Material Shortage Predictor detect real EPC risks", async () => {
+  const oldDate = new Date(Date.now() - 20 * 86400000).toISOString().slice(0, 10);
+  await inP(async () => {
+    // 1. Piping: welder with 2/3 first-shot NDT rejects (66.7%) + open rejected joints
+    const { rows: [tagRow] } = await db.query(
+      `INSERT INTO tag (project_id, tag_no, discipline, kind) VALUES ($1, 'L-100-PI', 'piping', 'line') RETURNING id`,
+      [P],
+    );
+    const { rows: [welder] } = await db.query(
+      `INSERT INTO welder (project_id, stamp_no, name, employer) VALUES ($1, 'W-99', 'Reza Welder', 'EPC') RETURNING id`,
+      [P],
+    );
+    for (const [idx, res] of [["J-1", "reject"], ["J-2", "reject"], ["J-3", "accept"]]) {
+      const { rows: [j] } = await db.query(
+        `INSERT INTO weld_joint (project_id, scope, joint_no, tag_id, joint_type, welder_id, welded_on)
+         VALUES ($1, 'equipment', $2, $3, 'cjp', $4, $5::date) RETURNING id`,
+        [P, idx, tagRow.id, welder.id, pastDate],
+      );
+      await db.query(
+        `INSERT INTO joint_ndt_record (project_id, joint_id, method, result, repair_cycle, inspected_on)
+         VALUES ($1, $2, 'RT', $3::ndt_result, 0, $4::date)`,
+        [P, j.id, res, pastDate],
+      );
+    }
+
+    // 2. Doc Control: late IFC MDR document + overdue transmittal
+    const { rows: [mdr] } = await db.query(
+      `INSERT INTO mdr_document (project_id, doc_no, title, discipline, planned_ifc_on)
+       VALUES ($1, 'DOC-PI-001', 'Piping Isometric Master', 'Piping', $2::date) RETURNING id`,
+      [P, oldDate],
+    );
+    const { rows: [rev] } = await db.query(
+      `INSERT INTO mdr_revision (project_id, mdr_id, revision, purpose, issued_on)
+       VALUES ($1, $2, '0A', 'IFA', $3::date) RETURNING id`,
+      [P, mdr.id, oldDate],
+    );
+    const { rows: [tr] } = await db.query(
+      `INSERT INTO transmittal (project_id, transmittal_no, to_party, purpose, sent_on, response_due, sent_by)
+       VALUES ($1, 'TR-001', 'Client Engineering', 'IFA', $2::date, $3::date, $4) RETURNING id`,
+      [P, oldDate, pastDate, U.reviewerA.id],
+    );
+    await db.query(
+      `INSERT INTO transmittal_item (project_id, transmittal_id, revision_id) VALUES ($1, $2, $3)`,
+      [P, tr.id, rev.id],
+    );
+
+    // 3. Procurement: overdue PO line + stalled vendor doc submission
+    const { rows: [vendor] } = await db.query(
+      `INSERT INTO vendor (project_id, code, name) VALUES ($1, 'VND-1', 'Global Valves Co') RETURNING id`,
+      [P],
+    );
+    const { rows: [po] } = await db.query(
+      `INSERT INTO purchase_order (project_id, po_no, vendor_id, title, placed_on, status, created_by)
+       VALUES ($1, 'PO-2026-01', $2, 'High Pressure Valves', $3::date, 'placed', $4) RETURNING id`,
+      [P, vendor.id, oldDate, U.reviewerA.id],
+    );
+    await db.query(
+      `INSERT INTO po_line (project_id, po_id, line_no, tag_id, description, qty, uom, promised_on)
+       VALUES ($1, $2, 1, $3, '6-inch Gate Valve 600#', 10, 'EA', $4::date)`,
+      [P, po.id, tagRow.id, pastDate],
+    );
+    const { rows: [vdoc] } = await db.query(
+      `INSERT INTO vendor_document (project_id, po_id, doc_code, title)
+       VALUES ($1, $2, 'GA', 'Valve GA Drawing') RETURNING id`,
+      [P, po.id],
+    );
+    await db.query(
+      `INSERT INTO vendor_doc_submission (project_id, doc_id, revision, submitted_on)
+       VALUES ($1, $2, 'A', $3::date)`,
+      [P, vdoc.id, oldDate],
+    );
+  });
+
+  const res = await agentsRoute.POST(req("engA", "/api/agents", {
+    projectId: P, contractId: cA.id, kind: "run",
+    agentCodes: ["piping-integrity-agent", "doc-control-gatekeeper", "material-shortage-predictor"],
+    useLlm: false,
+  }));
+  equal(res.status, 200);
+  const body = await res.json();
+  equal(body.runs.length, 3);
+  assert(body.runs.every((r) => r.status === "completed"), "All 3 Phase C agents completed cleanly");
+  assert(body.proposals.some((p) => p.fingerprint.startsWith("piping-welder-rate:")), "Welder high reject rate detected");
+  assert(body.proposals.some((p) => p.fingerprint.startsWith("piping-open-ndt-rejects:")), "Open rejected NDT joints detected");
+  assert(body.proposals.some((p) => p.fingerprint.startsWith("doc-tr-overdue:")), "Overdue transmittal detected");
+  assert(body.proposals.some((p) => p.fingerprint.startsWith("doc-late-ifc:")), "Late IFC MDR document detected");
+  assert(body.proposals.some((p) => p.fingerprint.startsWith("proc-po-overdue:")), "Overdue PO line detected");
+  assert(body.proposals.some((p) => p.fingerprint.startsWith("proc-vdoc-stalled:")), "Stalled vendor doc detected");
 });
 
 await run();
