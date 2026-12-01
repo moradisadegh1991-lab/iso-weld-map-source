@@ -55,7 +55,7 @@ export async function GET(request) {
       let inheritedWorkflows = admin && contractId
         ? await inheritedWorkflowNodes(db, { projectId, contractId }, async (tx, srcPid, wid) => {
             const { rows: [meta] } = await tx.query(
-              `SELECT w.code, w.description, k.contract_no
+              `SELECT w.code, w.description, w.active, k.contract_no
                  FROM workflow w LEFT JOIN contract k ON k.id = w.contract_id
                 WHERE w.id = $1`, [wid]);
             const { rows: wForms } = await tx.query(
@@ -64,6 +64,7 @@ export async function GET(request) {
             return {
               code: meta?.code || "",
               description: meta?.description || "",
+              active: meta?.active !== false,
               sourceContractNo: meta?.contract_no || null,
               forms: wForms,
               stageList: await rp.workflowOf(tx, { projectId: srcPid, workflowId: wid }),
@@ -79,8 +80,44 @@ export async function GET(request) {
         workflowIds: [...workflows.map((w) => w.id), ...inheritedWorkflows.map((w) => w.workflowKey).filter(Boolean)],
         contractId,
       });
-      for (const w of workflows) w.requests = reqByWorkflow[w.id] || [];
-      for (const w of inheritedWorkflows) w.requests = reqByWorkflow[w.workflowKey] || [];
+      const attachSummary = (w, reqKey) => {
+        const tiles = new Set();
+        const perms = new Set();
+        let groupsCount = 0;
+        let dutiesCount = 0;
+        let membersCount = 0;
+        for (const f of w.forms || []) {
+          if (f.code === "CR") tiles.add("/contract-reports");
+          else if (f.code === "DR") tiles.add("/daily-reports");
+          else if (f.code) tiles.add(`/forms/${f.code}`);
+        }
+        for (const st of w.stageList || []) {
+          for (const g of st.groups || []) {
+            groupsCount += 1;
+            for (const d of g.duties || []) {
+              dutiesCount += 1;
+              for (const p of d.permissions || []) perms.add(p);
+              for (const t of d.tiles || []) tiles.add(t);
+            }
+            for (const m of g.members || []) {
+              if (!(m.via || []).length || m.directLocal) membersCount += 1;
+              for (const p of m.permissions || []) perms.add(p);
+              for (const t of m.tiles || []) tiles.add(t);
+            }
+          }
+        }
+        w.requests = reqByWorkflow[reqKey] || [];
+        w.relatedTiles = [...tiles];
+        w.accessSummary = {
+          permissions: [...perms],
+          stages: (w.stageList || []).length,
+          groups: groupsCount,
+          duties: dutiesCount,
+          directMembers: membersCount,
+        };
+      };
+      for (const w of workflows) attachSummary(w, w.id);
+      for (const w of inheritedWorkflows) attachSummary(w, w.workflowKey);
       const scope = url.searchParams.get("trees") ? await wfs.scopeTrees(db, { projectId }) : null;
       const contracts = admin ? (await db.query("SELECT id, contract_no, title FROM contract WHERE project_id = $1 ORDER BY contract_no", [projectId])).rows : [];
       const catalogForms = admin ? (await forms.formTypes(db, { projectId, published: true })).filter((form) => form.active) : [];

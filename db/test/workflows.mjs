@@ -325,6 +325,12 @@ test("per-workflow access level on duty and user attachments stays isolated to t
     assert(saraTiles.includes("/piping"), "workflow group_duty tiles granted to holder");
 
     // Direct user attachment with per-workflow tiles & formRules
+    const users = await import("../../lib/db/repos/users.mjs");
+    const org = await import("../../lib/db/repos/org.mjs");
+    const accCo = await org.upsertCompany(db, { projectId: P, code: "WFACCO", name: "WF Acc Co" });
+    await org.addContractStakeholder(db, { projectId: P, contractId: K.id, companyId: accCo.id, role: "contractor" });
+    await users.updateProfile(db, { userId: reza.id, companyId: accCo.id });
+    await users.setContractMember(db, { projectId: P, contractId: K.id, userId: reza.id, position: "کارشناس", access: "view", status: "active", decree: "WF-ACC-R" });
     await rp.setGroupMember(db, {
       projectId: P, groupId: g1.id, userId: reza.id, permissions: ["view", "sign"],
       tiles: ["/civil"], formRules: [{ formId: f2.id, rows: [] }],
@@ -357,6 +363,11 @@ test("contract-registered workflows, hybrid tree with locked shared workflows, a
     const cOther = await ctr.upsertContract(db, { projectId: P, contractNo: "SH-OTHER", title: "Other Contract", kind: "main", counterparty: "SharedCo", currency: "IRR", userId: pm.id });
     const sBase = await org.addContractStakeholder(db, { projectId: P, contractId: cBase.id, companyId: co.id, role: "contractor" });
     const sDest = await org.addContractStakeholder(db, { projectId: P, contractId: cDest.id, companyId: co.id, role: "contractor" });
+    const users = await import("../../lib/db/repos/users.mjs");
+    await users.updateProfile(db, { userId: reza.id, companyId: co.id });
+    await users.updateProfile(db, { userId: ali.id, companyId: co.id });
+    await users.setContractMember(db, { projectId: P, contractId: cDest.id, userId: reza.id, position: "کارشناس", access: "view", status: "active", decree: "SH-DEST-R" });
+    await users.setContractMember(db, { projectId: P, contractId: cDest.id, userId: ali.id, position: "ناظر", access: "view", status: "active", decree: "SH-DEST-A" });
 
     // Create a contract-bound workflow in cBase via POST /api/report-setup
     const createdWf = (await out(await setup.POST(req("/api/report-setup", {
@@ -469,6 +480,95 @@ test("GET /api/report-setup attaches created requests with live flow status, dec
 
   const cancelEntry = target.requests.find((r) => r.id === rCancelled.id);
   equal([cancelEntry.status, cancelEntry.decisions[0].action, cancelEntry.decisions[0].comment], ["cancelled", "cancelled", "تکراری بود"]);
+});
+
+test("Phase 02: workflow active flag, details summary, shared stage collision/delete guards, and active contract member validation", async () => {
+  const ctr = await import("../../lib/db/repos/contracts.mjs");
+  const org = await import("../../lib/db/repos/org.mjs");
+  const users = await import("../../lib/db/repos/users.mjs");
+  const sh = await import("../../lib/db/repos/structure-sharing.mjs");
+  const swfs = await import("../../lib/db/repos/shared-workflows.mjs");
+  const setup = await import("../../app/api/report-setup/route.js");
+
+  const outsider = await projects.ensureUser(db, { subject: "kc|p2-out", email: "p2-out@x.test", displayName: "P2 Outsider" });
+  const activeU = await projects.ensureUser(db, { subject: "kc|p2-act", email: "p2-act@x.test", displayName: "P2 Active" });
+  await projects.addMember(db, { projectId: P, userId: outsider.id, role: "engineer" });
+  await projects.addMember(db, { projectId: P, userId: activeU.id, role: "engineer" });
+
+  let cBase, cSub, sBase, sSub, wfBase, wfLocal;
+  await as(async () => {
+    const co = await org.upsertCompany(db, { projectId: P, code: "P2CO", name: "Phase 2 Co" });
+    await users.updateProfile(db, { userId: pm.id, companyId: co.id });
+    await users.updateProfile(db, { userId: activeU.id, companyId: co.id });
+    await users.updateProfile(db, { userId: outsider.id, companyId: co.id });
+
+    cBase = await ctr.upsertContract(db, { projectId: P, contractNo: "P2-BASE", title: "Base P2", kind: "main", counterparty: "X", currency: "IRR", userId: pm.id });
+    cSub = await ctr.upsertContract(db, { projectId: P, contractNo: "P2-SUB", title: "Sub P2", kind: "main", counterparty: "X", currency: "IRR", userId: pm.id });
+    sBase = await org.addContractStakeholder(db, { projectId: P, contractId: cBase.id, companyId: co.id, role: "contractor" });
+    sSub = await org.addContractStakeholder(db, { projectId: P, contractId: cSub.id, companyId: co.id, role: "contractor" });
+
+    await users.setContractMember(db, { projectId: P, contractId: cBase.id, userId: pm.id, position: "مدیر", access: "manage", status: "active", decree: "P2-M0" });
+    await users.setContractMember(db, { projectId: P, contractId: cSub.id, userId: pm.id, position: "مدیر", access: "manage", status: "active", decree: "P2-M1" });
+    await users.setContractMember(db, { projectId: P, contractId: cSub.id, userId: activeU.id, position: "کارشناس", access: "view", status: "active", decree: "P2-A1" });
+
+    // Local contract workflow: active flag toggle + activeContractMember enforcement in setGroupMember
+    wfLocal = await wfs.saveWorkflow(db, { projectId: P, contractId: cSub.id, code: "P2-LOC", name: "گردش محلی فاز ۲" });
+    equal(wfLocal.active, true);
+    const toggled = await wfs.saveWorkflow(db, { projectId: P, contractId: cSub.id, id: wfLocal.id, code: "P2-LOC", name: "گردش محلی فاز ۲", active: false });
+    equal(toggled.active, false);
+    await wfs.saveWorkflow(db, { projectId: P, contractId: cSub.id, id: wfLocal.id, code: "P2-LOC", name: "گردش محلی فاز ۲", active: true });
+
+    const stLoc = await rp.upsertStage(db, { projectId: P, workflowId: wfLocal.id, seq: 1, name: "مرحله ۱ محلی" });
+    const gLoc = await rp.upsertGroup(db, { projectId: P, stageId: stLoc.id, seq: 1, name: "گروه محلی" });
+    await throws(() => rp.setGroupMember(db, { projectId: P, groupId: gLoc.id, userId: outsider.id, permissions: ["view"] }), "عضو قرارداد جاری");
+    await rp.setGroupMember(db, { projectId: P, groupId: gLoc.id, userId: activeU.id, permissions: ["view", "create"], tiles: ["/desk"] });
+
+    // Base workflow shared to cSub
+    wfBase = await wfs.saveWorkflow(db, { projectId: P, contractId: cBase.id, code: "P2-BASE-WF", name: "گردش مبنا فاز ۲" });
+    const stBase1 = await rp.upsertStage(db, { projectId: P, workflowId: wfBase.id, seq: 1, name: "مرحله مبنا ۱" });
+    const gBase1 = await rp.upsertGroup(db, { projectId: P, stageId: stBase1.id, seq: 1, name: "گروه مبنا ۱" });
+    await sh.saveShare(db, { projectId: P, contractId: cBase.id, stakeholderId: sBase.id, kind: "share-base", enabled: true });
+    const { rows: [src] } = await db.query("SELECT id FROM structure_source WHERE stakeholder_id = $1", [sBase.id]);
+    await sh.saveShare(db, { projectId: P, contractId: cSub.id, stakeholderId: sSub.id, kind: "share-selection", sourceId: src.id, selection: { workflows: [wfBase.id, stBase1.id, gBase1.id] } });
+
+    // saveSharedStage rejects seq colliding with base stage seq=1
+    await throws(() => swfs.saveSharedStage(db, {
+      projectId: P, contractId: cSub.id, stakeholderId: sSub.id, sourceWorkflowId: wfBase.id, seq: 1, name: "تداخل",
+    }), "تداخل");
+
+    // saveSharedStage succeeds on non-colliding seq=2, and setSharedGroupMember enforces activeContractMember
+    const localSt2 = await swfs.saveSharedStage(db, {
+      projectId: P, contractId: cSub.id, stakeholderId: sSub.id, sourceWorkflowId: wfBase.id, seq: 2, name: "مرحله محلی ۲",
+    });
+    const localG2 = await swfs.saveSharedGroup(db, {
+      projectId: P, contractId: cSub.id, stakeholderId: sSub.id, sourceWorkflowId: wfBase.id, localStageId: localSt2.id, seq: 1, name: "گروه محلی ۲",
+    });
+    await throws(() => swfs.setSharedGroupMember(db, {
+      projectId: P, contractId: cSub.id, stakeholderId: sSub.id, sourceWorkflowId: wfBase.id, localGroupId: localG2.id, userId: outsider.id, permissions: ["view"],
+    }), "عضو قرارداد جاری");
+    await swfs.setSharedGroupMember(db, {
+      projectId: P, contractId: cSub.id, stakeholderId: sSub.id, sourceWorkflowId: wfBase.id, localGroupId: localG2.id, userId: activeU.id, permissions: ["view", "sign"],
+    });
+
+    // removeSharedStage refuses deletion when a report in cSub references stage seq=2
+    const rtShared = await rp.upsertReportType(db, { projectId: P, code: "P2-SH", name: "فرم اشتراکی فاز ۲" });
+    await wfs.attachWorkflow(db, { projectId: P, reportTypeId: rtShared.id, workflowId: wfBase.id });
+    await db.query("UPDATE report_type SET form_contract_id = $2 WHERE id = $1", [rtShared.id, cSub.id]);
+    await db.query(
+      "INSERT INTO report (project_id, report_type_id, contract_id, report_no, report_date, title, status, stage_seq, created_by) VALUES ($1,$2,$3,'P2-R1',$4,'تست مرحله','open',2,$5)",
+      [P, rtShared.id, cSub.id, day(0), activeU.id]);
+    await throws(() => swfs.removeSharedStage(db, { projectId: P, stageId: localSt2.id }), "حذف نمی‌شود");
+  });
+
+  // GET /api/report-setup returns active, relatedTiles, and accessSummary
+  const body = await (await setup.GET(new Request(`http://x/api/report-setup?projectId=${P}&contractId=${cSub.id}`, {
+    headers: { authorization: "Bearer kc|wf-pm" },
+  }))).json();
+  const loc = body.workflows.find((w) => w.id === wfLocal.id);
+  equal(loc.active, true);
+  assert(loc.relatedTiles.includes("/desk"), "relatedTiles aggregates member tiles");
+  assert(loc.accessSummary.permissions.includes("create"), "accessSummary aggregates permissions");
+  equal([loc.accessSummary.stages, loc.accessSummary.groups, loc.accessSummary.directMembers], [1, 1, 1]);
 });
 
 await run();

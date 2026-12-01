@@ -575,6 +575,86 @@ function Rights({ value, on, data, perm, tr, label }) {
   );
 }
 
+function AccessSubform({
+  data, catalog, perm, tr, roleId = null, fallbackContractId = null,
+  value, onChange, formKey = "new", disabled = false, label = null, children = null,
+}) {
+  const v = value || {};
+  const perms = v.permissions || ["view"];
+  const tiles = v.tiles || [];
+  const formRules = v.formRules || [];
+  const planningForms = v.planningForms || {};
+  const pmsScope = v.pmsScope || [];
+  const body = (
+    <>
+      <Rights value={perms} on={(permissions) => onChange({ permissions })} data={data} perm={perm} tr={tr} label={label || tr("rs.dutyRights")} />
+      <DutyTiles catalog={catalog} value={tiles} onChange={(nextTiles) => onChange({ tiles: nextTiles })} tr={tr} />
+      <DutyForms key={formKey} data={data} roleId={roleId} fallbackContractId={fallbackContractId}
+        value={formRules} onChange={(nextRules) => onChange({ formRules: nextRules })} tr={tr} />
+      <DutyPlanningForms data={data} roleId={roleId} fallbackContractId={fallbackContractId}
+        value={planningForms} onChange={(nextPlan) => onChange({ planningForms: nextPlan })} tr={tr} />
+      {Object.keys(planningForms).length === 0 && (
+        <DutyPmsPicker data={data} roleId={roleId} fallbackContractId={fallbackContractId}
+          value={pmsScope} onChange={(nextScope) => onChange({ pmsScope: nextScope })} tr={tr} />
+      )}
+      {children}
+    </>
+  );
+  return disabled ? <fieldset disabled style={{ border: "none", padding: 0, margin: 0 }}>{body}</fieldset> : body;
+}
+
+function SharedDutyLocalAccess({ sharedDuty, stakeholderId, contractId, data, catalog, perm, tr, ask, save }) {
+  const initial = sharedDuty.localAccess || {
+    permissions: sharedDuty.permissions || ["view"],
+    tiles: sharedDuty.tiles || [],
+    formRules: sharedDuty.formRules || [],
+    planningForms: sharedDuty.planningForms || {},
+    pmsScope: sharedDuty.pmsScope || [],
+  };
+  const [draft, setDraft] = useState(initial);
+  const [open, setOpen] = useState(!!sharedDuty.localAccess);
+  const [saving, setSaving] = useState(false);
+  return (
+    <section className="card" data-shared-duty-local-access>
+      <div className="row" style={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+        <div>
+          <h2 style={{ margin: 0 }}>سطح دسترسی محلی روی وظیفهٔ اشتراکی · {sharedDuty.label}</h2>
+          <p className="sm muted" style={{ margin: "4px 0 0" }}>
+            منبع: قرارداد جاری — مستقل از قرارداد مبنا و سایر قراردادها (قابل ایجاد، ویرایش و حذف)
+          </p>
+        </div>
+        <button type="button" className="btn ghost sm" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+          {open ? "˄" : "˅"} {sharedDuty.localAccess ? "ویرایش سطح دسترسی محلی" : "افزودن سطح دسترسی محلی"}
+        </button>
+      </div>
+      <div hidden={!open} style={{ marginTop: 8 }}>
+        <AccessSubform
+          data={data} catalog={catalog} perm={perm} tr={tr}
+          roleId={null} fallbackContractId={contractId}
+          value={draft} onChange={(patch) => setDraft((prev) => ({ ...prev, ...patch }))}
+          formKey={`shloc-${contractId}-${sharedDuty.key}`}
+        />
+        <div className="row" style={{ marginTop: 8 }}>
+          <button type="button" className="btn" disabled={saving || !stakeholderId} onClick={async () => {
+            setSaving(true);
+            try { await save(stakeholderId, { sourceDutyId: sharedDuty.key, ...draft }); }
+            finally { setSaving(false); }
+          }}>{tr("common.save")}</button>
+          {sharedDuty.localAccess && (
+            <button type="button" className="btn ghost" disabled={saving || !stakeholderId} onClick={async () => {
+              if (!(await ask(tr("tk.deleteMany", { n: 1 })))) return;
+              setSaving(true);
+              try {
+                if (await save(stakeholderId, { sourceDutyId: sharedDuty.key, remove: true })) setOpen(false);
+              } finally { setSaving(false); }
+            }}>{tr("dr.remove")}</button>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
 /** The parts of the forms that follow a workflow, for its pages: every kind's, when no form follows it yet. */
 function sectionsOf(wf, data) {
   const kinds = wf.forms.map((f) => (data.sections[f.code] ? f.code : "form"));
@@ -676,6 +756,31 @@ function Workflow({ wf, data, post, perm, tr, contractId = null, mayEditTree = f
               <td>{wf.forms.length ? wf.forms.map((f) => `${f.code} — ${f.name}`).join(tr("c.sep")) : tr("rs.followedByNone")}</td>
               <th>{tr("rs.pages")}</th>
               <td>{wf.pages.length ? wf.pages.map((p) => `${p.pageNo}. ${p.name}`).join(tr("c.sep")) : tr("rs.allPages")}</td>
+            </tr>
+            <tr>
+              <th>وضعیت</th>
+              <td>
+                <span className={`pill ${wf.active === false ? "bad" : "ok"}`}>{wf.active === false ? "غیرفعال" : "فعال"}</span>
+                {canEditWf && mayEditTree && (
+                  <button type="button" className="btn ghost sm" style={{ marginInlineStart: 8 }}
+                    onClick={() => post({
+                      kind: "workflow", id: wf.id, parentId: wf.parentId, code: wf.code,
+                      name: wf.name, description: wf.description, seq: wf.seq, active: wf.active === false,
+                    })}>
+                    {wf.active === false ? "فعال‌سازی" : "غیرفعال‌سازی"}
+                  </button>
+                )}
+              </td>
+              <th>تایل‌های مرتبط</th>
+              <td className="sm mono">{(wf.relatedTiles || []).length ? wf.relatedTiles.join(tr("c.sep")) : "—"}</td>
+            </tr>
+            <tr>
+              <th>خلاصهٔ سطوح دسترسی</th>
+              <td colSpan={3} className="sm">
+                {(wf.accessSummary?.permissions || []).length
+                  ? `${wf.accessSummary.permissions.map(perm).join(tr("c.sep"))} · ${wf.accessSummary.stages} مرحله · ${wf.accessSummary.groups} گروه · ${wf.accessSummary.duties} وظیفه · ${wf.accessSummary.directMembers} عضو مستقیم`
+                  : "—"}
+              </td>
             </tr>
           </tbody>
         </table>
@@ -824,16 +929,14 @@ function Workflow({ wf, data, post, perm, tr, contractId = null, mayEditTree = f
                           {memberRightsOpen[g.id] ? "˄" : "˅"} {tr("rs.accessLevel")}
                         </button>
                         <div hidden={!memberRightsOpen[g.id]} data-member-access-subform>
-                          <Rights value={mf.permissions} on={(p) => setNm({ ...nm, [g.id]: { ...mf, permissions: p } })} data={data} perm={perm} tr={tr} label={tr("rs.h.rights")} />
-                          <DutyTiles catalog={memberCatalog} value={mf.tiles} onChange={(tiles) => setNm({ ...nm, [g.id]: { ...mf, tiles, accessTouched: true } })} tr={tr} />
-                          <DutyForms key={`m-${g.id}-${mf.userId || "new"}`} data={data} roleId={null} fallbackContractId={effectiveContractId}
-                            value={mf.formRules} onChange={(formRules) => setNm({ ...nm, [g.id]: { ...mf, formRules, accessTouched: true } })} tr={tr} />
-                          <DutyPlanningForms data={data} roleId={null} fallbackContractId={effectiveContractId}
-                            value={mf.planningForms} onChange={(planningForms) => setNm({ ...nm, [g.id]: { ...mf, planningForms, accessTouched: true } })} tr={tr} />
-                          {Object.keys(mf.planningForms || {}).length === 0 && (
-                            <DutyPmsPicker data={data} roleId={null} fallbackContractId={effectiveContractId}
-                              value={mf.pmsScope} onChange={(pmsScope) => setNm({ ...nm, [g.id]: { ...mf, pmsScope, accessTouched: true } })} tr={tr} />
-                          )}
+                          <AccessSubform
+                            data={data} catalog={memberCatalog} perm={perm} tr={tr}
+                            roleId={null} fallbackContractId={effectiveContractId}
+                            value={mf}
+                            onChange={(patch) => setNm({ ...nm, [g.id]: { ...mf, ...patch, ...(Object.keys(patch).some((k) => k !== "permissions") ? { accessTouched: true } : {}) } })}
+                            formKey={`m-${g.id}-${mf.userId || "new"}`}
+                            label={tr("rs.h.rights")}
+                          />
                         </div>
                         <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
                           <button className="btn" type="submit">{tr("rs.saveMember")}</button>
@@ -1120,24 +1223,23 @@ function GroupDuties({ g, wf, data, post, perm, tr, secName, canAddItems = true,
             <button type="button" className="btn ghost sm" data-access-toggle aria-expanded={rightsOpen}
               onClick={() => setRightsOpen(!rightsOpen)}>{rightsOpen ? "˄" : "˅"} {tr("rs.accessLevel")}</button>
             <div hidden={!rightsOpen} data-access-subform>
-              <Rights value={f.permissions} on={(p) => setF({ ...f, permissions: p })} data={data} perm={perm} tr={tr} label={tr("rs.dutyRights")} />
-              <DutyTiles catalog={dutyCatalog} value={f.tiles} onChange={(tiles) => setF({ ...f, tiles, accessTouched: true })} tr={tr} />
-              <DutyForms key={f.dutyId || "new"} data={data} roleId={duty?.roleId} fallbackContractId={effectiveContractId}
-                value={f.formRules} onChange={(formRules) => setF({ ...f, formRules, accessTouched: true })} tr={tr} />
-              <DutyPlanningForms data={data} roleId={duty?.roleId} fallbackContractId={effectiveContractId}
-                value={f.planningForms} onChange={(planningForms) => setF({ ...f, planningForms, accessTouched: true })} tr={tr} />
-              {Object.keys(f.planningForms || {}).length === 0 && (
-                <DutyPmsPicker data={data} roleId={duty?.roleId} fallbackContractId={effectiveContractId}
-                  value={f.pmsScope} onChange={(pmsScope) => setF({ ...f, pmsScope, accessTouched: true })} tr={tr} />
-              )}
-              <div className="permgrid" role="group" aria-label={tr("rs.pages")} style={{ marginTop: 6 }}>
-                <span className="sm muted">{tr("rs.pages")}:</span>
-                {wf.pages.length === 0 && <span className="sm muted">{tr("rs.allPages")}</span>}
-                {wf.pages.map((p) => (
-                  <label key={p.id}><input type="checkbox" checked={f.pages.includes(p.id)}
-                    onChange={(e) => setF({ ...f, pages: e.target.checked ? [...f.pages, p.id] : f.pages.filter((x) => x !== p.id) })} /> {p.pageNo}. {p.name}</label>))}
-              </div>
-              <ScopePicker value={f.scope} on={(s) => setF({ ...f, scope: s })} trees={data.scope} tr={tr} />
+              <AccessSubform
+                data={data} catalog={dutyCatalog} perm={perm} tr={tr}
+                roleId={duty?.roleId} fallbackContractId={effectiveContractId}
+                value={f}
+                onChange={(patch) => setF({ ...f, ...patch, ...(Object.keys(patch).some((k) => k !== "permissions") ? { accessTouched: true } : {}) })}
+                formKey={f.dutyId || "new"}
+                label={tr("rs.dutyRights")}
+              >
+                <div className="permgrid" role="group" aria-label={tr("rs.pages")} style={{ marginTop: 6 }}>
+                  <span className="sm muted">{tr("rs.pages")}:</span>
+                  {wf.pages.length === 0 && <span className="sm muted">{tr("rs.allPages")}</span>}
+                  {wf.pages.map((p) => (
+                    <label key={p.id}><input type="checkbox" checked={f.pages.includes(p.id)}
+                      onChange={(e) => setF({ ...f, pages: e.target.checked ? [...f.pages, p.id] : f.pages.filter((x) => x !== p.id) })} /> {p.pageNo}. {p.name}</label>))}
+                </div>
+                <ScopePicker value={f.scope} on={(s) => setF({ ...f, scope: s })} trees={data.scope} tr={tr} />
+              </AccessSubform>
             </div>
             <button className="btn" type="submit" style={{ marginTop: 8 }}>{tr("rs.saveGroupDuty")}</button>
           </form>)}
