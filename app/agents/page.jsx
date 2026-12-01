@@ -29,6 +29,9 @@ const MODULE_LABELS = {
   eps: "برنامه‌ریزی و EPS/PMS",
   workflow: "گردش‌کار و میز کار",
   workfront: "جبهه کاری و اجرا",
+  piping: "پایپینگ، جوشکاری و NDT",
+  documents: "کنترل مدارک و MDR",
+  procurement: "تدارکات، خرید و متریال",
 };
 
 export default function AgentsControlTowerPage() {
@@ -275,6 +278,9 @@ function ControlTowerBody({ projectId, contractId, data, reload, dateTime }) {
               <option value="eps">برنامه‌ریزی و EPS/PMS</option>
               <option value="workflow">گردش‌کار و میز کار</option>
               <option value="workfront">جبهه کاری و اجرا</option>
+              <option value="piping">پایپینگ، جوشکاری و NDT</option>
+              <option value="documents">کنترل مدارک و MDR</option>
+              <option value="procurement">تدارکات، خرید و متریال</option>
             </select>
           </div>
         </div>
