@@ -111,7 +111,7 @@ test("Agents run in Contract A, deduplicate proposals, and isolate Contract B", 
   }));
   equal(res1.status, 200);
   const body1 = await res1.json();
-  equal(body1.runs.length, 6);
+  equal(body1.runs.length, 9);
   assert(body1.proposals.some((p) => p.agent_code === "eps-schedule-guardian" && p.action_type === "create_activity_comment"), "EPS hold/overdue proposal created");
   assert(body1.proposals.some((p) => p.agent_code === "workflow-sla-watchdog" && p.action_type === "send_notification"), "Workflow SLA proposal created");
   assert(body1.proposals.some((p) => p.agent_code === "workfront-daily-synthesizer" && p.action_type === "draft_daily_summary"), "Daily summary proposal created");
@@ -283,6 +283,74 @@ test("Phase C agents: Piping Integrity, Doc Control Gatekeeper, and Material Sho
   assert(body.proposals.some((p) => p.fingerprint.startsWith("doc-late-ifc:")), "Late IFC MDR document detected");
   assert(body.proposals.some((p) => p.fingerprint.startsWith("proc-po-overdue:")), "Overdue PO line detected");
   assert(body.proposals.some((p) => p.fingerprint.startsWith("proc-vdoc-stalled:")), "Stalled vendor doc detected");
+});
+
+test("Phase D agents: MC Readiness Compiler, Commercial IPC Auditor, and HSE SIMOPS Watchdog detect real EPC risks", async () => {
+  await inP(async () => {
+    // 1. MC/Completions: subsystem with open Category-A punch + open Major NCR
+    const { rows: [sub] } = await db.query(
+      `INSERT INTO subsystem (project_id, system_code, code, name) VALUES ($1, 'SYS-10', 'SS-10-01', 'Gas Compression') RETURNING id`,
+      [P],
+    );
+    await db.query(
+      `INSERT INTO punch_item (project_id, punch_no, subsystem_id, category, description, raised_on, status)
+       VALUES ($1, 'PL-A-001', $2, 'A', 'Missing flange bolt torque record', $3::date, 'open')`,
+      [P, sub.id, pastDate],
+    );
+    await db.query(
+      `INSERT INTO ncr (project_id, ncr_no, title, description, severity, subsystem_id, raised_on, response_due, status)
+       VALUES ($1, 'NCR-001', 'Wrong flange rating installed', '150# installed instead of 600#', 'major', $2, $3::date, $3::date, 'open')`,
+      [P, sub.id, pastDate],
+    );
+
+    // 2. Commercial: set Contract A value & soon end_on + submitted pay_statement at 90% burn
+    await db.query(
+      `UPDATE contract SET value = 1000000, end_on = $2::date, status = 'signed' WHERE id = $1`,
+      [cA.id, soonDate],
+    );
+    await db.query(
+      `INSERT INTO pay_statement (project_id, contract_id, seq, period_to, status, gross_cum, gross_this, net_this, prepared_by)
+       VALUES ($1, $2, 1, $3::date, 'submitted', 900000, 900000, 810000, $4)`,
+      [P, cA.id, today, U.engA.id],
+    );
+
+    // 3. HSE: SIMOPS conflict (active radiography + active hot work in same area) + expiring certificate
+    const nowIso = new Date(Date.now() - 3600000).toISOString();
+    const laterIso = new Date(Date.now() + 7200000).toISOString();
+    await db.query(
+      `INSERT INTO hse_permit (project_id, permit_no, type, area, description, valid_from, valid_to, status, issued_by, requested_by)
+       VALUES
+         ($1, 'PTW-RT-1', 'radiography', 'Unit-100', 'RT on Line 100', $2::timestamptz, $3::timestamptz, 'active', $4, $5),
+         ($1, 'PTW-HOT-1', 'hot', 'Unit-100', 'Welding on Pipe Rack', $2::timestamptz, $3::timestamptz, 'active', $4, $5)`,
+      [P, nowIso, laterIso, U.admin.id, U.reviewerA.id],
+    );
+    const { rows: [person] } = await db.query(
+      `INSERT INTO hse_person (project_id, id_no, full_name, trade) VALUES ($1, 'EMP-77', 'Ali Rigger', 'rigger') RETURNING id`,
+      [P],
+    );
+    await db.query(
+      `INSERT INTO hse_competence (project_id, person_id, kind, cert_no, issued_on, expires_on)
+       VALUES ($1, $2, 'rigger', 'CERT-77', $3::date, $4::date)`,
+      [P, person.id, pastDate, soonDate],
+    );
+  });
+
+  const res = await agentsRoute.POST(req("engA", "/api/agents", {
+    projectId: P, contractId: cA.id, kind: "run",
+    agentCodes: ["mc-readiness-compiler", "commercial-ipc-auditor", "hse-simops-watchdog"],
+    useLlm: false,
+  }));
+  equal(res.status, 200);
+  const body = await res.json();
+  equal(body.runs.length, 3);
+  assert(body.runs.every((r) => r.status === "completed"), "All 3 Phase D agents completed cleanly");
+  assert(body.proposals.some((p) => p.fingerprint.startsWith("mc-cat-a:")), "MC Category-A punch blocker detected");
+  assert(body.proposals.some((p) => p.fingerprint.startsWith("mc-major-ncr:")), "Open Major NCR detected");
+  assert(body.proposals.some((p) => p.fingerprint.startsWith("comm-ceiling:")), "Contract 90% financial ceiling burn detected");
+  assert(body.proposals.some((p) => p.fingerprint.startsWith("comm-expiry:")), "Contract soon expiry detected");
+  assert(body.proposals.some((p) => p.fingerprint.startsWith("comm-pending-ipc:")), "Pending pay_statement detected");
+  assert(body.proposals.some((p) => p.fingerprint.startsWith("hse-simops:")), "Critical HSE SIMOPS conflict detected");
+  assert(body.proposals.some((p) => p.fingerprint.startsWith("hse-cert-expiring:")), "Expiring HSE competence cert detected");
 });
 
 await run();
