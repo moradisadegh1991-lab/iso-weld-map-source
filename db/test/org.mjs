@@ -470,6 +470,8 @@ test("company-role sharing resolves live source rows across project scopes and b
   const group = await inP(()=>reports.upsertGroup(db,{projectId:P2,stageId:stage.id,seq:1,name:"Inspector"}),P2);
   const effective = async()=> (await inP(()=>reports.workflowOf(db,{projectId:P2,reportTypeId:type.id}),P2))[0].groups[0].members;
   const authorGroup = await inP(()=>reports.upsertGroup(db,{projectId:P2,stageId:stage.id,seq:2,name:"Authors"}),P2);
+  await inP(()=>db.query(`INSERT INTO contract_member(project_id,contract_id,user_id,position,access,decree)
+    VALUES($1,$2,$3,'Author','edit','DEST-ALICE')`,[P2,remote.id,alice.id]),P2);
   await inP(()=>reports.setGroupMember(db,{projectId:P2,groupId:authorGroup.id,userId:alice.id,permissions:["create","view"]}),P2);
   const newReport = () => inP(()=>reports.createReport(db,{projectId:P2,reportTypeId:type.id,userId:alice.id,reportDate:"2025-01-01"}),P2);
   const firstReport = await newReport();
