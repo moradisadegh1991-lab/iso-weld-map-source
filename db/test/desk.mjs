@@ -218,4 +218,81 @@ test("desk detail exposes workflow edit/delete permissions, decision/version his
   equal([det.decisions[0].action, det.decisions[0].comment], ["approved", "ارسال به نظارت"]);
 });
 
+test("Phase 06: report.contract_id persistence, My Requests contract isolation, metadata columns, myWorkflows, and remaining stages", async () => {
+  const ctr = await import("../../lib/db/repos/contracts.mjs");
+  const org = await import("../../lib/db/repos/org.mjs");
+  const users = await import("../../lib/db/repos/users.mjs");
+  const forms = await import("../../lib/db/repos/forms.mjs");
+  const deskRoute = await import("../../app/api/desk/route.js");
+  const req = (who, path) => new Request(`http://x${path}`, { headers: { authorization: `Bearer kc|dk-${who}` } });
+
+  let cB, cC, wfShared, sharedType, repB, repC;
+  await as(async () => {
+    const co = await org.upsertCompany(db, { projectId: P, code: "P6CO", name: "Phase 06 Co" });
+    await users.updateProfile(db, { userId: U.maker.id, companyId: co.id });
+    await users.updateProfile(db, { userId: U.boss.id, companyId: co.id });
+    cB = await ctr.upsertContract(db, { projectId: P, contractNo: "P6-CB", title: "Contract B", kind: "main", counterparty: "Co", currency: "IRR", userId: U.pm.id });
+    cC = await ctr.upsertContract(db, { projectId: P, contractNo: "P6-CC", title: "Contract C", kind: "main", counterparty: "Co", currency: "IRR", userId: U.pm.id });
+    await org.addContractStakeholder(db, { projectId: P, contractId: cB.id, companyId: co.id, role: "contractor" });
+    await org.addContractStakeholder(db, { projectId: P, contractId: cC.id, companyId: co.id, role: "contractor" });
+    for (const c of [cB, cC]) {
+      await users.setContractMember(db, { projectId: P, contractId: c.id, userId: U.maker.id, position: "کارشناس", access: "view", status: "active", decree: `P6-M-${c.contract_no}` });
+      await users.setContractMember(db, { projectId: P, contractId: c.id, userId: U.boss.id, position: "مدیر", access: "view", status: "active", decree: `P6-B-${c.contract_no}` });
+    }
+
+    wfShared = await wfs.saveWorkflow(db, { projectId: P, code: "WF-P6", name: "گردش‌کار مشترک فاز ۶" });
+    const s1 = await rp.upsertStage(db, { projectId: P, workflowId: wfShared.id, seq: 1, name: "ایجاد" });
+    const s2 = await rp.upsertStage(db, { projectId: P, workflowId: wfShared.id, seq: 2, name: "بررسی فنی" });
+    const s3 = await rp.upsertStage(db, { projectId: P, workflowId: wfShared.id, seq: 3, name: "تأیید نهایی" });
+    const g1 = await rp.upsertGroup(db, { projectId: P, stageId: s1.id, seq: 1, name: "ثبت‌کنندگان" });
+    const g2 = await rp.upsertGroup(db, { projectId: P, stageId: s2.id, seq: 1, name: "بازبین‌ها" });
+    const g3 = await rp.upsertGroup(db, { projectId: P, stageId: s3.id, seq: 1, name: "تصویب‌کنندگان" });
+    await rp.setGroupMember(db, { projectId: P, groupId: g1.id, userId: U.maker.id, permissions: ["view", "create", "edit", "sign", "approve"] });
+    await rp.setGroupMember(db, { projectId: P, groupId: g2.id, userId: U.boss.id, permissions: ["view", "sign", "approve", "return"] });
+    await rp.setGroupMember(db, { projectId: P, groupId: g3.id, userId: U.pm.id, permissions: ["view", "sign", "approve"] });
+
+    sharedType = await forms.saveFormType(db, {
+      projectId: P, code: "P6SH", name: "فرم مشترک فاز ۶", section: "quality",
+      visibility: "project",
+      definition: { source: null, header: [], columns: [{ key: "note", label: "شرح", type: "text" }] },
+      membership: { role: "admin" }, userId: U.pm.id,
+    });
+    await wfs.attachWorkflow(db, { projectId: P, reportTypeId: sharedType.id, workflowId: wfShared.id });
+
+    // Create report on project-wide form inside Contract B and another in Contract C
+    repB = await forms.createFormReport(db, {
+      projectId: P, code: "P6SH", reportDate: day(0), title: "درخواست قرارداد B",
+      header: {}, rows: [{ id: "r1", note: "B" }], userId: U.maker.id, contractId: cB.id,
+    });
+    repC = await forms.createFormReport(db, {
+      projectId: P, code: "P6SH", reportDate: day(0), title: "درخواست قرارداد C",
+      header: {}, rows: [{ id: "r1", note: "C" }], userId: U.maker.id, contractId: cC.id,
+    });
+    // Persisted contract_id prevents cross-contract leakage
+    equal(repB.contract_id, cB.id);
+    equal(repC.contract_id, cC.id);
+  });
+
+  // Maker's desk in Contract B sees ONLY Contract B's request in myRequests (zero leakage from Contract C)
+  const deskB = await (await deskRoute.GET(req("maker", `/api/desk?projectId=${P}&contractId=${cB.id}`))).json();
+  equal(deskB.myRequests.map((x) => x.id), [repB.id]);
+  equal(deskB.myWorkflows.map((w) => [w.code, w.name, w.count]), [["WF-P6", "گردش‌کار مشترک فاز ۶", 1]]);
+  const itemB = deskB.myRequests[0];
+  equal([itemB.workflowCode, itemB.workflowName, itemB.stageName, itemB.currentAssignee], ["WF-P6", "گردش‌کار مشترک فاز ۶", "ایجاد", "maker"]);
+  assert(itemB.updatedAt, "updatedAt is populated");
+
+  // Boss (who did NOT create repB) sees repB in Cartable (active), NOT in myRequests
+  const bossDeskB = await (await deskRoute.GET(req("boss", `/api/desk?projectId=${P}&contractId=${cB.id}`))).json();
+  assert(bossDeskB.active.some((x) => x.id === repB.id), "boss sees repB in cartable");
+  equal(bossDeskB.myRequests.some((x) => x.id === repB.id), false, "boss does NOT see maker's request in myRequests");
+
+  // Desk detail exposes currentAssignees and remainingStages (stages 2 & 3)
+  const detailB = await (await deskRoute.GET(req("maker", `/api/desk?projectId=${P}&id=${repB.id}`))).json();
+  equal(detailB.currentAssignees, ["maker"]);
+  equal(detailB.remainingStages.map((s) => [s.stageSeq, s.stageName, s.assignees]), [
+    [2, "بررسی فنی", ["boss"]],
+    [3, "تأیید نهایی", ["pm"]],
+  ]);
+});
+
 await run();

@@ -51,6 +51,7 @@ export async function GET(request) {
         if (!meta) throw notFound();
         if (!forms.companyFormAllowed(membership, meta.form_company_id)) throw notFound();
         if (meta.form_contract_id && meta.form_contract_id !== contractId) throw notFound();
+        if (meta.contract_id && contractId && meta.contract_id !== contractId) throw notFound();
         if (!formAllowed(membership, meta.code)) throw notFound();
         const effContract = meta.contract_id || meta.form_contract_id || contractId || null;
         const stages = await rp.workflowOf(db, { projectId, reportTypeId: meta.type_id, contractId: effContract });
@@ -140,8 +141,9 @@ export async function POST(request) {
       let contractForForm;
       if (kind !== "create") {
         const { rows: [r] } = await db.query(
-          "SELECT t.code, t.form_company_id, t.form_contract_id FROM report r JOIN report_type t ON t.id = r.report_type_id WHERE r.id = $1 AND r.project_id = $2 AND t.form IS NOT NULL", [body.reportId, projectId]);
+          "SELECT r.contract_id, t.code, t.form_company_id, t.form_contract_id FROM report r JOIN report_type t ON t.id = r.report_type_id WHERE r.id = $1 AND r.project_id = $2 AND t.form IS NOT NULL", [body.reportId, projectId]);
         if (!r || !forms.companyFormAllowed(membership,r.form_company_id)) throw notFound();
+        if (r.contract_id && selectedContract && r.contract_id !== selectedContract) throw notFound();
         code = r.code;
         contractForForm = r.form_contract_id;
       } else {
@@ -154,7 +156,7 @@ export async function POST(request) {
       const a = { projectId, userId: user.id, reportId: body.reportId };
       const run = {
         create: () => forms.createFormReport(db, { projectId, code, reportDate: body.reportDate, title: body.title, header: body.header || {},
-          rows: body.rows || null, fromWork: !!body.fromWork, userId: user.id }),
+          rows: body.rows || null, fromWork: !!body.fromWork, userId: user.id, contractId: selectedContract || contractForForm || null }),
         edit: () => forms.editFormReport(db, { ...a, header: body.header || {}, rows: body.rows || [] }),
         sign: () => rp.signReport(db, { ...a, groupId: body.groupId || null, acceptChanges: body.acceptChanges === true }),
         withdraw: () => rp.withdrawSignature(db, { ...a, groupId: body.groupId || null }),

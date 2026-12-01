@@ -9,7 +9,7 @@ import { companyFormAllowed } from "../../../lib/db/repos/forms.mjs";
 import { formAllowed } from "../../../lib/platform/tiles.mjs";
 import * as reports from "../../../lib/db/repos/reports.mjs";
 import { groupsOf } from "../../../lib/reports/workflow.mjs";
-import { deskOf } from "../../../lib/db/repos/desk.mjs";
+import { deskOf, assigneesOf } from "../../../lib/db/repos/desk.mjs";
 import { notificationsOf } from "../../../lib/db/repos/notifications.mjs";
 
 /**
@@ -36,6 +36,16 @@ export async function GET(request) {
         const view = await reports.reportViewFromSnapshot(db, state, user.id);
         const stage = state.snapshot.stageSeq;
         const seen = new Set(groupsOf(state.snapshot.stages, user.id, stage).map((group) => group.groupId));
+        const snapStageBySeq = new Map(state.snapshot.stages.map((st) => [st.seq, st]));
+        const currentStageObj = snapStageBySeq.get(stage) || null;
+        const currentAssignees = state.report.status === "open" ? assigneesOf(currentStageObj) : [];
+        const remainingStages = state.report.status === "open"
+          ? state.snapshot.stages.filter((st) => st.seq > stage).map((st) => ({
+            stageSeq: st.seq,
+            stageName: st.name,
+            assignees: assigneesOf(st),
+          }))
+          : [];
         const candidates = await recipientOptions(db, context, contractId);
         return Response.json({
           stage,
@@ -47,7 +57,16 @@ export async function GET(request) {
           may: view.may,
           decisions: view.decisions,
           versions: view.versions,
-          stages: view.signatureBoxes.map((step) => ({ ...step, groups: step.groups.map((group) => ({ ...group, here: step.stageSeq === stage && seen.has(group.groupId) })) })),
+          currentAssignees,
+          remainingStages,
+          stages: view.signatureBoxes.map((step) => ({
+            ...step,
+            assignees: assigneesOf(snapStageBySeq.get(step.stageSeq)),
+            current: state.report.status === "open" && step.stageSeq === stage,
+            remaining: state.report.status === "open" && step.stageSeq > stage,
+            completed: state.report.status === "approved" || step.stageSeq < stage,
+            groups: step.groups.map((group) => ({ ...group, here: step.stageSeq === stage && seen.has(group.groupId) })),
+          })),
           users: candidates,
         });
       }
