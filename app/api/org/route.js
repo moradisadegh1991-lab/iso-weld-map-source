@@ -5,7 +5,9 @@ import { authenticate, errorResponse } from "../../../lib/server/session.mjs";
 import { withProject } from "../../../lib/db/scope.mjs";
 import { assertCan, can, ACTIONS } from "../../../lib/authz.mjs";
 import { getStore } from "../../../lib/storage/index.mjs";
-import { shareState, saveShare, decideSharedSigner, editExtension, inheritedStructure } from "../../../lib/db/repos/structure-sharing.mjs";
+import { shareState, saveShare, decideSharedSigner, editExtension, inheritedStructure, saveSharedDutyAccess } from "../../../lib/db/repos/structure-sharing.mjs";
+import { cleanTiles } from "../../../lib/platform/tiles.mjs";
+import * as forms from "../../../lib/db/repos/forms.mjs";
 import * as org from "../../../lib/db/repos/org.mjs";
 import { assertContractAccess } from "../../../lib/db/repos/users.mjs";
 
@@ -87,6 +89,9 @@ export async function POST(request) {
         const table = { "contract-stakeholder-remove": "contract_stakeholder", "category-move": "contract_category",
           "category-rename": "contract_category", "category-remove": "contract_category" }[kind];
         const { rows: [row] } = table && body.id ? await db.query(`SELECT contract_id FROM ${table} WHERE id = $1 AND project_id = $2`, [body.id, projectId]) : { rows: [] };
+        if (table && row?.contract_id && body.contractId && body.contractId !== row.contract_id) {
+          return Response.json({ error: "آیتم اشتراکی یا متعلق به قرارداد دیگر قابل تغییر نیست." }, { status: 403 });
+        }
         const contractId = table ? row?.contract_id : body.contractId;
         if (!contractId) return Response.json({ error: "not found" }, { status: 404 });
         await assertContractAccess(db, { projectId, contractId, userId, role: membership.role, need: "manage" });
@@ -96,6 +101,15 @@ export async function POST(request) {
       switch (kind) {
         case "share-signer": await decideSharedSigner(db,body,userId); return ok({});
         case "share-extension": await editExtension(db,body); return ok({});
+        case "share-duty-access": {
+          let tiles = body.tiles;
+          if (!body.remove && tiles !== undefined) {
+            const found = cleanTiles(tiles, (await forms.formTypes(db, { projectId, published: true })).filter((form) => form.active));
+            if (found.unknown.length) return Response.json({ error: "تایل ناشناخته است." }, { status: 400 });
+            tiles = found.tiles;
+          }
+          return ok({ row: await saveSharedDutyAccess(db, { ...body, projectId, tiles, userId }) });
+        }
         case "share-base": case "share-selection": return ok({ row:await saveShare(db,body) });
         case "company": return ok({ company: await org.upsertCompany(db, { ...body, userId }) });
         case "logo": return ok({ logo: await org.addCompanyLogo(db, { companyId: body.companyId, name: body.name, bytes: file, store, userId }) });

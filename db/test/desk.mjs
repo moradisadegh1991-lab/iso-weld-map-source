@@ -160,4 +160,62 @@ test("the desk exposes the request workflow and editors receive an alert when ed
   });
 });
 
+test("desk detail exposes workflow edit/delete permissions, decision/version history, and contract-scoped requests across project view", async () => {
+  const ctr = await import("../../lib/db/repos/contracts.mjs");
+  const org = await import("../../lib/db/repos/org.mjs");
+  const users = await import("../../lib/db/repos/users.mjs");
+  const forms = await import("../../lib/db/repos/forms.mjs");
+  const deskRoute = await import("../../app/api/desk/route.js");
+  const req = (who, path) => new Request(`http://x${path}`, { headers: { authorization: `Bearer kc|dk-${who}` } });
+
+  let c1, fReport;
+  await as(async () => {
+    const co = await org.upsertCompany(db, { projectId: P, code: "DKCO", name: "Desk Co" });
+    await users.updateProfile(db, { userId: U.maker.id, companyId: co.id });
+    await users.updateProfile(db, { userId: U.boss.id, companyId: co.id });
+    c1 = await ctr.upsertContract(db, { projectId: P, contractNo: "DK-C1", title: "Desk Contract", kind: "main", counterparty: "Co", currency: "IRR", userId: U.pm.id });
+    await org.addContractStakeholder(db, { projectId: P, contractId: c1.id, companyId: co.id, role: "contractor" });
+    await users.setContractMember(db, { projectId: P, contractId: c1.id, userId: U.maker.id, position: "مسئول", access: "view", status: "active", decree: "DK-M1" });
+    await users.setContractMember(db, { projectId: P, contractId: c1.id, userId: U.boss.id, position: "ناظر", access: "view", status: "active", decree: "DK-B1" });
+
+    const wfC = await wfs.saveWorkflow(db, { projectId: P, contractId: c1.id, code: "DK-CF", name: "گردش قراردادی کارتابل" });
+    const st1 = await rp.upsertStage(db, { projectId: P, workflowId: wfC.id, seq: 1, name: "ثبت پیمانکار" });
+    const st2 = await rp.upsertStage(db, { projectId: P, workflowId: wfC.id, seq: 2, name: "تأیید نظارت" });
+    const g1 = await rp.upsertGroup(db, { projectId: P, stageId: st1.id, seq: 1, name: "پیمانکار" });
+    const g2 = await rp.upsertGroup(db, { projectId: P, stageId: st2.id, seq: 1, name: "نظارت" });
+    await rp.setGroupMember(db, { projectId: P, groupId: g1.id, userId: U.maker.id, permissions: ["view", "create", "edit", "delete", "sign", "approve"] });
+    await rp.setGroupMember(db, { projectId: P, groupId: g2.id, userId: U.boss.id, permissions: ["view", "sign", "approve", "return"] });
+
+    const fType = await forms.saveFormType(db, {
+      projectId: P, code: "DKCF", name: "فرم قراردادی کارتابل", section: "quality",
+      visibility: "contract", formContractId: c1.id,
+      definition: { source: null, header: [], columns: [{ key: "item", label: "شرح", type: "text" }] },
+      membership: { role: "admin" }, userId: U.pm.id,
+    });
+    await wfs.attachWorkflow(db, { projectId: P, reportTypeId: fType.id, workflowId: wfC.id });
+    fReport = await rp.createReport(db, { projectId: P, reportTypeId: fType.id, reportDate: day(0), title: "درخواست قراردادی ۱", content: { header: {}, rows: [{ id: "r1", item: "تست" }] }, userId: U.maker.id, contractId: c1.id });
+  });
+
+  // All-project desk view (contractId="") includes the active contract's form request with contractId and deletable/editable flags
+  const listAll = await (await deskRoute.GET(req("maker", `/api/desk?projectId=${P}&contractId=`))).json();
+  const row = listAll.active.find((x) => x.id === fReport.id);
+  assert(row, "contract-scoped form request appears on desk in all-project view");
+  equal([row.contractId, row.editable, row.deletable, row.stageName, row.href], [c1.id, true, true, "ثبت پیمانکار", `/forms/DKCF?report=${fReport.id}`]);
+
+  // Detail endpoint returns granular may flags + versions + decisions
+  let det = await (await deskRoute.GET(req("maker", `/api/desk?projectId=${P}&id=${fReport.id}`))).json();
+  equal([det.editable, det.deletable, det.may.editContent, det.may.addContent, det.may.deleteContent, det.may.cancel], [true, true, true, false, false, true]);
+  equal(det.versions.length, 1);
+
+  // Advance to stage 2 and verify decisions & versions appear on desk detail, and cancel is no longer allowed
+  await as(async () => {
+    await rp.editReport(db, { projectId: P, reportId: fReport.id, content: { header: {}, rows: [{ id: "r1", item: "تست ویرایش" }] }, userId: U.maker.id });
+    await rp.signReport(db, { projectId: P, reportId: fReport.id, userId: U.maker.id });
+    await rp.approveStage(db, { projectId: P, reportId: fReport.id, comment: "ارسال به نظارت", userId: U.maker.id });
+  });
+  det = await (await deskRoute.GET(req("boss", `/api/desk?projectId=${P}&id=${fReport.id}`))).json();
+  equal([det.stage, det.stageName, det.editable, det.deletable, det.versions.length, det.decisions.length], [2, "تأیید نظارت", false, false, 2, 1]);
+  equal([det.decisions[0].action, det.decisions[0].comment], ["approved", "ارسال به نظارت"]);
+});
+
 await run();

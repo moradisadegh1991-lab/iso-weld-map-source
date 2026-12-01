@@ -1,6 +1,7 @@
 "use client";
 import { DUTY_PLANNING_FORMS } from "../../lib/eps/duty-forms.mjs";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { usePlatform, useProjectData } from "../../lib/client/platform.mjs";
 import { useConfirm } from "../ui/ConfirmDialog";
 import Fold from "../../components/ui/Fold";
@@ -46,9 +47,20 @@ export default function ReportSetup({ rolesOnly = false }) {
   const [confirm, confirmation] = useConfirm();
   const ask = (title) => confirm({ title, badge: "", confirmLabel: tr("tk.yes"), cancelLabel: tr("common.cancel") });
 
+  useEffect(() => {
+    setWfId(null);
+    setRoleId(null);
+    setDutyId(null);
+    setNd(blankDuty);
+    setSharedSelection(null);
+    setSharedDutyKey(null);
+    setMsg(null);
+    setOk(null);
+  }, [contractId]);
+
   async function post(body, done) {
     setMsg(null); setOk(null);
-    try { const r = await call("/api/report-setup", { method: "POST", body: JSON.stringify({ projectId, ...body }) }); reload(); if (["duty", "duty-remove", "duty-member", "duty-member-remove", "group-duty", "group-duty-remove", "member", "member-remove"].includes(body.kind)) reloadShell(); if (done) setOk(done); return r || true; }
+    try { const r = await call("/api/report-setup", { method: "POST", body: JSON.stringify({ projectId, contractId: contractId || null, ...body }) }); reload(); if (["duty", "duty-remove", "duty-member", "duty-member-remove", "group-duty", "group-duty-remove", "member", "member-remove"].includes(body.kind)) reloadShell(); if (done) setOk(done); return r || true; }
     catch (e) { setMsg(e.message); return null; }
   }
   const perm = (k) => L(`report.perm.${k}`, data.permissions[k]);
@@ -91,10 +103,21 @@ export default function ReportSetup({ rolesOnly = false }) {
         return true;
       } catch (failure) { setMsg(failure.message); return false; }
     }
+    async function saveSharedAccess(stakeholderId, fields) {
+      setMsg(null); setOk(null);
+      try {
+        await call("/api/org", { method: "POST", body: JSON.stringify({
+          projectId, contractId, stakeholderId, kind: "share-duty-access", ...fields,
+        }) });
+        await Promise.all([shared.reload(), reload(), reloadShell()]);
+        setOk(fields.remove ? "سطح دسترسی محلی حذف شد." : tr("rs.dutySaved"));
+        return true;
+      } catch (failure) { setMsg(failure.message); return false; }
+    }
     const editingRole = data.roles.find(r=>r.id === (nd.roleId ?? roleId));
-    const party = data.stakeholders.find(s=>s.id === editingRole?.stakeholder_id);
+    const party = data.stakeholders.find(s=>s.id === (editingRole?.stakeholder_id || sharedParty?.key));
     const allowedForms = new Set((data.catalogForms || []).filter(t => (!t.form_contract_id || t.form_contract_id === contractId) &&
-      (!t.form_company_id || t.form_company_id === party?.company_id)).map(t => "/forms/" + t.code));
+      (!t.form_company_id || !party || t.form_company_id === party?.company_id)).map(t => "/forms/" + t.code));
     const dutyCatalog = data.tileCatalog.map(g=>({...g,sections:g.sections.map(s=>({...s,
       tiles:s.tiles.filter(t=>!t.href.startsWith("/forms/") || allowedForms.has(t.href))}))}));
     const currentDuty = sharedDuty?.localKey
@@ -106,6 +129,22 @@ export default function ReportSetup({ rolesOnly = false }) {
         roleId: d.roleId || "", active: d.active, formRules: d.formRules || [], pmsScope: d.pmsScope || [],
         planningForms: d.planningForms || {}, tiles: d.tiles || [] });
     };
+    const combinedAccessRows = [
+      ...inheritedDuties.map((duty) => {
+        const local = duty.localKey ? data.duties.find((d) => d.id === duty.localKey) : null;
+        if (local) {
+          return { key: `loc:${local.id}`, name: local.name, shared: false, sourceLabel: "محلی (قرارداد جاری)", permissions: local.permissions || ["view"], select: () => { setSharedDutyKey(duty.key); chooseDuty(local); } };
+        }
+        const rows = [{ key: `sh:${duty.key}`, name: duty.label, shared: true, sourceLabel: "اشتراکی (قرارداد مبنا)", permissions: duty.permissions || ["view"], select: () => { setSharedDutyKey(duty.key); setDutyId(null); setNd(blankDuty); } }];
+        if (duty.localAccess) {
+          rows.push({ key: `shloc:${duty.key}`, name: duty.label, shared: false, sourceLabel: "محلی روی وظیفهٔ اشتراکی (قرارداد جاری)", permissions: duty.localAccess.permissions || ["view"], select: () => { setSharedDutyKey(duty.key); setDutyId(null); setNd(blankDuty); } });
+        }
+        return rows;
+      }).flat(),
+      ...(!sharedSelection ? roleDuties.map((d) => ({
+        key: `duty:${d.id}`, name: d.name, shared: false, sourceLabel: "محلی (قرارداد جاری)", permissions: d.permissions || ["view"], select: () => chooseDuty(d),
+      })) : []),
+    ];
     return <section>
       {confirmation}
       {msg && <p className="err" role="alert">{msg}</p>}
@@ -136,8 +175,15 @@ export default function ReportSetup({ rolesOnly = false }) {
                 if (local) chooseDuty(local);
                 else { setDutyId(null); setNd(blankDuty); }
               }}>{duty.label}</button> {!duty.localId && <small className="shared-mark">(اشتراکی)</small>}
-            {duty.localId && <button type="button" className="btn ghost sm"
-              onClick={() => changeLink(sharedParty.key, { removeId: duty.localId })}>حذف پیوند محلی</button>}
+            {duty.localId && <>
+              <button type="button" className="btn ghost sm"
+                onClick={() => changeLink(sharedParty.key, { removeId: duty.localId })}>حذف پیوند محلی</button>
+              {local && <button type="button" className="btn ghost sm" onClick={async () => {
+                if (await ask(tr("tk.deleteMany", { n: 1 }))) {
+                  if (await post({ kind: "duty-remove", id: local.id, contractId })) await shared.reload();
+                }
+              }}>{tr("dr.remove")}</button>}
+            </>}
           </li>;
         })}</ul>
       </section>}
@@ -187,15 +233,14 @@ export default function ReportSetup({ rolesOnly = false }) {
                     <option value="">{tr("rs.noRole")}</option>{data.roles.filter((r) => r.contract_id === contractId).map((r) => <option key={r.id} value={r.id}>{r.contract_no} › {r.name}</option>)}</select></div>
               </div>
               <label>{tr("rs.active")} <select value={String(nd.active)} onChange={(e) => setNd({ ...nd, active: e.target.value === "true" })}><option value="true">{tr("tk.yes")}</option><option value="false">{tr("tk.no")}</option></select></label>
-              {!nd.id && <>
-              <Rights value={nd.permissions} on={(p) => setNd({ ...nd, permissions: p })} data={data} perm={perm} tr={tr} label={tr("rs.dutyRights")} />
-              <DutyTiles catalog={dutyCatalog} value={nd.tiles} onChange={(tiles) => setNd({ ...nd, tiles })} tr={tr} />
-              <DutyForms key={nd.id || "new"} data={data} roleId={nd.roleId ?? roleId} value={nd.formRules} onChange={(formRules) => setNd({ ...nd, formRules })} tr={tr} />
-              <DutyPlanningForms data={data} roleId={nd.roleId ?? roleId} value={nd.planningForms}
-                onChange={(planningForms) => setNd({ ...nd, planningForms })} tr={tr} />
-              {Object.keys(nd.planningForms).length === 0 && <DutyPmsPicker data={data} roleId={nd.roleId ?? roleId} value={nd.pmsScope}
-                onChange={(pmsScope) => setNd({ ...nd, pmsScope })} tr={tr} />}
-              </>}
+              {!nd.id && (
+                <AccessSubform
+                  data={data} catalog={dutyCatalog} perm={perm} tr={tr}
+                  roleId={nd.roleId ?? roleId} fallbackContractId={contractId}
+                  value={nd} onChange={(patch) => setNd({ ...nd, ...patch })}
+                  formKey={nd.id || "new"}
+                />
+              )}
               <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
                 <button className="btn" type="submit">{tr("rs.saveDuty")}</button>
                 {nd.id && <button className="btn ghost" type="button" onClick={() => setNd(blankDuty)}>{tr("common.cancel")}</button>}</div>
@@ -222,33 +267,81 @@ export default function ReportSetup({ rolesOnly = false }) {
             </select></label>}
           </> : <p className="empty-note">{tr("rs.pickDuty")}</p>}
       </div>}
+      {dutyTab === "rights" && combinedAccessRows.length > 0 && (
+        <section className="card" data-combined-access-summary>
+          <h2>سطوح دسترسی وظایف (ترکیبی اشتراکی و محلی)</h2>
+          <table className="dtable sm">
+            <thead><tr><th>{tr("rs.duty")}</th><th>منبع سطح دسترسی</th><th>{tr("rs.h.rights")}</th><th>وضعیت ویرایش</th></tr></thead>
+            <tbody>{combinedAccessRows.map((row) => (
+              <tr key={row.key} onClick={row.select} style={{ cursor: "pointer" }}>
+                <td>{row.name} {row.shared && <small className="shared-mark">(اشتراکی)</small>}</td>
+                <td>{row.sourceLabel} {row.shared && <small className="shared-mark">(اشتراکی)</small>}</td>
+                <td>{row.permissions.map(perm).join(tr("c.sep"))}</td>
+                <td className="sm muted">{row.shared ? "فقط مشاهده (غیرقابل ویرایش/حذف)" : "قابل ویرایش و حذف"}</td>
+              </tr>
+            ))}</tbody>
+          </table>
+        </section>
+      )}
       {dutyTab === "rights" && !currentDuty && !sharedDuty && <p className="empty-note">{tr("rs.pickDuty")}</p>}
-      {dutyTab === "rights" && !currentDuty && sharedDuty && <section className="card">
-        <h2>سطح دسترسی وظیفه · {sharedDuty.label} <small className="shared-mark">(اشتراکی)</small></h2>
-        <fieldset disabled style={{ border: "none", padding: 0, margin: 0 }}>
-          <Rights value={sharedDuty.permissions || ["view"]} on={() => {}} data={data} perm={perm} tr={tr} label={tr("rs.dutyRights")} />
-          <DutyTiles catalog={dutyCatalog} value={sharedDuty.tiles || []} onChange={() => {}} tr={tr} />
-          <DutyForms key={sharedDuty.key} data={data} roleId={null} value={sharedDuty.formRules || []} onChange={() => {}} tr={tr} />
-          <DutyPlanningForms data={data} roleId={null} value={sharedDuty.planningForms || {}} onChange={() => {}} tr={tr} />
-          {Object.keys(sharedDuty.planningForms || {}).length === 0 && <DutyPmsPicker data={data} roleId={null} value={sharedDuty.pmsScope || []} onChange={() => {}} tr={tr} />}
-        </fieldset>
-      </section>}
-      {dutyTab === "rights" && currentDuty && nd.id===currentDuty.id && <section className="card"><h2>سطح دسترسی وظیفه · {currentDuty.name}</h2>
-              {sharedDuty?.localKey && <div className="grid2">
-                <label>{tr("rs.duty")} <input required value={nd.name} onChange={(e) => setNd({ ...nd, name: e.target.value })} /></label>
-                <label>{tr("rs.code")} <input dir="ltr" value={nd.code} onChange={(e) => setNd({ ...nd, code: e.target.value })} /></label>
-                <label>{tr("rs.desc")} <input value={nd.description} onChange={(e) => setNd({ ...nd, description: e.target.value })} /></label>
-              </div>}
-              <Rights value={nd.permissions} on={(p) => setNd({ ...nd, permissions: p })} data={data} perm={perm} tr={tr} label={tr("rs.dutyRights")} />
-              <DutyTiles catalog={dutyCatalog} value={nd.tiles} onChange={(tiles) => setNd({ ...nd, tiles })} tr={tr} />
-              <DutyForms key={nd.id || "new"} data={data} roleId={nd.roleId ?? roleId} value={nd.formRules} onChange={(formRules) => setNd({ ...nd, formRules })} tr={tr} />
-              <DutyPlanningForms data={data} roleId={nd.roleId ?? roleId} value={nd.planningForms}
-                onChange={(planningForms) => setNd({ ...nd, planningForms })} tr={tr} />
-              {Object.keys(nd.planningForms).length === 0 && <DutyPmsPicker data={data} roleId={nd.roleId ?? roleId} value={nd.pmsScope}
-                onChange={(pmsScope) => setNd({ ...nd, pmsScope })} tr={tr} />}
-        <button type="button" className="btn" disabled={!nd.name.trim()} onClick={async () => {
-          if (await post({ kind: "duty", ...nd }, tr("rs.dutySaved"))) await shared.reload();
-        }}>{tr("common.save")}</button>
+      {dutyTab === "rights" && !currentDuty && sharedDuty && <>
+        <section className="card" data-shared-duty-readonly>
+          <h2>سطح دسترسی اشتراکی وظیفه · {sharedDuty.label} <small className="shared-mark">(اشتراکی)</small></h2>
+          <p className="sm muted">منبع: قرارداد مبنا — فقط قابل مشاهده (غیرقابل ویرایش و غیرقابل حذف)</p>
+          <AccessSubform
+            disabled
+            data={data} catalog={dutyCatalog} perm={perm} tr={tr}
+            roleId={null} fallbackContractId={null}
+            value={{
+              permissions: sharedDuty.permissions || ["view"],
+              tiles: sharedDuty.tiles || [],
+              formRules: sharedDuty.formRules || [],
+              planningForms: sharedDuty.planningForms || {},
+              pmsScope: sharedDuty.pmsScope || [],
+            }}
+            onChange={() => {}}
+            formKey={`sh-${sharedDuty.key}`}
+          />
+        </section>
+        <SharedDutyLocalAccess
+          key={`${contractId}:${sharedDuty.key}`}
+          sharedDuty={sharedDuty}
+          stakeholderId={sharedParty?.key}
+          contractId={contractId}
+          data={data}
+          catalog={dutyCatalog}
+          perm={perm}
+          tr={tr}
+          ask={ask}
+          save={saveSharedAccess}
+        />
+      </>}
+      {dutyTab === "rights" && currentDuty && nd.id===currentDuty.id && <section className="card" data-local-duty-access>
+        <h2>سطح دسترسی وظیفهٔ محلی · {currentDuty.name}</h2>
+        <p className="sm muted">منبع: قرارداد جاری (قابل مشاهده، ویرایش و حذف)</p>
+        {sharedDuty?.localKey && <div className="grid2">
+          <label>{tr("rs.duty")} <input required value={nd.name} onChange={(e) => setNd({ ...nd, name: e.target.value })} /></label>
+          <label>{tr("rs.code")} <input dir="ltr" value={nd.code} onChange={(e) => setNd({ ...nd, code: e.target.value })} /></label>
+          <label>{tr("rs.desc")} <input value={nd.description} onChange={(e) => setNd({ ...nd, description: e.target.value })} /></label>
+        </div>}
+        <AccessSubform
+          data={data} catalog={dutyCatalog} perm={perm} tr={tr}
+          roleId={nd.roleId ?? roleId} fallbackContractId={contractId}
+          value={nd} onChange={(patch) => setNd({ ...nd, ...patch })}
+          formKey={nd.id || "new"}
+        />
+        <div className="row" style={{ marginTop: 8 }}>
+          <button type="button" className="btn" disabled={!nd.name.trim()} onClick={async () => {
+            if (await post({ kind: "duty", ...nd }, tr("rs.dutySaved"))) await shared.reload();
+          }}>{tr("common.save")}</button>
+          <button type="button" className="btn ghost" onClick={async () => {
+            if (await ask(tr("tk.deleteMany", { n: 1 }))) {
+              if (await post({ kind: "duty-remove", id: currentDuty.id, contractId })) {
+                setDutyId(null); setNd(blankDuty); await shared.reload();
+              }
+            }
+          }}>{tr("dr.remove")}</button>
+        </div>
       </section>}
     </section>;
   }
@@ -310,7 +403,7 @@ export default function ReportSetup({ rolesOnly = false }) {
               {n.code && <span className="mono sm">{n.code} </span>}{n.name}
               {n.inherited && <small className="shared-mark">{tr("rs.sharedMark")}</small>}
               {!n.inherited && n.contractNo && <span className="mono sm muted"> [{n.contractNo}]</span>}
-              <span className="sm muted"> {n.stages ? tr("rs.nodeStages", { n: n.stages }) : tr("rs.folder")}{n.forms.length ? ` · ${n.forms.map((f) => f.code).join(tr("c.sep"))}` : ""}</span>
+              <span className="sm muted"> {n.stages ? tr("rs.nodeStages", { n: n.stages }) : tr("rs.folder")}{n.forms.length ? ` · ${n.forms.map((f) => f.code).join(tr("c.sep"))}` : ""}{(n.requests?.length || 0) > 0 ? ` · ${tr("rs.reqCount", { n: n.requests.length })}` : ""}</span>
             </button>)}
           actions={may.tree ? (n) => (n.inherited || (contractId && n.contractId && n.contractId !== contractId) ? null : <span className="row">
             <button className="btn ghost sm" type="button" onClick={() => setNw({ id: n.id, name: n.name, code: n.code || "", parentId: n.parentId || "", description: n.description || "", seq: n.seq })}>{tr("dr.edit")}</button>
@@ -396,18 +489,18 @@ function Holders({ duty, users, post, ask, onlyUser, appointments = [] }) {
         <form className="permgrid" style={{ marginTop: 6 }} aria-label={tr("rs.holdersOf", { name: duty.name })} onSubmit={async (e) => {
           e.preventDefault();
           if (!duty.members.some((m) => m.userId === f.userId) && !(await ask(tr("tk.addAsk")))) return;
-          if (await post({ kind: "duty-member", dutyId: duty.id, userId: f.userId, decree: appointment(f.userId, f.appointmentId)?.decree, active: f.active, permissions: f.own ? f.permissions : null, temporary: f.temporary,
+          if (await post({ kind: "duty-member", mode: f.holderId ? "edit" : "add", dutyId: duty.id, userId: f.userId, decree: appointment(f.userId, f.appointmentId)?.decree, active: f.active, permissions: f.own ? f.permissions : null, temporary: f.temporary,
             startsOn: f.temporary ? f.startsOn : null, endsOn: f.temporary ? f.endsOn : null }, tr("rs.holderSaved"))) setF(null);
         }}>
           {duty.contractId ? <select aria-label={tr("rs.user")} required value={f.appointmentId}
             onChange={(e) => { const holder = activeAppointments.find((a) => a.id === e.target.value);
               setF({ ...f, appointmentId: holder?.id || "", userId: holder?.user_id || "" }); }}>
             <option value="">انتخاب کاربر و شماره حکم</option>
-            {activeAppointments.filter((a) => (!(onlyUser || f.holderId) || a.user_id === (onlyUser || f.holderId)) && users.some((u) => u.id === a.user_id && u.active))
+            {activeAppointments.filter((a) => ((onlyUser || f.holderId) ? a.user_id === (onlyUser || f.holderId) : !duty.members.some((m) => m.userId === a.user_id)) && users.some((u) => u.id === a.user_id && u.active))
               .map((a) => <option key={a.id} value={a.id}>{a.decree} · {a.display_name || a.email} · {a.position}</option>)}
           </select> : <select aria-label={tr("rs.user")} required value={f.userId}
             onChange={(e) => setF({ ...f, userId: e.target.value })} data-holder-user disabled={!!(onlyUser || f.holderId)}>
-            <option value="">—</option>{users.filter((u) => u.active || members.some((m) => m.userId === u.id))
+            <option value="">—</option>{users.filter((u) => (onlyUser || f.holderId) ? u.id === (onlyUser || f.holderId) : (u.active && !duty.members.some((m) => m.userId === u.id)))
               .map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
           </select>}
           <label>{tr("rs.active")} <select value={String(f.active)} onChange={(e) => setF({ ...f, active: e.target.value === "true" })}><option value="true">{tr("tk.yes")}</option><option value="false">{tr("tk.no")}</option></select></label>
@@ -826,7 +919,119 @@ function Workflow({ wf, data, post, perm, tr, contractId = null, mayEditTree = f
             {np.id && <button className="btn ghost" type="button" onClick={() => setNp({ pageNo: "", name: "", sections: [] })}>{tr("common.cancel")}</button>}</div>
         </form>}
       </div>
+
+      <WorkflowRequests wf={wf} tr={tr} />
     </>
+  );
+}
+
+function WorkflowRequests({ wf, tr }) {
+  const router = useRouter();
+  const { projectId, contractId, setContract } = usePlatform();
+  const { L, date, dateTime } = usePrefs();
+  const requests = wf.requests || [];
+  const [selectedId, setSelectedId] = useState(() => requests[0]?.id || null);
+  const selected = requests.find((r) => r.id === selectedId) || null;
+  const openReq = (req) => {
+    if (!req?.href) return;
+    if (req.contractId && req.contractId !== contractId) setContract(projectId, req.contractId);
+    router.push(req.href);
+  };
+  return (
+    <div className="card" data-workflow-requests={wf.code || wf.name}>
+      <h2>{tr("rs.wfRequests")} <span className="sm muted">({tr("rs.reqCount", { n: requests.length })})</span></h2>
+      <p className="sm muted">{tr("rs.wfRequestsNote")}</p>
+      {requests.length === 0 ? <p className="empty-note">{tr("rs.wfNoRequests")}</p> : (
+        <>
+          <div className="tablewrap">
+            <TableKit name="report-setup-requests" onRowNavigate={setSelectedId}><table className="dtable">
+              <thead>
+                <tr>
+                  <th>{tr("rs.reqNo")}</th>
+                  <th>{tr("rs.reqForm")}</th>
+                  <th>{tr("rs.reqDate")}</th>
+                  <th>{tr("c.title")}</th>
+                  <th>{tr("rs.reqCreator")}</th>
+                  <th>{tr("rs.reqStage")}</th>
+                  <th>{tr("rs.reqStatus")}</th>
+                  <th>{tr("dr.h.version")}</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {requests.map((req) => (
+                  <tr key={req.id} data-key={req.id} data-wf-request={req.reportNo}
+                    className={selected?.id === req.id ? "sel" : ""}
+                    onClick={() => setSelectedId(req.id)}
+                    onDoubleClick={(e) => { e.stopPropagation(); openReq(req); }}
+                    style={{ cursor: req.href ? "pointer" : undefined }}>
+                    <td className="mono">{req.reportNo}</td>
+                    <td><span className="mono">{req.typeCode}</span> — {req.typeName}{req.contractNo ? <span className="mono sm muted"> [{req.contractNo}]</span> : null}</td>
+                    <td className="mono">{date(req.reportDate)}</td>
+                    <td>{req.title || "—"}</td>
+                    <td className="sm">{req.createdBy}</td>
+                    <td className="sm">{req.status === "open" ? (req.stageName || `#${req.stageSeq}`) : "—"}</td>
+                    <td><span className={`pill ${req.status === "approved" ? "ok" : req.status === "cancelled" ? "bad" : ""}`}>{L(`report.status.${req.status}`, req.statusFa)}</span></td>
+                    <td className="mono">{req.versionNo}</td>
+                    <td>{req.href && <button className="btn ghost sm" type="button" data-wf-open={req.reportNo} onClick={(e) => { e.stopPropagation(); openReq(req); }}>{tr("dr.open")}</button>}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table></TableKit>
+          </div>
+          {selected && (
+            <div style={{ marginTop: 12, paddingTop: 10, borderTop: "1px solid var(--line, #e2e8f0)" }} data-workflow-request-history={selected.reportNo}>
+              <h3 className="sm">{tr("rs.reqHistory", { no: selected.reportNo })}</h3>
+              {wf.stageList?.length > 0 && (
+                <div className="row" style={{ gap: 6, flexWrap: "wrap", margin: "6px 0 10px" }}>
+                  {wf.stageList.map((st) => {
+                    const state = selected.status === "approved" || st.seq < selected.stageSeq ? "ok"
+                      : selected.status === "cancelled" && st.seq === selected.stageSeq ? "bad"
+                      : selected.status === "open" && st.seq === selected.stageSeq ? "warn" : "";
+                    return (
+                      <span key={st.id} className={`pill ${state}`}>
+                        {st.seq}. {st.name}
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
+              {selected.decisions.length === 0 ? <p className="sm muted">{tr("rs.reqNoDecisions")}</p> : (
+                <TableKit name="report-setup-req-decisions"><table className="dtable sm">
+                  <thead><tr><th>{tr("wf.h.stage")}</th><th>{tr("wf.h.decision")}</th><th>{tr("wf.h.version")}</th><th>{tr("wf.h.by")}</th><th>{tr("wf.h.comment")}</th><th>{tr("wf.h.time")}</th></tr></thead>
+                  <tbody>{selected.decisions.map((d, idx) => (
+                    <tr key={idx}>
+                      <td>{d.stageName || `#${d.stageSeq}`}</td>
+                      <td>{tr(`wf.act.${d.action}`)}{d.auto ? tr("rs.reqAuto") : ""}</td>
+                      <td className="mono">{d.versionNo}</td>
+                      <td>{d.by || "—"}</td>
+                      <td>{d.comment || "—"}</td>
+                      <td className="mono">{dateTime(d.at)}</td>
+                    </tr>
+                  ))}</tbody>
+                </table></TableKit>
+              )}
+              {selected.versions.length > 0 && (
+                <details className="inlinefold" style={{ marginTop: 8 }}>
+                  <summary>{tr("wf.history")} ({selected.versions.length})</summary>
+                  <table className="dtable sm">
+                    <thead><tr><th>{tr("wf.h.version")}</th><th>{tr("wf.h.stage")}</th><th>{tr("wf.h.editor")}</th><th>{tr("wf.h.time")}</th></tr></thead>
+                    <tbody>{selected.versions.map((ver) => (
+                      <tr key={ver.versionNo}>
+                        <td className="mono">{ver.versionNo}</td>
+                        <td>{ver.stageName || `#${ver.stageSeq}`}</td>
+                        <td>{ver.editedBy || "—"}</td>
+                        <td className="mono">{dateTime(ver.editedAt)}</td>
+                      </tr>
+                    ))}</tbody>
+                  </table>
+                </details>
+              )}
+            </div>
+          )}
+        </>
+      )}
+    </div>
   );
 }
 

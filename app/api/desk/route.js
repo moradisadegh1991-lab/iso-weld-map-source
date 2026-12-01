@@ -37,9 +37,19 @@ export async function GET(request) {
         const stage = state.snapshot.stageSeq;
         const seen = new Set(groupsOf(state.snapshot.stages, user.id, stage).map((group) => group.groupId));
         const candidates = await recipientOptions(db, context, contractId);
-        return Response.json({ stage, status: state.report.status, editable: view.may.edit,
+        return Response.json({
+          stage,
+          stageName: view.report.stage_name,
+          status: state.report.status,
+          versionNo: view.versionNo,
+          editable: view.may.edit,
+          deletable: view.may.cancel,
+          may: view.may,
+          decisions: view.decisions,
+          versions: view.versions,
           stages: view.signatureBoxes.map((step) => ({ ...step, groups: step.groups.map((group) => ({ ...group, here: step.stageSeq === stage && seen.has(group.groupId) })) })),
-          users: candidates });
+          users: candidates,
+        });
       }
       const contracts = await visibleContracts(db, context);
       const contractId = contracts.find((contract) => contract.id === params.get("contractId"))?.id || null;
@@ -69,7 +79,7 @@ async function recipientOptions(db, { projectId, userId }, contractId) {
     `SELECT u.id, COALESCE(u.display_name, u.email) AS name FROM project_member m JOIN app_user u ON u.id = m.user_id
       WHERE m.project_id = $1 AND u.is_active AND u.id <> $2
         AND ($3::uuid IS NULL OR u.is_developer OR m.role::text = ANY($4::text[]) OR EXISTS (
-          SELECT 1 FROM contract_member c WHERE c.contract_id = $3 AND c.user_id = m.user_id))
+          SELECT 1 FROM contract_member c WHERE c.contract_id = $3 AND c.user_id = m.user_id AND c.status = 'active' AND appointment_active(c.id)))
       ORDER BY name`, [projectId, userId, contractId, CONTRACT_MANAGER_ROLES])).rows;
 }
 

@@ -122,7 +122,7 @@ h4{margin:6px 0 0;font-size:11px;color:var(--dim);font-weight:500}
 
 .err{margin:10px 12px;padding:9px 11px;border:1px solid var(--fld);border-radius:4px;
   color:var(--fld);font-size:12px;line-height:1.7}
-.shared-mark{color:var(--fld);border:none;background:transparent;padding:0;margin:0 4px;font-size:11px}
+.shared-mark{color:var(--bad, #dc2626);border:none;background:transparent;padding:0;margin:0 4px;font:inherit;font-weight:400}
 
 button.ghost{align-self:flex-start;font-size:11px;padding:7px 12px;border-radius:4px;
   border:1px solid var(--rule);background:transparent;color:var(--ink);cursor:pointer}

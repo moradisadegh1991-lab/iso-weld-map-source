@@ -10,6 +10,7 @@ import {
 } from "../../../lib/db/repos/contracts.mjs";
 import { METRIC_FA } from "../../../lib/contracts/metrics.mjs";
 import { METHODS, STATUS, CONTRACT_STATUS, CONTRACT_KIND } from "../../../lib/contracts/statement.mjs";
+import { activeContractMember, visibleContracts } from "../../../lib/db/repos/users.mjs";
 
 /** Contracts and subcontracts, their items on the WBS, the design (PDMS) quantities, and payment statements. */
 export async function GET(request) {
@@ -17,7 +18,7 @@ export async function GET(request) {
     const url = new URL(request.url);
     const projectId = url.searchParams.get("projectId");
     if (!projectId) return Response.json({ error: "projectId is required" }, { status: 400 });
-    const { db, membership } = await authenticate(request, { projectId });
+    const { db, user, membership } = await authenticate(request, { projectId });
     if (!membership) return Response.json({ error: "not found" }, { status: 404 });
     assertCan(membership, ACTIONS.VIEW_PROJECT);
     return await withProject(db, projectId, async () => {
@@ -26,13 +27,22 @@ export async function GET(request) {
         if (!/^[0-9a-f-]{36}$/i.test(statement)) return Response.json({ error: "not found" }, { status: 404 });
         return Response.json({ statement: await statementDetail(db, { projectId, statementId: statement }) });
       }
-      const [contracts, design] = await Promise.all([contractsBoard(db, { projectId }), designQuantities(db, { projectId })]);
+      const [allContracts, design, memberContracts] = await Promise.all([
+        contractsBoard(db, { projectId }),
+        designQuantities(db, { projectId }),
+        visibleContracts(db, { projectId, userId: user.id, role: membership.role }),
+      ]);
+      const activeContractIds = memberContracts.map((c) => c.id);
+      const activeSet = new Set(activeContractIds);
+      const contracts = url.searchParams.get("activeOnly") === "1"
+        ? allContracts.filter((c) => activeSet.has(c.id))
+        : allContracts;
       const { rows: accounts } = await db.query("SELECT id, code, title FROM control_account WHERE project_id = $1 ORDER BY code", [projectId]);
       const { rows: contractors } = await db.query("SELECT id, code, name FROM contractor WHERE project_id = $1 ORDER BY code", [projectId]);
       const { rows: companies } = await db.query("SELECT id, code, name FROM company ORDER BY code");
       const { rows: subsystems } = await db.query("SELECT id, code, name FROM subsystem WHERE project_id = $1 ORDER BY code", [projectId]);
       const { rows: [proj] } = await db.query("SELECT contract_currency FROM project WHERE id = $1", [projectId]);
-      return Response.json({ contracts, design, accounts, contractors, companies, subsystems, currency: proj?.contract_currency || null,
+      return Response.json({ contracts, activeContractIds, design, accounts, contractors, companies, subsystems, currency: proj?.contract_currency || null,
         metrics: METRIC_FA, methods: METHODS, statuses: STATUS, contractStatuses: CONTRACT_STATUS, kinds: CONTRACT_KIND });
     });
   } catch (e) { return errorResponse(e); }
@@ -68,7 +78,12 @@ export async function POST(request) {
       if (kind === "contract-status") return Response.json({ contract: await setContractStatus(db, args) });
       if (kind === "line") return Response.json({ line: await upsertLine(db, args) });
       if (kind === "design-import") return Response.json({ report: await importDesignQuantities(db, args) });
-      if (kind === "statement-create") return Response.json({ statement: await createStatement(db, args) });
+      if (kind === "statement-create") {
+        if (!(await activeContractMember(db, { projectId, contractId: body.contractId, userId: user.id }))) {
+          return Response.json({ error: "فقط قراردادهایی قابل انتخاب هستند که عضو فعال آن باشید." }, { status: 403 });
+        }
+        return Response.json({ statement: await createStatement(db, args) });
+      }
       if (kind === "statement-measure") return Response.json({ statement: await remeasure(db, args) });
       if (kind === "statement-set") return Response.json({ statement: await setMeasured(db, args) });
       return Response.json({ statement: await statementTransition(db, args) });

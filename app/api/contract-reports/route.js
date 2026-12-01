@@ -10,7 +10,7 @@ import * as cr from "../../../lib/db/repos/contract-reports.mjs";
 import { checkCreate } from "../../../lib/reports/workflow.mjs";
 import { DAY_STATUS, WEATHER, SECTIONS } from "../../../lib/reports/contract-daily.mjs";
 import { KIND } from "../../../lib/reports/catalog.mjs";
-import { assertContractAccess } from "../../../lib/db/repos/users.mjs";
+import { assertContractAccess, visibleContracts } from "../../../lib/db/repos/users.mjs";
 
 /** The contract a report (or a report's file) belongs to, for the access check. */
 async function contractOfReport(db, projectId, { reportId = null, fileId = null }) {
@@ -62,9 +62,8 @@ export async function GET(request) {
       const labels = { dayStatus: DAY_STATUS, weather: WEATHER, sections: Object.fromEntries(Object.entries(SECTIONS).map(([k, v]) => [k, v.title])), kinds: KIND };
       const id = q("id");
       if (id) {
-        const access = await assertContractAccess(db, { projectId, contractId: await contractOfReport(db, projectId, { reportId: id }), userId: user.id, role: membership.role });
+        await assertContractAccess(db, { projectId, contractId: await contractOfReport(db, projectId, { reportId: id }), userId: user.id, role: membership.role });
         const view = await cr.contractReportView(db, { projectId, reportId: id, userId: user.id });
-        if (access === "view") view.may = { ...view.may, edit: false, upload: false, editWhy: "دسترسی شما در این قرارداد «مشاهده» است." };
         return Response.json({ ...view, labels });
       }
       const contractId = q("contractId");
@@ -72,9 +71,9 @@ export async function GET(request) {
       if (q("summary") && contractId) {
         return Response.json(await cr.resourceSummaryRange(db, { projectId, contractId, from: q("from"), to: q("to"), userId: user.id, kind: q("kind"), categoryId: q("categoryId"), name: q("name") }));
       }
-      const { rows: contracts } = await db.query("SELECT id, contract_no, title FROM contract WHERE project_id = $1 ORDER BY contract_no", [projectId]);
+      const contracts = await visibleContracts(db, { projectId, userId: user.id, role: membership.role });
       const { rows: [type] } = await db.query("SELECT id FROM report_type WHERE project_id = $1 AND code = 'CR'", [projectId]);
-      const stages = type ? await rp.workflowOf(db, { projectId, reportTypeId: type.id }) : [];
+      const stages = type ? await rp.workflowOf(db, { projectId, reportTypeId: type.id, contractId }) : [];
       const { rows: users } = await db.query(
         `SELECT u.id, COALESCE(u.display_name, u.email) AS name FROM project_member m JOIN app_user u ON u.id = m.user_id
           WHERE m.project_id = $1 AND u.is_active ORDER BY 2`, [projectId]);
@@ -82,7 +81,7 @@ export async function GET(request) {
         "SELECT count(*)::int AS n FROM report r JOIN report_type t ON t.id = r.report_type_id WHERE r.project_id = $1 AND t.code = 'DR'", [projectId]);
       return Response.json({ contracts, typeReady: !!type && stages.length > 0, users, labels, legacyDaily,
         reports: contractId ? await cr.listContractReports(db, { projectId, contractId, userId: user.id }) : [],
-        may: { create: type && access && access !== "view" ? checkCreate(stages, user.id).ok : false, setup: membership.role === "admin" || membership.role === "developer" } });
+        may: { create: type && access ? checkCreate(stages, user.id).ok : false, setup: membership.role === "admin" || membership.role === "developer" } });
     });
   } catch (e) { return errorResponse(e); }
 }
@@ -110,8 +109,7 @@ export async function POST(request) {
       if (kind !== "setup-type") {
         const contractId = kind === "create" ? body.contractId
           : await contractOfReport(db, projectId, kind === "file-remove" ? { fileId: body.fileId } : { reportId: body.reportId });
-        const writes = ["create", "edit", "upload", "file-remove"].includes(kind);
-        await assertContractAccess(db, { projectId, contractId, userId: user.id, role: membership.role, need: writes ? "edit" : "view" });
+        await assertContractAccess(db, { projectId, contractId, userId: user.id, role: membership.role, need: "view" });
       }
       const a = { projectId, userId: user.id, reportId: body.reportId };
       const run = {

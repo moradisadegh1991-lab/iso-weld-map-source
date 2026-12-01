@@ -24,7 +24,7 @@ const TONE = { open: "warn", answered: "warn", closed: "ok", raised: "warn", app
   draft: "", issued: "warn", completed: "ok", cancelled: "bad" };
 
 export default function ChangesPage() {
-  const { projectId, call } = usePlatform();
+  const { projectId, project, call } = usePlatform();
   const { data, error, reload } = useProjectData((id) => `/api/changes?projectId=${id}`, []);
   const [msg, setMsg] = useState(null);
   async function post(body) {
@@ -45,7 +45,7 @@ export default function ChangesPage() {
       <Tabs name="changes">
         <TqCard data={data} post={post} />
         <ChangeCard data={data} post={post} />
-        <WoCard data={data} post={post} />
+        <WoCard data={data} allowedIds={project?.contracts ? new Set(project.contracts.map((c) => c.id)) : null} post={post} />
       </Tabs>
     </div>
   );
@@ -155,12 +155,13 @@ function ChangeCard({ data, post }) {
   );
 }
 
-function WoCard({ data, post }) {
+function WoCard({ data, allowedIds, post }) {
   const blank = { woNo: "", contractId: "", title: "", description: "", origin: "site_change", tqId: "", siteChangeId: "", accountId: "", unit: "", qty: "", rate: "" };
   const [f, setF] = useState(blank);
   const [when, setWhen] = useState(localToday());
   const on = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const money = (v) => Number(v || 0).toLocaleString("en-US", { maximumFractionDigits: 2 });
+  const selectableContracts = allowedIds ? data.contracts.filter((c) => allowedIds.has(c.id)) : data.contracts;
   return (
     <div className="card">
       <h2>دستور کار (کار خارج از قرارداد)</h2>
@@ -170,7 +171,7 @@ function WoCard({ data, post }) {
             <div className="grid2">
               <FormNo id="wo-no" form="work_order" label="شمارهٔ دستور کار" value={f.woNo} on={(v) => setF({ ...f, woNo: v })} />
               <div className="field"><label htmlFor="wo-c">قرارداد (امضاشده)</label><select id="wo-c" value={f.contractId} onChange={on("contractId")} required><option value="">—</option>
-                {data.contracts.map((c) => <option key={c.id} value={c.id}>{c.contract_no} — {c.contractor || c.title}</option>)}</select></div>
+                {selectableContracts.map((c) => <option key={c.id} value={c.id}>{c.contract_no} — {c.contractor || c.title}</option>)}</select></div>
               <div className="field"><label htmlFor="wo-t">عنوان</label><input id="wo-t" value={f.title} onChange={on("title")} required /></div>
               <div className="field"><label htmlFor="wo-o">منشأ</label><select id="wo-o" value={f.origin} onChange={on("origin")}>
                 {Object.entries(data.origins).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></div>

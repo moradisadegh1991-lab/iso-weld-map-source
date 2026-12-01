@@ -432,4 +432,43 @@ test("contract-registered workflows, hybrid tree with locked shared workflows, a
   });
 });
 
+test("GET /api/report-setup attaches created requests with live flow status, decisions, and version history to each workflow", async () => {
+  const setup = await import("../../app/api/report-setup/route.js");
+  const req = (url) => new Request(`http://x${url}`, { headers: { authorization: "Bearer kc|wf-pm" } });
+
+  let wfReq, rOpen, rCancelled;
+  await as(async () => {
+    wfReq = await wfs.saveWorkflow(db, { projectId: P, code: "WF-REQS", name: "گردش تاریخچه درخواست‌ها" });
+    const s1 = await rp.upsertStage(db, { projectId: P, workflowId: wfReq.id, seq: 1, name: "ثبت اولیه" });
+    const s2 = await rp.upsertStage(db, { projectId: P, workflowId: wfReq.id, seq: 2, name: "بررسی نهایی" });
+    const g1 = await rp.upsertGroup(db, { projectId: P, stageId: s1.id, seq: 1, name: "ثبت‌کنندگان" });
+    const g2 = await rp.upsertGroup(db, { projectId: P, stageId: s2.id, seq: 1, name: "بازبین‌ها" });
+    await rp.setGroupMember(db, { projectId: P, groupId: g1.id, userId: reza.id, permissions: ["view", "create", "edit", "delete", "sign", "approve"] });
+    await rp.setGroupMember(db, { projectId: P, groupId: g2.id, userId: ali.id, permissions: ["view", "sign", "approve"] });
+    const rt = await rp.upsertReportType(db, { projectId: P, code: "F-WFR", name: "فرم تست گردش" });
+    await wfs.attachWorkflow(db, { projectId: P, reportTypeId: rt.id, workflowId: wfReq.id });
+
+    rOpen = await rp.createReport(db, { projectId: P, reportTypeId: rt.id, reportDate: day(1), title: "درخواست در جریان", content: { v: 1 }, userId: reza.id });
+    await rp.editReport(db, { projectId: P, reportId: rOpen.id, content: { v: 2 }, userId: reza.id });
+    await rp.signReport(db, { projectId: P, reportId: rOpen.id, userId: reza.id });
+    await rp.approveStage(db, { projectId: P, reportId: rOpen.id, comment: "تأیید مرحله اول", userId: reza.id });
+
+    rCancelled = await rp.createReport(db, { projectId: P, reportTypeId: rt.id, reportDate: day(0), title: "درخواست لغوشده", content: { v: 1 }, userId: reza.id });
+    await rp.cancelReport(db, { projectId: P, reportId: rCancelled.id, comment: "تکراری بود", userId: reza.id });
+  });
+
+  const body = await (await setup.GET(req(`/api/report-setup?projectId=${P}`))).json();
+  const target = body.workflows.find((w) => w.id === wfReq.id);
+  assert(target && Array.isArray(target.requests), "workflow carries requests array");
+  equal(target.requests.length, 2);
+
+  const openEntry = target.requests.find((r) => r.id === rOpen.id);
+  equal([openEntry.status, openEntry.stageSeq, openEntry.stageName, openEntry.versionNo], ["open", 2, "بررسی نهایی", 2]);
+  equal(openEntry.versions.length, 2);
+  equal([openEntry.decisions.length, openEntry.decisions[0].action, openEntry.decisions[0].comment], [1, "approved", "تأیید مرحله اول"]);
+
+  const cancelEntry = target.requests.find((r) => r.id === rCancelled.id);
+  equal([cancelEntry.status, cancelEntry.decisions[0].action, cancelEntry.decisions[0].comment], ["cancelled", "cancelled", "تکراری بود"]);
+});
+
 await run();

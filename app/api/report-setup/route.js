@@ -74,15 +74,27 @@ export async function GET(request) {
       if (inheritedWorkflows.length) {
         inheritedWorkflows = await swfs.mergeSharedWorkflowAdditions(db, { projectId, contractId, items: inheritedWorkflows });
       }
+      const reqByWorkflow = await wfs.workflowRequests(db, {
+        projectId,
+        workflowIds: [...workflows.map((w) => w.id), ...inheritedWorkflows.map((w) => w.workflowKey).filter(Boolean)],
+        contractId,
+      });
+      for (const w of workflows) w.requests = reqByWorkflow[w.id] || [];
+      for (const w of inheritedWorkflows) w.requests = reqByWorkflow[w.workflowKey] || [];
       const scope = url.searchParams.get("trees") ? await wfs.scopeTrees(db, { projectId }) : null;
       const contracts = admin ? (await db.query("SELECT id, contract_no, title FROM contract WHERE project_id = $1 ORDER BY contract_no", [projectId])).rows : [];
       const catalogForms = admin ? (await forms.formTypes(db, { projectId, published: true })).filter((form) => form.active) : [];
-      return Response.json({ types, users, permissions: PERMISSIONS, workflows, inheritedWorkflows, duties: admin ? await wfs.duties(db, { projectId }) : (await wfs.duties(db, { projectId })).map((d) => ({ ...d, members: [], formRules: [], pmsScope: [], planningForms: {} })),
+      const allAppointments = admin ? await contractMembers(db, { projectId }) : [];
+      const appointments = contractId ? allAppointments.filter((a) => a.contract_id === contractId) : allAppointments;
+      const allStakeholders = admin ? (await db.query("SELECT s.id,s.contract_id,s.company_id,s.role,c.name FROM contract_stakeholder s JOIN company c ON c.id=s.company_id WHERE s.project_id=$1 ORDER BY c.name,s.role", [projectId])).rows : [];
+      const stakeholders = contractId ? allStakeholders.filter((s) => s.contract_id === contractId) : allStakeholders;
+      return Response.json({ types, users, permissions: PERMISSIONS, workflows, inheritedWorkflows,
+        duties: admin ? await wfs.duties(db, { projectId, contractId }) : (await wfs.duties(db, { projectId, contractId })).map((d) => ({ ...d, members: [], formRules: [], pmsScope: [], planningForms: {} })),
         tileCatalog: admin ? tileCatalog(SECTIONS, catalogForms) : [],
         catalogForms: catalogForms.map(({code, form_company_id, form_contract_id}) => ({code, form_company_id, form_contract_id})),
-        appointments: admin ? await contractMembers(db,{projectId}) : [],
-        stakeholders: admin ? (await db.query("SELECT s.id,s.contract_id,s.company_id,s.role,c.name FROM contract_stakeholder s JOIN company c ON c.id=s.company_id WHERE s.project_id=$1 ORDER BY c.name,s.role",[projectId])).rows : [],
-        roles: admin ? await wfs.roles(db, { projectId }) : [], contracts,
+        appointments,
+        stakeholders,
+        roles: admin ? await wfs.roles(db, { projectId, contractId }) : [], contracts,
         sections: wfs.FORM_PARTS, scope, may: { types: admin, tree: admin, duties: admin } });
     });
   } catch (e) { return errorResponse(e); }
