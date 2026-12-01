@@ -164,6 +164,7 @@ function ControlTowerBody({ projectId, contractId, data, reload, dateTime }) {
 
   const health = data.overallHealth;
   const totals = data.totals || { pending: 0, urgent: 0, executed: 0, rejected: 0 };
+  const evalMetrics = data.evalMetrics || null;
 
   return (
     <div style={{ display: "grid", gap: "1rem" }}>
@@ -191,6 +192,22 @@ function ControlTowerBody({ projectId, contractId, data, reload, dateTime }) {
             <div className="muted" style={{ fontSize: "0.8rem" }}>اقدامات اجراشده</div>
             <div style={{ fontSize: "1.4rem", fontWeight: 700, color: "#16a34a" }}>{totals.executed}</div>
           </div>
+          {evalMetrics && (
+            <>
+              <div>
+                <div className="muted" style={{ fontSize: "0.8rem" }}>نرخ پذیرش انسانی (Eval)</div>
+                <div style={{ fontSize: "1.4rem", fontWeight: 700 }}>
+                  {evalMetrics.acceptanceRatePct == null ? "—" : `${evalMetrics.acceptanceRatePct}%`}
+                </div>
+              </div>
+              <div>
+                <div className="muted" style={{ fontSize: "0.8rem" }}>پایداری اجراها</div>
+                <div style={{ fontSize: "1.4rem", fontWeight: 700 }}>
+                  {evalMetrics.runSuccessRatePct == null ? "—" : `${evalMetrics.runSuccessRatePct}%`}
+                </div>
+              </div>
+            </>
+          )}
         </div>
         {data.canDecide && (
           <button
