@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { usePlatform, useProjectData } from "../../lib/client/platform.mjs";
 import { localToday, DayHint } from "../../components/ui/WorkDate";
 
@@ -127,24 +127,43 @@ function Datalists({ catalog }) {
 const fromContent = (c) => ({ ...EMPTY, ...c, weather: { ...EMPTY.weather, ...(c?.weather || {}) }, hse: { ...EMPTY.hse, ...(c?.hse || {}) } });
 
 export default function DailyReportsPage() {
-  const { projectId, call } = usePlatform();
+  const { projectId, contractId, call, registerDirtyGuard } = usePlatform();
   const { t, L: lbl, date: dateOf, dateTime } = usePrefs();
-  const { data, error, reload } = useProjectData((id) => `/api/daily-reports?projectId=${id}`, []);
+  const { data, error, reload } = useProjectData((id) => `/api/daily-reports?projectId=${id}`, [contractId]);
   const [msg, setMsg] = useState(null);
   const [openId, setOpenId] = useState(null);
   // a request named in the link (the desk's «open», owner's requirements 2026-10-22, item 14) opens at once
-  useEffect(() => { const r = new URLSearchParams(window.location.search).get("report"); if (r && projectId) open(r); }, [projectId]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const p = new URLSearchParams(window.location.search);
+    const r = p.get("report") || p.get("id");
+    if (r && projectId) open(r);
+  }, [projectId]); // eslint-disable-line react-hooks/exhaustive-deps
   const [view, setView] = useState(null);
   const [draft, setDraft] = useState(null);          // a new report being written
   const [date, setDate] = useState(localToday());
   const [title, setTitle] = useState("");
   const [edit, setEdit] = useState(null);            // content being edited on an open report
+  const [deleting, setDeleting] = useState(false);
+  const [delReason, setDelReason] = useState("");
   const [comment, setComment] = useState("");
   const [send, setSend] = useState({ userIds: [], note: "" });
   const [accept, setAccept] = useState(false);          // the signature stands through the stage's later changes
 
+  useEffect(() => registerDirtyGuard(() => !!(draft || edit)), [registerDirtyGuard, draft, edit]);
+  const prevContract = useRef(contractId);
+  useEffect(() => {
+    if (prevContract.current && prevContract.current !== contractId) {
+      setOpenId(null);
+      setView(null);
+      setDraft(null);
+      setEdit(null);
+      setMsg(null);
+    }
+    prevContract.current = contractId;
+  }, [contractId]);
+
   async function open(id) {
-    setMsg(null); setOpenId(id); setEdit(null); setComment("");
+    setMsg(null); setOpenId(id); setEdit(null); setDeleting(false); setDelReason(""); setComment("");
     try { setView(await call(`/api/daily-reports?projectId=${projectId}&id=${id}`)); } catch (e) { setMsg(e.message); }
   }
   async function post(body, after) {
@@ -180,6 +199,7 @@ export default function DailyReportsPage() {
     <div className="page">
       <div className="pagehead"><h1>{t("dl.title")}</h1>
         <span className="sub">{t("dl.sub", { n: data.reports.length, stages: data.type.stages.map((s) => s.name).join(" ← ") })}</span></div>
+      {data.may?.hasWorkflowAccess === false && <div className="check warn" role="alert">{data.may.readOnlyBanner || "سطح دسترسی به این فرم برای شما تعریف نشده است"}</div>}
       {msg && <p className="err" role="alert">{msg}</p>}
       {legacyNote}
 
@@ -192,7 +212,7 @@ export default function DailyReportsPage() {
           <div className="tablewrap"><TableKit name="daily-reports-2"><table className="dtable">
             <thead><tr><th>{t("c.no")}</th><th>{t("dl.h.date")}</th><th>{t("c.title")}</th><th>{t("dr.h.stage")}</th><th>{t("c.status")}</th><th>{t("dr.h.version")}</th><th /></tr></thead>
             <tbody>{data.reports.map((r) => (
-              <tr key={r.id} className={openId === r.id ? "sel" : ""}>
+              <tr key={r.id} className={openId === r.id ? "sel" : ""} onDoubleClick={(e) => { e.stopPropagation(); setDraft(null); open(r.id); }} style={{ cursor: "pointer" }}>
                 <td className="mono">{r.report_no}</td><td className="mono sm">{dateOf(r.report_date)}</td>
                 <td>{r.title || "—"}</td><td className="sm">{r.status === "open" ? r.stage_name : "—"}</td>
                 <td><span className={`pill ${r.status === "approved" ? "ok" : r.status === "cancelled" ? "" : "warn"}`}>{status(r)}</span></td>
@@ -229,7 +249,29 @@ export default function DailyReportsPage() {
             {v.report.status === "open" && <>{t("dl.atStage")}<b>{v.report.stage_name}</b></>} · {t("dr.versionN", { n: v.versionNo })}
             {v.record && <>{t("dl.recordLine", { n: v.record.versionNo })}<span className="mono">{v.record.hash.slice(0, 12)}…</span></>}
           </p>
-          <p><a className="btn ghost sm" href={`/daily-reports/print?id=${v.report.id}`}>{t("dl.printView")}</a></p>
+          <p style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            <button className="btn ghost sm" type="button" data-report-edit disabled={!v.may.edit || !!edit}
+              title={!v.may.edit ? v.may.editWhy || undefined : undefined}
+              onClick={() => { setDeleting(false); setEdit(fromContent(v.content)); }}>{t("dr.edit")}</button>
+            <button className="btn ghost sm" type="button" data-report-delete disabled={!v.may.cancel}
+              title={!v.may.cancel ? v.may.cancelWhy || undefined : undefined}
+              onClick={() => setDeleting((x) => !x)}>{t("dr.deleteReport")}</button>
+            <a className="btn ghost sm" href={`/daily-reports/print?id=${v.report.id}`}>{t("dl.printView")}</a>
+          </p>
+          {deleting && v.may.cancel && (
+            <form className="card no-print" data-delete-confirm onSubmit={async (e) => {
+              e.preventDefault();
+              const r = await post({ kind: "cancel", reportId: v.report.id, comment: delReason }, () => open(v.report.id));
+              if (r) { setDeleting(false); setDelReason(""); }
+            }}>
+              <div className="field"><label htmlFor="dl-del-reason">{t("dr.deleteReason")}</label>
+                <input id="dl-del-reason" required value={delReason} onChange={(e) => setDelReason(e.target.value)} /></div>
+              <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+                <button className="btn" type="submit">{t("dr.confirmDelete")}</button>
+                <button className="btn ghost" type="button" onClick={() => { setDeleting(false); setDelReason(""); }}>{t("common.cancel")}</button>
+              </div>
+            </form>
+          )}
           <div className="moneyrow">
             <div><span>{t("dl.m.people")}</span><b>{v.totals.people}</b></div>
             <div><span>{t("dl.m.leave")}</span><b>{v.totals.onLeave}</b></div>

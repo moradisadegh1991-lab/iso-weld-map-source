@@ -470,6 +470,8 @@ test("company-role sharing resolves live source rows across project scopes and b
   const group = await inP(()=>reports.upsertGroup(db,{projectId:P2,stageId:stage.id,seq:1,name:"Inspector"}),P2);
   const effective = async()=> (await inP(()=>reports.workflowOf(db,{projectId:P2,reportTypeId:type.id}),P2))[0].groups[0].members;
   const authorGroup = await inP(()=>reports.upsertGroup(db,{projectId:P2,stageId:stage.id,seq:2,name:"Authors"}),P2);
+  await inP(()=>db.query(`INSERT INTO contract_member(project_id,contract_id,user_id,position,access,decree)
+    VALUES($1,$2,$3,'Author','edit','DEST-ALICE')`,[P2,remote.id,alice.id]),P2);
   await inP(()=>reports.setGroupMember(db,{projectId:P2,groupId:authorGroup.id,userId:alice.id,permissions:["create","view"]}),P2);
   const newReport = () => inP(()=>reports.createReport(db,{projectId:P2,reportTypeId:type.id,userId:alice.id,reportDate:"2025-01-01"}),P2);
   const firstReport = await newReport();
@@ -526,6 +528,211 @@ test("company-role sharing resolves live source rows across project scopes and b
   equal(await effective(),[]);
   equal((await read()).signing.approvals,[]);
   await throws(() => inP(() => saveShare(db,{...target,kind:"share-base",enabled:true,sourceId:""}),P2),"استفاده‌کننده");
+});
+
+test("contract selection listboxes and mutation APIs only expose/accept contracts where the logged-in user is an active contract_member", async () => {
+  process.env.AUTH_MODE = "dev";
+  const users = await import("../../lib/db/repos/users.mjs");
+  const meRoute = await import("../../app/api/auth/me/route.js");
+  const ctrRoute = await import("../../app/api/contracts/route.js");
+  const finRoute = await import("../../app/api/finance/route.js");
+  const chgRoute = await import("../../app/api/changes/route.js");
+  const crRoute = await import("../../app/api/contract-reports/route.js");
+  const rp = await import("../../lib/db/repos/reports.mjs");
+  const cr = await import("../../lib/db/repos/contract-reports.mjs");
+
+  const mgr = await projects.ensureUser(db, { subject: "kc|cf-mgr", email: "cf-mgr@x.test", displayName: "CF Manager" });
+  const Pcf = (await projects.createProject(db, { code: "PCF-ACT", name: "Active Filter Project", ownerUserId: mgr.id })).id;
+  const req = (url, body) => new Request(`http://x${url}`, {
+    method: body ? "POST" : "GET",
+    headers: { authorization: "Bearer kc|cf-mgr", "content-type": "application/json" },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+
+  let cActive, cInactive, cUnassigned, cfCo;
+  await withProject(db, Pcf, async () => {
+    cfCo = await org.upsertCompany(db, { projectId: Pcf, code: "CFCO", name: "CF Co" });
+    await users.updateProfile(db, { userId: mgr.id, companyId: cfCo.id });
+    cActive = await ctr.upsertContract(db, { projectId: Pcf, contractNo: "CF-ACT", title: "Active Contract", kind: "main", counterparty: "A", currency: "IRR", value: 10000, advancePct: 20, userId: mgr.id });
+    cInactive = await ctr.upsertContract(db, { projectId: Pcf, contractNo: "CF-INACT", title: "Inactive Contract", kind: "main", counterparty: "B", currency: "IRR", value: 10000, advancePct: 20, userId: mgr.id });
+    cUnassigned = await ctr.upsertContract(db, { projectId: Pcf, contractNo: "CF-NONE", title: "Unassigned Contract", kind: "main", counterparty: "C", currency: "IRR", value: 10000, advancePct: 20, userId: mgr.id });
+    await db.query("UPDATE contract SET status = 'signed', signed_on = '2026-01-01' WHERE project_id = $1", [Pcf]);
+    await org.addContractStakeholder(db, { projectId: Pcf, contractId: cActive.id, companyId: cfCo.id, role: "contractor" });
+    await org.addContractStakeholder(db, { projectId: Pcf, contractId: cInactive.id, companyId: cfCo.id, role: "contractor" });
+
+    await users.setContractMember(db, { projectId: Pcf, contractId: cActive.id, userId: mgr.id, position: "مدیر", access: "view", status: "active", decree: "CF-D1" });
+    await users.setContractMember(db, { projectId: Pcf, contractId: cInactive.id, userId: mgr.id, position: "مدیر", access: "manage", status: "inactive", decree: "CF-D2" });
+
+    // Even as project admin, visibleContracts and activeContractMember require active contract_member
+    equal((await users.visibleContracts(db, { projectId: Pcf, userId: mgr.id, role: "admin" })).map((c) => c.id), [cActive.id]);
+    equal(await users.activeContractMember(db, { projectId: Pcf, contractId: cActive.id, userId: mgr.id }), true);
+    equal(await users.activeContractMember(db, { projectId: Pcf, contractId: cInactive.id, userId: mgr.id }), false);
+    equal(await users.activeContractMember(db, { projectId: Pcf, contractId: cUnassigned.id, userId: mgr.id }), false);
+  });
+
+  // /api/auth/me topbar contract selector
+  const meBody = await (await meRoute.GET(req("/api/auth/me"))).json();
+  equal(meBody.projects.find((p) => p.id === Pcf).contracts.map((c) => c.id), [cActive.id], "topbar /api/auth/me lists only active contract");
+
+  // /api/contracts?activeOnly=1 and statement-create guard
+  const ctrActive = await (await ctrRoute.GET(req(`/api/contracts?projectId=${Pcf}&activeOnly=1`))).json();
+  equal(ctrActive.contracts.map((c) => c.id), [cActive.id]);
+  equal(ctrActive.activeContractIds, [cActive.id]);
+  equal((await ctrRoute.POST(req("/api/contracts", { projectId: Pcf, kind: "statement-create", contractId: cInactive.id, periodFrom: "2026-01-01", periodTo: "2026-01-31" }))).status, 403);
+  equal((await ctrRoute.POST(req("/api/contracts", { projectId: Pcf, kind: "statement-create", contractId: cUnassigned.id, periodFrom: "2026-01-01", periodTo: "2026-01-31" }))).status, 403);
+  equal((await ctrRoute.POST(req("/api/contracts", { projectId: Pcf, kind: "statement-create", contractId: cActive.id, periodFrom: "2026-01-01", periodTo: "2026-01-31" }))).status, 200);
+
+  // /api/finance activeContractIds and non-statement payment guard
+  const finBody = await (await finRoute.GET(req(`/api/finance?projectId=${Pcf}`))).json();
+  equal(finBody.activeContractIds, [cActive.id]);
+  equal((await finRoute.POST(req("/api/finance", { projectId: Pcf, kind: "payment", paymentKind: "advance", contractId: cInactive.id, paidOn: "2026-01-10", amount: 500, refNo: "PAY-1" }))).status, 403);
+  equal((await finRoute.POST(req("/api/finance", { projectId: Pcf, kind: "payment", paymentKind: "advance", contractId: cActive.id, paidOn: "2026-01-10", amount: 500, refNo: "PAY-1" }))).status, 200);
+
+  // /api/changes contracts selector and work-order guard
+  const chgBody = await (await chgRoute.GET(req(`/api/changes?projectId=${Pcf}`))).json();
+  equal(chgBody.contracts.map((c) => c.id), [cActive.id]);
+  equal((await chgRoute.POST(req("/api/changes", { projectId: Pcf, kind: "wo", contractId: cInactive.id, title: "Blocked WO", description: "شرح کار", origin: "client", unit: "m", qty: 2, rate: 50 }))).status, 403);
+  equal((await chgRoute.POST(req("/api/changes", { projectId: Pcf, kind: "wo", contractId: cActive.id, title: "Allowed WO", description: "شرح کار", origin: "client", unit: "m", qty: 2, rate: 50 }))).status, 200);
+
+  // /api/contract-reports contracts list AND workflow-driven edit/delete rights even when contract_member.access === 'view'
+  const eng = await projects.ensureUser(db, { subject: "kc|cf-eng", email: "cf-eng@x.test", displayName: "CF Engineer" });
+  await projects.addMember(db, { projectId: Pcf, userId: eng.id, role: "engineer" });
+  const engReq = (url, body) => new Request(`http://x${url}`, {
+    method: body ? "POST" : "GET",
+    headers: { authorization: "Bearer kc|cf-eng", "content-type": "application/json" },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  await withProject(db, Pcf, async () => {
+    await users.updateProfile(db, { userId: eng.id, companyId: cfCo.id });
+    await users.setContractMember(db, { projectId: Pcf, contractId: cActive.id, userId: eng.id, position: "کارشناس", access: "view", status: "active", decree: "CF-ENG-1" });
+    await users.setContractMember(db, { projectId: Pcf, contractId: cInactive.id, userId: eng.id, position: "کارشناس", access: "edit", status: "inactive", decree: "CF-ENG-2" });
+    const crType = await cr.ensureType(db, { projectId: Pcf });
+    const [st1] = await rp.workflowOf(db, { projectId: Pcf, reportTypeId: crType.id });
+    await rp.setGroupMember(db, { projectId: Pcf, groupId: st1.groups[0].id, userId: eng.id, permissions: ["view", "create", "edit", "delete"] });
+  });
+  const crList = await (await crRoute.GET(engReq(`/api/contract-reports?projectId=${Pcf}&contractId=${cActive.id}`))).json();
+  equal(crList.contracts.map((c) => c.id), [cActive.id]);
+  equal(crList.may.create, true, "workflow create right works even when contract_member.access is view");
+  const createdCr = await (await crRoute.POST(engReq("/api/contract-reports", { projectId: Pcf, kind: "create", contractId: cActive.id, title: "WF Rights Report", reportDate: "2026-01-15" }))).json();
+  assert(createdCr.row?.id);
+  const crView = await (await crRoute.GET(engReq(`/api/contract-reports?projectId=${Pcf}&id=${createdCr.row.id}`))).json();
+  equal([crView.may.edit, crView.may.editContent, crView.may.addContent, crView.may.deleteContent, crView.may.cancel], [true, true, false, false, true],
+    "contract_member.access='view' no longer masks workflow edit/delete permissions, and granular content rights match workflow");
+  equal((await crRoute.POST(engReq("/api/contract-reports", { projectId: Pcf, reportId: createdCr.row.id, kind: "cancel", comment: "حذف طبق گردش کار" }))).status, 200);
+});
+
+test("Phase 01: same-project contract org isolation, shared_duty_access local overrides, duplicate rejection, and shared duty holder resolution", async () => {
+  process.env.AUTH_MODE = "dev";
+  const users = await import("../../lib/db/repos/users.mjs");
+  const wfs = await import("../../lib/db/repos/workflows.mjs");
+  const rp = await import("../../lib/db/repos/reports.mjs");
+  const { saveShare, editExtension, saveSharedDutyAccess, inheritedStructure, localSharedDutyHolders } = await import("../../lib/db/repos/structure-sharing.mjs");
+  const setupRoute = await import("../../app/api/report-setup/route.js");
+
+  const admin = await projects.ensureUser(db, { subject: "kc|p1-adm", email: "p1-adm@x.test", displayName: "P1 Admin" });
+  const localU = await projects.ensureUser(db, { subject: "kc|p1-loc", email: "p1-loc@x.test", displayName: "P1 Local User" });
+  const outsider = await projects.ensureUser(db, { subject: "kc|p1-out", email: "p1-out@x.test", displayName: "P1 Outsider" });
+  const P1 = (await projects.createProject(db, { code: "P1-ISO", name: "Phase 01 Project", ownerUserId: admin.id })).id;
+  await projects.addMember(db, { projectId: P1, userId: localU.id, role: "engineer" });
+  await projects.addMember(db, { projectId: P1, userId: outsider.id, role: "engineer" });
+
+  let cA, cB, cC, sA, sB, sC, rA, dA, rB, dB, rC, dC;
+  await withProject(db, P1, async () => {
+    const co = await org.upsertCompany(db, { projectId: P1, code: "P1CO", name: "Phase1 Co" });
+    await users.updateProfile(db, { userId: admin.id, companyId: co.id });
+    await users.updateProfile(db, { userId: localU.id, companyId: co.id });
+    await users.updateProfile(db, { userId: outsider.id, companyId: co.id });
+
+    cA = await ctr.upsertContract(db, { projectId: P1, contractNo: "P1-A", title: "Base A", kind: "main", counterparty: "X", currency: "IRR", userId: admin.id });
+    cB = await ctr.upsertContract(db, { projectId: P1, contractNo: "P1-B", title: "Consumer B", kind: "main", counterparty: "X", currency: "IRR", userId: admin.id });
+    cC = await ctr.upsertContract(db, { projectId: P1, contractNo: "P1-C", title: "Consumer C", kind: "main", counterparty: "X", currency: "IRR", userId: admin.id });
+
+    sA = await org.addContractStakeholder(db, { projectId: P1, contractId: cA.id, companyId: co.id, role: "contractor" });
+    sB = await org.addContractStakeholder(db, { projectId: P1, contractId: cB.id, companyId: co.id, role: "contractor" });
+    sC = await org.addContractStakeholder(db, { projectId: P1, contractId: cC.id, companyId: co.id, role: "contractor" });
+
+    await users.setContractMember(db, { projectId: P1, contractId: cB.id, userId: localU.id, position: "کارشناس", access: "view", status: "active", decree: "P1-B-1" });
+    await users.setContractMember(db, { projectId: P1, contractId: cA.id, userId: admin.id, position: "مدیر", access: "manage", status: "active", decree: "P1-A-0" });
+    await users.setContractMember(db, { projectId: P1, contractId: cB.id, userId: admin.id, position: "مدیر", access: "manage", status: "active", decree: "P1-B-0" });
+    await users.setContractMember(db, { projectId: P1, contractId: cC.id, userId: admin.id, position: "مدیر", access: "manage", status: "active", decree: "P1-C-0" });
+
+    // Base role + duty in Contract A
+    rA = await wfs.saveRole(db, { projectId: P1, contractId: cA.id, stakeholderId: sA.id, name: "نقش مبنا" });
+    dA = await wfs.saveDuty(db, { projectId: P1, contractId: cA.id, roleId: rA.id, name: "وظیفه مبنا", permissions: ["view"] });
+
+    // Local role + duty in Contract B and Contract C
+    rB = await wfs.saveRole(db, { projectId: P1, contractId: cB.id, stakeholderId: sB.id, name: "نقش محلی ب" });
+    dB = await wfs.saveDuty(db, { projectId: P1, contractId: cB.id, roleId: rB.id, name: "وظیفه محلی ب", permissions: ["view", "create"] });
+    rC = await wfs.saveRole(db, { projectId: P1, contractId: cC.id, stakeholderId: sC.id, name: "نقش محلی ج" });
+    dC = await wfs.saveDuty(db, { projectId: P1, contractId: cC.id, roleId: rC.id, name: "وظیفه محلی ج", permissions: ["view"] });
+
+    // Same-project cross-contract listing isolation
+    const rolesB = await wfs.roles(db, { projectId: P1, contractId: cB.id });
+    const dutiesB = await wfs.duties(db, { projectId: P1, contractId: cB.id });
+    equal(rolesB.map((r) => r.id), [rB.id], "Contract B roles list only includes Contract B");
+    equal(dutiesB.map((d) => d.id), [dB.id], "Contract B duties list only includes Contract B");
+
+    // Cross-contract mutation refusal (Contract B cannot mutate Contract A's role/duty)
+    await throws(() => wfs.saveRole(db, { projectId: P1, contractId: cB.id, id: rA.id, stakeholderId: sA.id, name: "هک" }), "قرارداد");
+    await throws(() => wfs.removeRole(db, { projectId: P1, contractId: cB.id, id: rA.id }), "قرارداد");
+    await throws(() => wfs.saveDuty(db, { projectId: P1, contractId: cB.id, id: dA.id, roleId: rA.id, name: "هک", permissions: ["view"] }), "قرارداد");
+    await throws(() => wfs.removeDuty(db, { projectId: P1, contractId: cB.id, id: dA.id }), "قرارداد");
+    await throws(() => wfs.setDutyMember(db, { projectId: P1, contractId: cB.id, dutyId: dA.id, userId: localU.id }), "قرارداد");
+
+    // Publish Contract A and subscribe B & C
+    await saveShare(db, { projectId: P1, contractId: cA.id, stakeholderId: sA.id, kind: "share-base", enabled: true });
+    const { rows: [src] } = await db.query("SELECT id FROM structure_source WHERE stakeholder_id = $1", [sA.id]);
+    await saveShare(db, { projectId: P1, contractId: cB.id, stakeholderId: sB.id, kind: "share-selection", sourceId: src.id, selection: { roles: [rA.id, dA.id] } });
+    await saveShare(db, { projectId: P1, contractId: cC.id, stakeholderId: sC.id, kind: "share-selection", sourceId: src.id, selection: { roles: [rA.id, dA.id] } });
+
+    // Attach localU to shared duty dA in Contract B; reject outsider and reject duplicate
+    await throws(() => editExtension(db, { projectId: P1, contractId: cB.id, stakeholderId: sB.id, category: "roles", parentKey: dA.id, localKey: outsider.id }), "قرارداد جاری");
+    await editExtension(db, { projectId: P1, contractId: cB.id, stakeholderId: sB.id, category: "roles", parentKey: dA.id, localKey: localU.id });
+    await throws(() => editExtension(db, { projectId: P1, contractId: cB.id, stakeholderId: sB.id, category: "roles", parentKey: dA.id, localKey: localU.id }), "قبلاً");
+
+    // Save contract-local shared_duty_access override in Contract B
+    await saveSharedDutyAccess(db, {
+      projectId: P1, contractId: cB.id, stakeholderId: sB.id, sourceDutyId: dA.id,
+      permissions: ["view", "create", "edit"], tiles: ["/desk"], userId: admin.id,
+    });
+
+    // Base duty in Contract A is untouched; Contract C sees no localAccess override
+    const baseDutyNow = (await wfs.duties(db, { projectId: P1, contractId: cA.id })).find((d) => d.id === dA.id);
+    equal(baseDutyNow.permissions, ["view"], "base contract duty permissions remain untouched");
+    const inhB = await inheritedStructure(db, { projectId: P1, contractId: cB.id, category: "roles" });
+    const inhC = await inheritedStructure(db, { projectId: P1, contractId: cC.id, category: "roles" });
+    const dutyNodeB = inhB[0].children[0].children.find((n) => n.key === dA.id);
+    const dutyNodeC = inhC[0].children[0].children.find((n) => n.key === dA.id);
+    equal(dutyNodeB.localAccess.permissions, ["view", "create", "edit"], "Contract B sees its own localAccess override");
+    equal(dutyNodeC.localAccess, null, "Contract C does not see Contract B's localAccess override");
+
+    // localSharedDutyHolders resolves localU in Contract B with localAccess, and not in Contract C
+    const holdersB = await localSharedDutyHolders(db, { projectId: P1, contractId: cB.id, dutyIds: [dA.id] });
+    const holdersC = await localSharedDutyHolders(db, { projectId: P1, contractId: cC.id, dutyIds: [dA.id] });
+    equal(holdersB.map((h) => h.user_id), [localU.id]);
+    equal(holdersB[0].local_permissions, ["view", "create", "edit"]);
+    equal(holdersC, []);
+
+    // workflowOf resolves localU on shared duty dA when contractId = cB.id
+    const wf = await wfs.saveWorkflow(db, { projectId: P1, contractId: cB.id, code: "P1-WF", name: "گردش فاز ۱" });
+    const st = await rp.upsertStage(db, { projectId: P1, workflowId: wf.id, seq: 1, name: "مرحله ۱" });
+    const gr = await rp.upsertGroup(db, { projectId: P1, stageId: st.id, seq: 1, name: "گروه ۱" });
+    await wfs.setGroupDuty(db, { projectId: P1, groupId: gr.id, dutyId: dA.id, permissions: ["view", "create", "edit"] });
+    const rt = await rp.upsertReportType(db, { projectId: P1, code: "P1-RT", name: "فرم فاز ۱" });
+    await wfs.attachWorkflow(db, { projectId: P1, reportTypeId: rt.id, workflowId: wf.id });
+    const wfStagesB = await rp.workflowOf(db, { projectId: P1, reportTypeId: rt.id, contractId: cB.id });
+    const wfStagesC = await rp.workflowOf(db, { projectId: P1, reportTypeId: rt.id, contractId: cC.id });
+    assert(wfStagesB[0].groups[0].members.some((m) => m.userId === localU.id), "localU attached to shared duty resolves as workflow member in Contract B");
+    assert(!wfStagesC[0].groups[0].members.some((m) => m.userId === localU.id), "localU does not resolve in Contract C");
+  });
+
+  // GET /api/report-setup?contractId=cB.id scopes roles, duties, stakeholders, and appointments
+  const setupRes = await (await setupRoute.GET(new Request(`http://x/api/report-setup?projectId=${P1}&contractId=${cB.id}`, {
+    headers: { authorization: "Bearer kc|p1-adm" },
+  }))).json();
+  equal(setupRes.roles.map((r) => r.id), [rB.id]);
+  equal(setupRes.duties.map((d) => d.id), [dB.id]);
+  equal(setupRes.stakeholders.map((s) => s.id), [sB.id]);
 });
 
 await run();

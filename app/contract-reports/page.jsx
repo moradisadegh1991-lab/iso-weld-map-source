@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { usePlatform, useProjectData } from "../../lib/client/platform.mjs";
 import { localToday } from "../../components/ui/WorkDate";
 import { flatten } from "../../components/ui/TreeEditor";
@@ -37,24 +37,41 @@ const rowTotal = (e) => ["day", "night", "leave", "sick"].reduce((s, k) => s + (
 export default function ContractReportsPage() {
   const { projectId, contractId, contract, call } = usePlatform();
   const { t } = usePrefs();
-  const [openId, setOpenId] = useState(null);
+  const [openId, setOpenId] = useState(() => {
+    if (typeof window === "undefined") return null;
+    const p = new URLSearchParams(window.location.search);
+    return p.get("report") || p.get("id") || null;
+  });
   // a request named in the link (the desk's «open», owner's requirements 2026-10-22, item 14) opens at once
-  useEffect(() => { const r = new URLSearchParams(window.location.search).get("report"); if (r) setOpenId(r); }, []);
+  useEffect(() => {
+    const p = new URLSearchParams(window.location.search);
+    const r = p.get("report") || p.get("id");
+    if (r) setOpenId(r);
+  }, []);
   const { data, error, reload } = useProjectData((id) => `/api/contract-reports?projectId=${id}${contractId ? `&contractId=${contractId}` : ""}`, [contractId]);
   const [msg, setMsg] = useState(null);
   const [ok, setOk] = useState(null);
+  const prevContract = useRef(contractId);
+  useEffect(() => {
+    if (prevContract.current && prevContract.current !== contractId) {
+      setOpenId(null);
+      setMsg(null);
+      setOk(null);
+    }
+    prevContract.current = contractId;
+  }, [contractId]);
   async function post(body, done) {
     setMsg(null); setOk(null);
     try { const r = await call("/api/contract-reports", { method: "POST", body: JSON.stringify({ projectId, ...body }) }); reload(); if (done) setOk(done(r)); return r; }
     catch (e) { setMsg(e.message); return null; }
   }
-  useEffect(() => { const id = new URLSearchParams(window.location.search).get("id"); if (id) setOpenId(id); }, []);
   if (error) return <p className="err">{error}</p>;
   if (!data) return <p className="muted">{t("common.loading")}</p>;
   return (
     <div className="page">
       <div className="pagehead"><h1>{t("dr.title")}</h1>
         <span className="sub">{t("dr.sub")}</span></div>
+      {data.may?.hasWorkflowAccess === false && <div className="check warn" role="alert">{data.may.readOnlyBanner || "سطح دسترسی به این فرم برای شما تعریف نشده است"}</div>}
       {!openId && msg && <p className="err" role="alert">{msg}</p>}
       {!openId && ok && <p className="okmsg" role="status">{ok}</p>}
       {!openId && <>
@@ -98,7 +115,7 @@ function ReportList({ data, contractId, post, open }) {
         {data.reports.length === 0 ? <p className="empty-note">{t("dr.none")}</p> : (
           <TableKit name="contract-reports-1"><table className="dtable"><thead><tr><th>{t("c.no")}</th><th>{t("dr.h.workDate")}</th><th>{t("dr.h.name")}</th><th>{t("dr.h.stage")}</th><th>{t("c.status")}</th><th>{t("dr.h.version")}</th><th /></tr></thead>
             <tbody>{data.reports.map((r) => (
-              <tr key={r.id}><td className="mono">{r.report_no}</td><td className="mono">{String(r.report_date).slice(0, 10)}</td><td>{r.title}</td><td>{r.stage_name}</td>
+              <tr key={r.id} onDoubleClick={(e) => { e.stopPropagation(); open(r.id); }} style={{ cursor: "pointer" }}><td className="mono">{r.report_no}</td><td className="mono">{String(r.report_date).slice(0, 10)}</td><td>{r.title}</td><td>{r.stage_name}</td>
                 <td><span className={`pill ${r.status === "approved" ? "ok" : r.status === "cancelled" ? "bad" : ""}`}>{L(`report.status.${r.status}`, r.status_fa)}</span></td><td className="mono">{r.version_no}</td>
                 <td><button className="btn ghost sm" type="button" onClick={() => open(r.id)}>{t("dr.open")}</button></td></tr>))}</tbody></table></TableKit>)}
       </div>
@@ -123,6 +140,8 @@ function ReportView({ projectId, id, call, labels, users, close }) {
   const [err, setErr] = useState(null);
   const [msg, setMsg] = useState(null);
   const [ok, setOk] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+  const [delReason, setDelReason] = useState("");
   const [tab, setTab] = useState("narrative");
   const { t, L, dateTime } = usePrefs();
   const load = () => call(`/api/contract-reports?projectId=${projectId}&id=${id}`).then(setV).catch((e) => setErr(e.message));
@@ -136,7 +155,9 @@ function ReportView({ projectId, id, call, labels, users, close }) {
   if (!v) return <p className="muted">{t("common.loading")}</p>;
   const S = String(v.report.stage_seq);
   const first = v.report.stage_seq === v.firstSeq;
-  const editable = v.may.edit;
+  const editable = !!v.may.edit;
+  const canEditContent = editable && v.may.editContent !== false;
+  const canCancel = !!v.may.cancel;
   // every change is a new version of the whole content, built here and judged by the server
   const save = (mutate, done) => { const c = structuredClone(v.content); mutate(c); return post({ kind: "edit", content: c }, () => done); };
   const ops = {
@@ -153,10 +174,30 @@ function ReportView({ projectId, id, call, labels, users, close }) {
   };
   return (
     <>
-      <p className="no-print" style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+      <p className="no-print" style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
         <button className="btn ghost" type="button" onClick={close}>{t("dr.back")}</button>
+        <button className="btn ghost" type="button" data-report-edit disabled={!editable}
+          title={!editable ? v.may.editWhy || undefined : undefined}
+          onClick={() => { setDeleting(false); if (["actions", "history", "activities"].includes(tab)) setTab("narrative"); }}>{t("dr.edit")}</button>
+        <button className="btn ghost" type="button" data-report-delete disabled={!canCancel}
+          title={!canCancel ? v.may.cancelWhy || undefined : undefined}
+          onClick={() => setDeleting((x) => !x)}>{t("dr.deleteReport")}</button>
         <a className="btn ghost" href={`/contract-reports/print?id=${id}`}>{t("dr.print")} {v.report.status === "approved" ? t("dr.printRecord") : ""}</a>
       </p>
+      {deleting && canCancel && (
+        <form className="card no-print" data-delete-confirm onSubmit={async (e) => {
+          e.preventDefault();
+          const r = await post({ kind: "cancel", comment: delReason }, () => t("wf.cancelled"));
+          if (r) { setDeleting(false); setDelReason(""); }
+        }}>
+          <div className="field"><label htmlFor="cr-del-reason">{t("dr.deleteReason")}</label>
+            <input id="cr-del-reason" required value={delReason} onChange={(e) => setDelReason(e.target.value)} /></div>
+          <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+            <button className="btn" type="submit">{t("dr.confirmDelete")}</button>
+            <button className="btn ghost" type="button" onClick={() => { setDeleting(false); setDelReason(""); }}>{t("common.cancel")}</button>
+          </div>
+        </form>
+      )}
       {msg && <p className="err" role="alert">{msg}</p>}
       {ok && <p className="okmsg" role="status">{ok}</p>}
       <div className="card">
@@ -164,7 +205,7 @@ function ReportView({ projectId, id, call, labels, users, close }) {
         <p className="sm">{t("dr.contract")} <b className="mono">{v.contract.contract_no}</b> — {v.contract.title} · {t("dr.workDate")} <b className="mono">{String(v.report.report_date).slice(0, 10)}</b>
           {" "}· {t("dr.createdAt")} {dateTime(v.report.created_at)} · {t("dr.versionN", { n: v.versionNo })} · <b>{L(`report.status.${v.report.status}`, v.report.status_fa)}</b>{v.report.status === "open" && <>{t("dr.currentStage")}<b>{v.report.stage_name}</b></>}</p>
         <Workflow v={v} />
-        {v.may.fullRows ? <HeaderBox v={v} labels={labels} editable={editable} save={ops.header} first={first} />
+        {v.may.fullRows ? <HeaderBox v={v} labels={labels} editable={canEditContent} save={ops.header} first={first} />
           : <p className="sm muted" data-row-restriction>{t("dr.scopedView")}</p>}
       </div>
       <div className="ptabs no-print" role="tablist">
@@ -273,6 +314,9 @@ function Section({ kind, v, labels, editable, first, ops, filter = null, only = 
   const sumOf = (field) => shown.filter(({ line }) => !line.effective.removed).reduce((s, { line }) => s + (field.startsWith("_") ? calc(field, line.effective) : Number(line.effective[field]) || 0), 0);
   const stageName = v.report.stage_name;
   const S = String(v.report.stage_seq);
+  const canEditRow = editable && v.may.editContent !== false;
+  const canAddRow = editable && v.may.addContent !== false;
+  const canRemoveRow = editable && v.may.deleteContent !== false;
   return (
     <div className="tablewrap">
       <TableKit name="contract-reports-3"><table className="dtable">
@@ -288,9 +332,9 @@ function Section({ kind, v, labels, editable, first, ops, filter = null, only = 
                 {line.confirmedBy.length > 0 && <div className="sm" style={{ color: "var(--ok)" }}>✓ {line.confirmedBy.join(t("c.sep"))}</div>}</td>
               {cols.map((f) => <td key={f[0]}>{line.base ? <Cell f={f} value={baseVals[f[0]]} v={v} row={baseVals} /> : "—"}</td>)}
               <td style={{ whiteSpace: "nowrap" }}>{editable && !line.effective.removed && <>
-                {!first && !mineNow?.confirmed && <button className="btn ghost sm" type="button" onClick={() => ops.confirm(kind, line.id)}>{t("dr.confirm")}</button>}
-                <button className="btn ghost sm" type="button" onClick={() => setEditing(editing === line.id ? null : line.id)}>{t("dr.edit")}</button>
-                <button className="btn ghost sm" type="button" onClick={() => ops.remove(kind, line.id)}>{t("dr.remove")}</button></>}</td>
+                {canEditRow && !first && !mineNow?.confirmed && <button className="btn ghost sm" type="button" onClick={() => ops.confirm(kind, line.id)}>{t("dr.confirm")}</button>}
+                {canEditRow && <button className="btn ghost sm" type="button" onClick={() => setEditing(editing === line.id ? null : line.id)}>{t("dr.edit")}</button>}
+                {canRemoveRow && <button className="btn ghost sm" type="button" onClick={() => ops.remove(kind, line.id)}>{t("dr.remove")}</button>}</>}</td>
             </tr>,
             ...line.lines.map((l) => (
               <tr key={`${line.id}-${l.seq}`} style={{ color: l.color || "var(--bad)", textDecoration: l.removed ? "line-through" : undefined }}>
@@ -307,7 +351,7 @@ function Section({ kind, v, labels, editable, first, ops, filter = null, only = 
             {cols.map(([k, , t]) => <td key={k} className="mono">{t === "num" || t === "calc" ? <b>{fmt(sumOf(k))}</b> : ""}</td>)}<td /></tr></tfoot>)}
       </table></TableKit>
       {shown.length === 0 && <p className="empty-note">{t("dr.noneRecorded")}</p>}
-      {editable && <div style={{ marginTop: 8 }}><b className="sm">{t("dr.newRow")}{first ? "" : t("dr.newRowStage", { stage: stageName })}</b>
+      {canAddRow && <div style={{ marginTop: 8 }}><b className="sm">{t("dr.newRow")}{first ? "" : t("dr.newRowStage", { stage: stageName })}</b>
         <RowForm key={`${v.versionNo}-${filter || ""}`} kind={kind} v={v} label={t("dr.add")} initial={filter ? { resourceId: filter } : null} onSave={(f) => ops.add(kind, f)} /></div>}
       {kind === "resources" && v.resources.length === 0 && <p className="sm muted">{t("dr.noResources")}</p>}
     </div>

@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { usePlatform } from "../../lib/client/platform.mjs";
-import { navigationFor, formsForContract, activeTab } from "../../lib/platform/navigation.mjs";
+import { navigationFor, formsForContract, activeTab, tileAllowed } from "../../lib/platform/navigation.mjs";
 import { AREAS } from "../../lib/platform/areas.mjs";
 import { can } from "../../lib/authz.mjs";
 import { usePrefs } from "../../lib/client/prefs.mjs";
@@ -109,7 +109,10 @@ function Frame({ p, pathname, children }) {
   // sends them to the first page it does, instead of a page of refusals.
   const allowed = nav.flatMap((g) => g.items.flatMap((s) => s.tabs.map((t) => t.href)));
   const firstAllowed = nav[0]?.items[0]?.href || null;
-  const blocked = !!(p.projectId && p.role && here && firstAllowed && !allowed.includes(here.href));
+  const openingReport = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("report")
+    && (/^\/forms\/[^/]+$/.test(pathname) || pathname === "/contract-reports" || pathname === "/daily-reports")
+    && (!here || tileAllowed(membership, here.href));
+  const blocked = !!(p.projectId && p.role && here && firstAllowed && !allowed.includes(here.href) && !openingReport);
   useEffect(() => { if (blocked) router.replace(firstAllowed); }, [blocked, firstAllowed, router]);
   // Search finds a page by its tab, its section or its group.
   const found = useMemo(() => {

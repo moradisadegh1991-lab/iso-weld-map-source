@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { usePlatform, useProjectData } from "../../../lib/client/platform.mjs";
@@ -28,12 +28,28 @@ export default function FormReportsPage() {
   const { code } = useParams();
   const { projectId, contractId, call, reload: reloadShell } = usePlatform();
   const { data, error, reload } = useProjectData((id) => `/api/forms?projectId=${id}&code=${encodeURIComponent(code)}&contractId=${contractId}`, [code, contractId]);
-  const [openId, setOpenId] = useState(null);
+  const [openId, setOpenId] = useState(() => {
+    if (typeof window === "undefined") return null;
+    const p = new URLSearchParams(window.location.search);
+    return p.get("report") || p.get("id") || null;
+  });
   // a request named in the link (the desk's «open», owner's requirements 2026-10-22, item 14) opens at once
-  useEffect(() => { const r = new URLSearchParams(window.location.search).get("report"); if (r) setOpenId(r); }, []);
+  useEffect(() => {
+    const p = new URLSearchParams(window.location.search);
+    const r = p.get("report") || p.get("id");
+    if (r) setOpenId(r);
+  }, []);
   const [msg, setMsg] = useState(null);
   const [ok, setOk] = useState(null);
-  useEffect(() => { const id = new URLSearchParams(window.location.search).get("id"); if (id) setOpenId(id); }, []);
+  const prevContract = useRef(contractId);
+  useEffect(() => {
+    if (prevContract.current && prevContract.current !== contractId) {
+      setOpenId(null);
+      setMsg(null);
+      setOk(null);
+    }
+    prevContract.current = contractId;
+  }, [contractId]);
   async function post(body, done) {
     setMsg(null); setOk(null);
     try { const r = await call("/api/forms", { method: "POST", body: JSON.stringify({ projectId, contractId, code, ...body }) }); reload(); if (done) setOk(done(r)); return r; }
@@ -46,7 +62,7 @@ export default function FormReportsPage() {
     <div className="page">
       <div className="pagehead"><h1>{T.name}</h1>
         <span className="sub"><span className="mono">{T.code}</span> · {data.labels.sections[T.section]} · گردش کار: {data.stages.map((s) => s.name).join(" ← ")}</span></div>
-      {data.may.hasWorkflowAccess === false && <div className="check warn" role="alert">سطح دسترسی به این فرم برای شما تعریف نشده است.</div>}
+      {data.may.hasWorkflowAccess === false && <div className="check warn" role="alert">{data.may.readOnlyBanner || "سطح دسترسی به این فرم برای شما تعریف نشده است"}</div>}
       {!openId && msg && <p className="err" role="alert">{msg}</p>}
       {!openId && ok && <p className="okmsg" role="status">{ok}</p>}
       {openId ? <ReportView key={`${contractId}:${openId}`} projectId={projectId} contractId={contractId} id={openId} call={call} users={data.users} readOnly={data.may.hasWorkflowAccess === false} close={() => { setOpenId(null); reload(); }} />
@@ -61,7 +77,7 @@ export default function FormReportsPage() {
             {data.reports.length === 0 ? <p className="empty-note">گزارشی نیست.</p> : (
               <TableKit name="forms-code-1"><table className="dtable"><thead><tr><th>شماره</th><th>تاریخ</th><th>عنوان</th><th>مرحله</th><th>وضعیت</th><th>نسخه</th><th /></tr></thead>
                 <tbody>{data.reports.map((r) => (
-                  <tr key={r.id}><td className="mono">{r.report_no}</td><td className="mono">{String(r.report_date).slice(0, 10)}</td><td>{r.title}</td><td>{r.stage_name}</td>
+                  <tr key={r.id} onDoubleClick={(e) => { e.stopPropagation(); setOpenId(r.id); }} style={{ cursor: "pointer" }}><td className="mono">{r.report_no}</td><td className="mono">{String(r.report_date).slice(0, 10)}</td><td>{r.title}</td><td>{r.stage_name}</td>
                     <td><span className={`pill ${r.status === "approved" ? "ok" : r.status === "cancelled" ? "bad" : ""}`}>{r.status_fa}</span></td><td className="mono">{r.version_no}</td>
                     <td><button className="btn ghost sm" type="button" onClick={() => setOpenId(r.id)}>باز کردن</button>
                       <Link className="btn ghost sm" href={`/forms/${code}/print?id=${r.id}`}>چاپ / PDF</Link></td></tr>))}</tbody></table></TableKit>)}
@@ -104,14 +120,18 @@ function NewReport({ T, projectId, contractId, code, call, post, open }) {
 }
 
 function ReportView({ projectId, contractId, id, call, users, readOnly = false, close }) {
+  const { registerDirtyGuard } = usePlatform();
   const [v, setV] = useState(null);
   const [err, setErr] = useState(null);
   const [msg, setMsg] = useState(null);
   const [ok, setOk] = useState(null);
   const [draft, setDraft] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+  const [delReason, setDelReason] = useState("");
   const [tab, setTab] = useState("content");
+  useEffect(() => registerDirtyGuard(() => !!draft), [registerDirtyGuard, draft]);
   const load = () => call(`/api/forms?projectId=${projectId}&id=${id}&contractId=${contractId}`).then((x) => { setV(x); setDraft(null); }).catch((e) => setErr(e.message));
-  useEffect(() => { load(); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { load(); }, [id, contractId]); // eslint-disable-line react-hooks/exhaustive-deps
   async function post(body, done) {
     setMsg(null); setOk(null);
     try { const r = await call("/api/forms", { method: "POST", body: JSON.stringify({ projectId, contractId, reportId: id, ...body }) }); await load(); if (done) setOk(done(r)); return r; }
@@ -122,15 +142,40 @@ function ReportView({ projectId, contractId, id, call, users, readOnly = false, 
   const def = v.def;
   const c = draft || v.content;
   const editing = !!draft;
+  const canEdit = !readOnly && !!v.may.edit;
+  const canEditContent = canEdit && v.may.editContent !== false;
+  const canAddRow = canEdit && v.may.addContent !== false;
+  const canDeleteRow = canEdit && v.may.deleteContent !== false;
+  const canCancel = !readOnly && !!v.may.cancel;
   const setRow = (i, k, val) => setDraft({ ...c, rows: c.rows.map((r, j) => (j === i ? { ...r, [k]: val } : r)) });
   const nums = def.columns.filter((x) => x.type === "number");
   const sum = (k) => c.rows.reduce((s, r) => s + (Number(r[k]) || 0), 0);
   return (
     <>
-      <p className="no-print" style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+      <p className="no-print" style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
         <button className="btn ghost" type="button" onClick={close}>بازگشت به فهرست</button>
+        <button className="btn ghost" type="button" data-report-edit disabled={!canEdit || editing}
+          title={!canEdit ? v.may.editWhy || undefined : undefined}
+          onClick={() => { setTab("content"); setDeleting(false); setDraft(structuredClone(v.content)); }}>ویرایش</button>
+        <button className="btn ghost" type="button" data-report-delete disabled={!canCancel}
+          title={!canCancel ? v.may.cancelWhy || undefined : undefined}
+          onClick={() => setDeleting((x) => !x)}>حذف گزارش</button>
         <Link className="btn ghost" href={`/forms/${v.type.code}/print?id=${id}`}>چاپ / PDF {v.report.status === "approved" ? "(نسخهٔ مرجع)" : ""}</Link>
       </p>
+      {deleting && canCancel && (
+        <form className="card no-print" data-delete-confirm onSubmit={async (e) => {
+          e.preventDefault();
+          const r = await post({ kind: "cancel", comment: delReason }, () => "گزارش حذف (لغو) شد.");
+          if (r) { setDeleting(false); setDelReason(""); }
+        }}>
+          <div className="field"><label htmlFor="del-reason">دلیل حذف (لغو) گزارش</label>
+            <input id="del-reason" required value={delReason} onChange={(e) => setDelReason(e.target.value)} /></div>
+          <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+            <button className="btn" type="submit">تأیید حذف گزارش</button>
+            <button className="btn ghost" type="button" onClick={() => { setDeleting(false); setDelReason(""); }}>انصراف</button>
+          </div>
+        </form>
+      )}
       {msg && <p className="err" role="alert">{msg}</p>}
       {ok && <p className="okmsg" role="status">{ok}</p>}
       <div className="card">
@@ -147,29 +192,30 @@ function ReportView({ projectId, contractId, id, call, users, readOnly = false, 
       {tab === "content" && (
         <div className="card">
           {def.header.length > 0 && (
-            <div className={editing ? "grid2" : "sm"} style={editing ? undefined : { display: "flex", gap: 16, flexWrap: "wrap", marginBottom: 8 }}>
-              {def.header.map((h) => editing
+            <div className={editing && canEditContent ? "grid2" : "sm"} style={editing && canEditContent ? undefined : { display: "flex", gap: 16, flexWrap: "wrap", marginBottom: 8 }}>
+              {def.header.map((h) => editing && canEditContent
                 ? <div className="field" key={h.key}><label htmlFor={`eh-${h.key}`}>{h.label}</label>
                   <Input id={`eh-${h.key}`} f={h} value={c.header[h.key]} on={(val) => setDraft({ ...c, header: { ...c.header, [h.key]: val } })} /></div>
                 : <span key={h.key}>{h.label}: <b>{shown(h, c.header[h.key])}</b></span>)}
             </div>)}
           <div className="tablewrap"><TableKit name="forms-code-2"><table className="dtable">
-            <thead><tr><th>ردیف</th>{def.columns.map((x) => <th key={x.key}>{x.label}{x.bind && <span className="sm muted" title="از کار تحویل‌گرفته"> ⇄</span>}</th>)}{editing && <th />}</tr></thead>
+            <thead><tr><th>ردیف</th>{def.columns.map((x) => <th key={x.key}>{x.label}{x.bind && <span className="sm muted" title="از کار تحویل‌گرفته"> ⇄</span>}</th>)}{editing && (canDeleteRow || c.rows.some((r) => r._new)) && <th />}</tr></thead>
             <tbody>{c.rows.map((r, i) => (
               <tr key={r.id} data-form-row={i}>
                 <td className="mono">{i + 1}</td>
-                {def.columns.map((x) => <td key={x.key}>{editing ? <Input f={x} value={r[x.key]} on={(val) => setRow(i, x.key, val)} /> : shown(x, r[x.key])}</td>)}
-                {editing && <td><button className="btn ghost sm" type="button" onClick={() => setDraft({ ...c, rows: c.rows.filter((_, j) => j !== i) })}>حذف</button></td>}
+                {def.columns.map((x) => <td key={x.key}>{editing && (canEditContent || r._new) ? <Input f={x} value={r[x.key]} on={(val) => setRow(i, x.key, val)} /> : shown(x, r[x.key])}</td>)}
+                {editing && (canDeleteRow || c.rows.some((row) => row._new)) && (
+                  <td>{(canDeleteRow || r._new) && <button className="btn ghost sm" type="button" onClick={() => setDraft({ ...c, rows: c.rows.filter((_, j) => j !== i) })}>حذف</button>}</td>)}
               </tr>))}</tbody>
             {nums.length > 0 && c.rows.length > 0 && (
-              <tfoot><tr><td><b>جمع</b></td>{def.columns.map((x) => <td key={x.key} className="mono">{x.type === "number" ? <b>{sum(x.key).toLocaleString("fa-IR")}</b> : ""}</td>)}{editing && <td />}</tr></tfoot>)}
+              <tfoot><tr><td><b>جمع</b></td>{def.columns.map((x) => <td key={x.key} className="mono">{x.type === "number" ? <b>{sum(x.key).toLocaleString("fa-IR")}</b> : ""}</td>)}{editing && (canDeleteRow || c.rows.some((r) => r._new)) && <td />}</tr></tfoot>)}
           </table></TableKit></div>
           {c.rows.length === 0 && <p className="empty-note">ردیفی ثبت نشده.</p>}
-          {!readOnly && v.may.edit && !editing && <button className="btn" type="button" onClick={() => setDraft(structuredClone(v.content))}>ویرایش</button>}
+          {canEdit && !editing && <button className="btn" type="button" onClick={() => setDraft(structuredClone(v.content))}>ویرایش</button>}
           {editing && (
             <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
-              <button className="btn ghost" type="button" onClick={() => setDraft({ ...c, rows: [...c.rows, { id: `n${Date.now().toString(36)}` }] })}>+ ردیف</button>
-              <button className="btn" type="button" onClick={() => post({ kind: "edit", header: c.header, rows: c.rows }, () => "ذخیره شد.")}>ذخیره</button>
+              {canAddRow && <button className="btn ghost" type="button" onClick={() => setDraft({ ...c, rows: [...c.rows, { id: `n${Date.now().toString(36)}`, _new: true }] })}>+ ردیف</button>}
+              <button className="btn" type="button" onClick={() => post({ kind: "edit", header: c.header, rows: c.rows.map(({ _new, ...rest }) => rest) }, () => "ذخیره شد.")}>ذخیره</button>
               <button className="btn ghost" type="button" onClick={() => setDraft(null)}>انصراف</button>
             </div>)}
         </div>)}

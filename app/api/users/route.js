@@ -9,6 +9,7 @@ import * as users from "../../../lib/db/repos/users.mjs";
 import { formTypes } from "../../../lib/db/repos/forms.mjs";
 import { tileCatalog, cleanTiles } from "../../../lib/platform/tiles.mjs";
 import { SECTIONS } from "../../../lib/platform/navigation.mjs";
+import { invalidatePermissionCache } from "../../../lib/permissions/effective.mjs";
 
 /**
  * GET  ?projectId=                 the project's members, the developers, and the choices
@@ -57,7 +58,7 @@ export async function POST(request) {
     return await withProject(db, projectId, async () => {
       // Everything but an invitation acts on someone already in THIS project:
       // an admin here reaches no account through a project they do not run.
-      if (kind === "contract-member-remove") { await users.removeContractMember(db, { projectId, id: body.id }); return Response.json({ ok: true }); }
+      if (kind === "contract-member-remove") { await users.removeContractMember(db, { projectId, id: body.id }); invalidatePermissionCache(projectId); return Response.json({ ok: true }); }
       if (kind === "reset-dismiss") {
         // Only a request this admin can see: one from a member of this project.
         const mine = (await users.resetRequests(db, { projectId, byUser: user.id, byDeveloper: developer })).some((r) => r.id === body.id);
@@ -75,11 +76,11 @@ export async function POST(request) {
       if (kind === "link") return Response.json({ link: await users.issueSetupLink(db, a) });
       if (kind === "profile") return Response.json({ user: await users.updateProfile(db, { userId, username: body.username, displayName: body.displayName,
         jobTitle: body.jobTitle, specialty: body.specialty, phone: body.phone, companyId: body.companyId, personnel: body.personnel }) });
-      if (kind === "contract-member") return Response.json({ member: await users.setContractMember(db, a) });
+      if (kind === "contract-member") { const member = await users.setContractMember(db, a); invalidatePermissionCache(projectId, body.contractId || null); return Response.json({ member }); }
       if (kind === "revoke") return Response.json(await users.endSessions(db, a));
-      if (kind === "tiles") return Response.json({ member: await users.setMemberTiles(db, { projectId, userId, tiles: body.tiles || [], cleanTiles,
-        forms: await formTypes(db, { projectId }) }) });
-      if (kind === "active") return Response.json({ user: await users.setActive(db, { userId, active: body.active, byUser: user.id }) });
+      if (kind === "tiles") { const member = await users.setMemberTiles(db, { projectId, userId, tiles: body.tiles || [], cleanTiles,
+        forms: await formTypes(db, { projectId }) }); invalidatePermissionCache(projectId); return Response.json({ member }); }
+      if (kind === "active") { const u = await users.setActive(db, { userId, active: body.active, byUser: user.id }); invalidatePermissionCache(projectId); return Response.json({ user: u }); }
       if (kind === "developer") return Response.json({ user: await users.setDeveloper(db, { userId, value: body.value }) });
       return Response.json({ error: `unknown kind: ${kind}` }, { status: 400 });
     });

@@ -56,7 +56,8 @@ function writeTargets(b) {
   switch (b.kind) {
     case "plan-add": return [["version", b.versionId], ...(Array.isArray(b.activityIds) ? b.activityIds : []).map((id) => ["activity", id])];
     case "plan-import": return [["version", b.versionId]];
-    case "plan-identifiers": case "plan-edit": return [["plan", b.id]];
+    case "plan-identifiers": return [["plan", b.id], ...(b.targetActivityId ? [["activity", b.targetActivityId]] : [])];
+    case "plan-edit": return [["plan", b.id]];
     case "plan-remove": return (Array.isArray(b.ids) ? b.ids : []).map((id) => ["plan", id]);
     case "plan-copy": return [["version", b.fromVersionId], ["version", b.toVersionId]];
     case "req": return [["requirement", b.id], ["version", b.versionId], ["activity", b.activityId], ["activity", b.predActivityId]];

@@ -9,6 +9,7 @@ import { dailyPrefill } from "../../../lib/db/repos/daily-report.mjs";
 import { checkDaily, dailyTotals, SOURCE, SHIFT, WEATHER } from "../../../lib/reports/daily.mjs";
 import { checkCreate } from "../../../lib/reports/workflow.mjs";
 import { listCatalog } from "../../../lib/db/repos/catalog.mjs";
+import { resolveFormPermission } from "../../../lib/permissions/effective.mjs";
 
 /**
  * The daily site report (report type DR). Who may do what to a report is
@@ -49,21 +50,33 @@ export async function GET(request) {
       const id = url.searchParams.get("id");
       if (id) {
         await requireDailyReport(db, projectId, id);
-        const v = await rp.reportView(db, { projectId, reportId: id, userId: user.id });
-        return Response.json({ ...v, totals: dailyTotals(v.content), labels: { SOURCE, SHIFT, WEATHER } });
+        const type = await dailyType(db, projectId);
+        const stages = type ? await rp.workflowOf(db, { projectId, reportTypeId: type.id }) : [];
+        const eff = type ? await resolveFormPermission(db, { projectId, contractId: null, user, membership, reportType: type, stages }) : null;
+        const v = await rp.reportView(db, { projectId, reportId: id, userId: user.id, allowReadOnly: !!(eff?.allowed && eff.readOnly) });
+        return Response.json({
+          ...v, totals: dailyTotals(v.content), labels: { SOURCE, SHIFT, WEATHER },
+          may: { ...v.may, ...(eff ? { hasWorkflowAccess: eff.hasWorkflowAccess, readOnlyBanner: eff.banner, permissionSource: eff.source } : {}) },
+        });
       }
       const type = await dailyType(db, projectId);
       // a project with contracts writes its daily report per contract (one daily report, 2026-10-17); this one stays to read and sign what was written before
       const { rows: [{ n: contracts }] } = await db.query("SELECT count(*)::int AS n FROM contract WHERE project_id = $1", [projectId]);
-      if (!type) return Response.json({ type: null, reports: [], may: { create: false }, contracts });
+      if (!type) return Response.json({ type: null, reports: [], may: { create: false, hasWorkflowAccess: true }, contracts });
       const stages = await rp.workflowOf(db, { projectId, reportTypeId: type.id });
+      const eff = await resolveFormPermission(db, { projectId, contractId: null, user, membership, reportType: type, stages });
       const { rows: users } = await db.query(
         `SELECT u.id, COALESCE(u.display_name, u.email) AS name FROM project_member m JOIN app_user u ON u.id = m.user_id
           WHERE m.project_id = $1 AND u.is_active ORDER BY 2`, [projectId]);
       return Response.json({
         type: { id: type.id, code: type.code, name: type.name, stages: stages.map((s) => ({ seq: s.seq, name: s.name })) },
-        reports: await rp.listReports(db, { projectId, reportTypeId: type.id, userId: user.id }),
-        may: { create: !contracts && checkCreate(stages, user.id).ok }, contracts, users, labels: { SOURCE, SHIFT, WEATHER },
+        reports: await rp.listReports(db, { projectId, reportTypeId: type.id, userId: user.id, allowReadOnly: !!(eff.allowed && eff.readOnly) }),
+        may: {
+          create: !contracts && eff.canCreate,
+          hasWorkflowAccess: eff.hasWorkflowAccess,
+          readOnlyBanner: eff.banner,
+          permissionSource: eff.source,
+        }, contracts, users, labels: { SOURCE, SHIFT, WEATHER },
         catalog: (await listCatalog(db, { projectId, activeOnly: true })).map((i) => ({ kind: i.kind, name: i.name, discipline: i.discipline, unit: i.unit })),
       });
     });

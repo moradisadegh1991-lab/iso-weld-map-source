@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { usePlatform, useProjectData } from "../../lib/client/platform.mjs";
@@ -7,12 +7,12 @@ import { usePrefs } from "../../lib/client/prefs.mjs";
 import TableKit from "../../components/ui/TableKit";
 import TreeEditor from "../../components/ui/TreeEditor";
 
-const codesOf = (node) => node.code ? [node.code] : (node.children || []).flatMap(codesOf);
+const codesOf = (node) => (node.code && String(node.id).startsWith("type:")) ? [node.code] : (node.children || []).flatMap(codesOf);
 
 export default function DeskPage() {
   const { contractId, projectId } = usePlatform();
-  const { t, date } = usePrefs();
-  const { data, error } = useProjectData((id) => `/api/desk?projectId=${id}&contractId=${contractId}`);
+  const { t, date, dateTime } = usePrefs();
+  const { data, error } = useProjectData((id) => `/api/desk?projectId=${id}&contractId=${contractId || ""}`);
   return <div className="page">
     <div className="pagehead"><h1>{t("dk.title")}</h1>
       {data && <span className="sub">
@@ -22,27 +22,141 @@ export default function DeskPage() {
     </div>
     {error && <p className="err" role="alert">{error}</p>}
     {!data && !error && <p className="muted">{t("common.loading")}</p>}
-    {data && <RequestLists key={`${projectId}:${contractId}`} data={data} t={t} date={date} />}
+    {data && <RequestLists key={`${projectId}:${contractId}`} data={data} t={t} date={date} dateTime={dateTime} />}
   </div>;
 }
 
-function RequestLists({ data, t, date }) {
+function RequestLists({ data, t, date, dateTime }) {
   const router = useRouter();
+  const { projectId, contractId, setContract } = usePlatform();
+  const [scope, setScope] = useState("mine");
   const [filter, setFilter] = useState("types");
   const [status, setStatus] = useState("");
   const [codes, setCodes] = useState([]);
+  const [workflowFilter, setWorkflowFilter] = useState("");
+  const [formFilter, setFormFilter] = useState("");
+  const [stageFilter, setStageFilter] = useState("");
+  const [dateFilter, setDateFilter] = useState("");
+  const [noFilter, setNoFilter] = useState("");
   const [id, setId] = useState("");
-  const rows = [...data.active, ...data.archive]
-    .filter((request) => (!status || request.status === status) && (!codes.length || codes.includes(request.typeCode)))
-    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.reportDate.localeCompare(a.reportDate));
+
+  const openRequest = (row) => {
+    if (!row?.href) return;
+    if (row.contractId && row.contractId !== contractId) setContract(projectId, row.contractId);
+    router.push(row.href);
+  };
+
+  const sourceRows = useMemo(
+    () => (scope === "mine" ? (data.myRequests || []) : [...data.active, ...data.archive]),
+    [scope, data]
+  );
+
+  const workflowOptions = useMemo(() => {
+    if (scope === "mine" && data.myWorkflows?.length) return data.myWorkflows;
+    const map = new Map();
+    for (const r of sourceRows) {
+      if (!r.workflowId) continue;
+      const prev = map.get(r.workflowId);
+      if (prev) prev.count += 1;
+      else map.set(r.workflowId, { id: r.workflowId, code: r.workflowCode, name: r.workflowName, count: 1 });
+    }
+    return [...map.values()].sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), "fa"));
+  }, [scope, data.myWorkflows, sourceRows]);
+
+  const formOptions = useMemo(() => {
+    const map = new Map();
+    for (const r of sourceRows) if (r.typeCode && !map.has(r.typeCode)) map.set(r.typeCode, r.typeName || r.typeCode);
+    return [...map.entries()].map(([code, name]) => ({ code, name }));
+  }, [sourceRows]);
+
+  const stageOptions = useMemo(() => {
+    return [...new Set(sourceRows.map((r) => r.stageName).filter(Boolean))];
+  }, [sourceRows]);
+
+  const hasFilters = !!(status || codes.length || workflowFilter || formFilter || stageFilter || dateFilter || noFilter.trim());
+  const resetFilters = () => {
+    setStatus(""); setCodes([]); setWorkflowFilter(""); setFormFilter(""); setStageFilter(""); setDateFilter(""); setNoFilter("");
+  };
+
+  const rows = useMemo(() => {
+    const qNo = noFilter.trim().toLowerCase();
+    return sourceRows
+      .filter((request) => (
+        (!status || request.status === status) &&
+        (!codes.length || codes.includes(request.typeCode)) &&
+        (!workflowFilter || request.workflowId === workflowFilter) &&
+        (!formFilter || request.typeCode === formFilter) &&
+        (!stageFilter || request.stageName === stageFilter) &&
+        (!dateFilter || String(request.reportDate || "").startsWith(dateFilter) || String(request.createdAt || "").startsWith(dateFilter)) &&
+        (!qNo || String(request.reportNo || "").toLowerCase().includes(qNo))
+      ))
+      .sort((a, b) => Date.parse(b.updatedAt || b.createdAt) - Date.parse(a.updatedAt || a.createdAt) || String(b.reportDate).localeCompare(String(a.reportDate)));
+  }, [sourceRows, status, codes, workflowFilter, formFilter, stageFilter, dateFilter, noFilter]);
+
   const selected = rows.find((row) => row.id === id);
   return <>
     <section className="card" data-desk-start>
       <h2>{t("dk.start")}</h2>
       {data.start.length ? <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>{data.start.map((form) =>
-        <Link key={form.code} className="btn ghost sm" href={form.href} data-start={form.code}>{form.code} — {form.name}</Link>)}</div>
+        <Link key={form.code} className="btn ghost sm" href={form.href} data-start={form.code}
+          onClick={() => { if (form.contractId && form.contractId !== contractId) setContract(projectId, form.contractId); }}>{form.code} — {form.name}</Link>)}</div>
         : <p className="empty-note">{t("dk.noStart")}</p>}
     </section>
+
+    <section className="card" data-desk-scope>
+      <div className="row" style={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+        <div className="p6-tabs" role="tablist">
+          <button type="button" role="tab" data-scope="mine" aria-selected={scope === "mine"} className={scope === "mine" ? "on" : ""}
+            onClick={() => { setScope("mine"); setWorkflowFilter(""); setId(""); }}>
+            درخواست‌های من <span className="mono sm">({(data.myRequests || []).length})</span>
+          </button>
+          <button type="button" role="tab" data-scope="all" aria-selected={scope === "all"} className={scope === "all" ? "on" : ""}
+            onClick={() => { setScope("all"); setWorkflowFilter(""); setId(""); }}>
+            کارتابل (همه) <span className="mono sm">({data.active.length + data.archive.length})</span>
+          </button>
+        </div>
+        {scope === "mine" && (data.myWorkflows || []).length > 0 && (
+          <div className="row" style={{ gap: 4, flexWrap: "wrap", alignItems: "center" }} data-my-workflows>
+            <span className="sm muted">گردش‌کارهای درخواست‌های من:</span>
+            <button type="button" className={`btn ghost sm${!workflowFilter ? " on" : ""}`} onClick={() => setWorkflowFilter("")}>همه</button>
+            {data.myWorkflows.map((wfItem) => (
+              <button key={wfItem.id} type="button" data-my-wf={wfItem.code || wfItem.id}
+                className={`btn ghost sm${workflowFilter === wfItem.id ? " on" : ""}`}
+                onClick={() => setWorkflowFilter(workflowFilter === wfItem.id ? "" : wfItem.id)}>
+                {wfItem.name}{wfItem.code ? ` (${wfItem.code})` : ""} · <span className="mono">{wfItem.count}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="row" style={{ gap: 6, flexWrap: "wrap", marginTop: 8, alignItems: "center" }} data-desk-filters>
+        <select aria-label="فیلتر گردش‌کار" value={workflowFilter} onChange={(e) => setWorkflowFilter(e.target.value)}>
+          <option value="">همه گردش‌کارها</option>
+          {workflowOptions.map((wfItem) => (
+            <option key={wfItem.id} value={wfItem.id}>{wfItem.name}{wfItem.code ? ` (${wfItem.code})` : ""} ({wfItem.count})</option>
+          ))}
+        </select>
+        <select aria-label="فیلتر فرم" value={formFilter} onChange={(e) => setFormFilter(e.target.value)}>
+          <option value="">همه فرم‌ها</option>
+          {formOptions.map((f) => <option key={f.code} value={f.code}>{f.code} — {f.name}</option>)}
+        </select>
+        <select aria-label="فیلتر وضعیت" value={status} onChange={(e) => setStatus(e.target.value)}>
+          <option value="">{t("dk.allStates")}</option>
+          <option value="open">{t("dk.st.open")}</option>
+          <option value="approved">{t("dk.st.approved")}</option>
+          <option value="cancelled">{t("dk.rejected")}</option>
+        </select>
+        <select aria-label="فیلتر مرحله" value={stageFilter} onChange={(e) => setStageFilter(e.target.value)}>
+          <option value="">همه مراحل</option>
+          {stageOptions.map((st) => <option key={st} value={st}>{st}</option>)}
+        </select>
+        <input type="date" aria-label="فیلتر تاریخ ایجاد" value={dateFilter} onChange={(e) => setDateFilter(e.target.value)} />
+        <input type="search" aria-label="جستجوی شماره درخواست" placeholder="شماره درخواست…" value={noFilter} onChange={(e) => setNoFilter(e.target.value)} style={{ minWidth: 140 }} />
+        {hasFilters && <button type="button" className="btn ghost sm" onClick={resetFilters}>پاک کردن فیلترها</button>}
+      </div>
+    </section>
+
     <div className="desk-columns">
       <section className="card">
         <div className="p6-tabs" role="tablist">
@@ -52,40 +166,62 @@ function RequestLists({ data, t, date }) {
         {filter === "types" ? <TreeEditor nodes={data.types || []} editable={false} searchable render={(node) => {
           const choices = codesOf(node);
           const count = choices.filter((code) => codes.includes(code)).length;
-          return <label><input type="checkbox" checked={count === choices.length}
+          return <label><input type="checkbox" checked={choices.length > 0 && count === choices.length}
             ref={(el) => { if (el) el.indeterminate = count > 0 && count < choices.length; }}
-            onChange={(event) => setCodes(event.target.checked ? [...new Set([...codes, ...choices])] : codes.filter((code) => !choices.includes(code)))} /> {node.name}</label>;
+            onChange={(event) => setCodes(event.target.checked ? [...new Set([...codes, ...choices])] : codes.filter((code) => !choices.includes(code)))} /> {node.name}
+            {typeof node.count === "number" && <span className="sm muted mono"> ({node.count})</span>}</label>;
         }} /> : <div className="desk-states">
           {[["", "dk.allStates"], ["open", "dk.st.open"], ["approved", "dk.st.approved"], ["cancelled", "dk.rejected"]].map(([value, label]) =>
             <label key={value}><input type="radio" name="request-status" checked={status === value} onChange={() => setStatus(value)} /> {t(label)}</label>)}
         </div>}
       </section>
       <section className="card">
+        <p className="sm muted" style={{ marginBottom: 6 }}>{t("dk.dblClickHint")}</p>
         <div className="tablewrap">
           <TableKit name="desk-requests" min={1} onRowNavigate={setId}><table className="dtable" data-desk-list={status || "all"}>
-            <thead><tr><th>{t("dk.form")}</th><th>{t("dk.no")}</th><th>{t("dk.date")}</th><th>{t("dk.titleCol")}</th><th>{t("dk.status")}</th></tr></thead>
+            <thead><tr>
+              <th>{t("dk.no")}</th>
+              <th>{t("dk.form")}</th>
+              <th>گردش‌کار</th>
+              <th>{t("dk.titleCol")}</th>
+              <th>{t("dk.date")}</th>
+              <th>آخرین تغییر</th>
+              <th>{t("dk.stage")}</th>
+              <th>مسئول مرحله</th>
+              <th>{t("dk.status")}</th>
+              <th>عملیات</th>
+            </tr></thead>
             <tbody>{rows.map((row) => <tr key={row.id} data-key={row.id} data-request={row.reportNo} data-current={row.id === id || undefined}
-              onClick={() => setId(row.id)} onDoubleClick={() => row.href && router.push(row.href)}
+              onClick={() => setId(row.id)}
+              onDoubleClick={(event) => { event.stopPropagation(); openRequest(row); }}
               style={{ cursor: row.href ? "pointer" : undefined, fontWeight: row.acted === false ? 700 : undefined }}>
-              <td className="mono">{row.typeCode}</td>
               <td><button className="linkbtn mono" type="button" onClick={() => setId(row.id)}>{row.reportNo}</button></td>
-              <td className="mono">{date(row.reportDate)}</td><td>{row.title || "—"}</td>
-              <td>{t(`dk.st.${row.status}`)}{row.waits?.length > 0 && <div className="sm" data-waits>{row.waits.map((action) => t(`dk.w.${action}`)).join(t("c.sep"))}</div>}</td>
+              <td><span className="mono">{row.typeCode}</span><div className="sm muted">{row.typeName}</div></td>
+              <td className="sm">{row.workflowName || "—"}{row.workflowCode ? <div className="mono muted">{row.workflowCode}</div> : null}</td>
+              <td>{row.title || "—"}</td>
+              <td className="mono">{date(row.reportDate)}</td>
+              <td className="mono sm">{row.updatedAt ? dateTime(row.updatedAt) : "—"}</td>
+              <td className="sm">{row.stageName || "—"}</td>
+              <td className="sm">{row.currentAssignee || "—"}</td>
+              <td><span className={`pill ${row.status === "approved" ? "ok" : row.status === "cancelled" ? "bad" : ""}`}>{t(`dk.st.${row.status}`)}</span>
+                {row.waits?.length > 0 && <div className="sm" data-waits>{row.waits.map((action) => t(`dk.w.${action}`)).join(t("c.sep"))}</div>}</td>
+              <td>{row.href && <button type="button" className="btn ghost sm" data-open-row={row.reportNo}
+                onClick={(event) => { event.stopPropagation(); openRequest(row); }}>{t("dk.open")}</button>}</td>
             </tr>)}
-            {!rows.length && <tr><td colSpan={5}>{t("dk.none")}</td></tr>}</tbody>
+            {!rows.length && <tr><td colSpan={10}>{t("dk.none")}</td></tr>}</tbody>
           </table></TableKit>
         </div>
       </section>
       <section className="card">
         <h2>{t("dk.details")}</h2>
-        {selected ? <RequestDetail key={selected.id} request={selected} /> : <p className="empty-note">{t("dk.pickRequest")}</p>}
+        {selected ? <RequestDetail key={selected.id} request={selected} openRequest={openRequest} /> : <p className="empty-note">{t("dk.pickRequest")}</p>}
       </section>
     </div>
   </>;
 }
 
-function RequestDetail({ request }) {
-  const { projectId, call } = usePlatform();
+function RequestDetail({ request, openRequest }) {
+  const { projectId, contractId, call } = usePlatform();
   const { t, dateTime } = usePrefs();
   const { data, error } = useProjectData((id) => `/api/desk?projectId=${id}&id=${request.id}`);
   const [recipients, setRecipients] = useState([]);
@@ -105,17 +241,31 @@ function RequestDetail({ request }) {
       setMessage({ error: true, text: failure.message });
     } finally { setBusy(false); }
   }
+  const stageLabel = (seq) => data?.stages?.find((s) => s.stageSeq === seq)?.stageName || `#${seq}`;
   return <>
-    {request.href && <Link className="btn ghost sm" href={request.href} data-open={request.reportNo}>{t("dk.open")}</Link>}
+    {request.href && <Link className="btn ghost sm" href={request.href} data-open={request.reportNo}
+      onClick={(event) => { if (request.contractId && request.contractId !== contractId) { event.preventDefault(); openRequest(request); } }}>{t("dk.open")}</Link>}
     {error && <p className="err" role="alert">{error}</p>}
     {!data && !error && <p>{t("common.loading")}</p>}
     {data && <>
       {data.editable && <p className="okmsg" role="status">{t("dk.editable")}</p>}
+      {data.deletable && <p className="sm muted" role="status">{t("dk.deletable")}</p>}
+      {data.status === "open" && (
+        <div className="sm" style={{ margin: "6px 0", padding: "6px 8px", borderRadius: 4, background: "var(--surface-2, rgba(128,128,128,0.08))" }} data-stage-summary>
+          <div><span className="muted">مسئولین مرحله فعلی: </span><b>{(data.currentAssignees || []).length ? data.currentAssignees.join("، ") : "—"}</b></div>
+          <div><span className="muted">مراحل باقی‌مانده: </span>
+            {(data.remainingStages || []).length
+              ? data.remainingStages.map((s) => `${s.stageName}${s.assignees?.length ? ` (${s.assignees.join("، ")})` : ""}`).join(" ← ")
+              : "آخرین مرحله"}
+          </div>
+        </div>
+      )}
       <div className="desk-stages">{data.stages.map((stage) => {
         const status = data.status === "approved" || stage.stageSeq < data.stage ? t("dk.st.approved")
           : data.status === "cancelled" ? t("dk.st.cancelled") : stage.stageSeq === data.stage ? t("dk.st.open") : t("dk.stagePending");
-        return <article key={stage.stageSeq}>
+        return <article key={stage.stageSeq} data-stage-state={stage.current ? "current" : stage.remaining ? "remaining" : "done"}>
           <strong>{stage.stageName}</strong><span className="sm muted">{status}</span>
+          {(stage.assignees || []).length > 0 && <div className="sm muted">مسئولین: {stage.assignees.join("، ")}</div>}
           {stage.groups.map((group) => <div className="desk-group" key={group.groupId}>
             <b>{group.name}</b>
             {group.here && data.status === "open" && <span className="desk-clock" title={t("dk.waitingGroup")} aria-label={t("dk.waitingGroup")}>◷</span>}
@@ -125,6 +275,35 @@ function RequestDetail({ request }) {
           </div>)}
         </article>;
       })}</div>
+      <div style={{ marginTop: 10 }} data-request-history>
+        <h3 className="sm">{t("dk.decisions")}</h3>
+        {(data.decisions || []).length === 0 ? <p className="sm muted">{t("dk.noDecisions")}</p> : (
+          <ul className="sm" style={{ paddingInlineStart: 18, margin: "4px 0 8px" }}>
+            {data.decisions.map((d, i) => (
+              <li key={i}>
+                <b>{stageLabel(d.stageSeq)}</b> — {t(`dk.act.${d.action}`)}{d.auto ? t("dk.autoMark") : ""}
+                {d.by ? ` · ${d.by}` : ""} · <span className="mono">{dateTime(d.at)}</span>
+                {d.comment ? <span className="muted"> ({d.comment})</span> : null}
+              </li>
+            ))}
+          </ul>
+        )}
+        {(data.versions || []).length > 0 && (
+          <details className="inlinefold"><summary>{t("dk.versions", { n: data.versions.length })}</summary>
+            <table className="dtable sm">
+              <thead><tr><th>{t("dk.versionCol")}</th><th>{t("dk.stage")}</th><th>{t("dk.byCol")}</th><th>{t("dk.timeCol")}</th></tr></thead>
+              <tbody>{data.versions.map((ver) => (
+                <tr key={ver.version_no}>
+                  <td className="mono">{ver.version_no}</td>
+                  <td>{stageLabel(ver.stage_seq)}</td>
+                  <td>{ver.edited_by || "—"}</td>
+                  <td className="mono">{dateTime(ver.edited_at)}</td>
+                </tr>
+              ))}</tbody>
+            </table>
+          </details>
+        )}
+      </div>
       {data.users.length > 0 && <details><summary>{t("dk.share")}</summary>
         <form onSubmit={send}>
           <label>{t("dk.recipients")}<select multiple required value={recipients}

@@ -521,4 +521,82 @@ test("an inherited annual rule affects Planning and persists through a calendar 
   });
 });
 
+test("Phase 05: transactional PMS activity rebinding, version uniqueness guard, requirement/comment migration, and 9-field identifier audit", async () => {
+  await inP(async () => {
+    const pms = await eps.savePms(db, { projectId: P, contractId: C.id, code: "REBIND", title: "Rebind PMS", userId: U.id });
+    const otherPms = await eps.savePms(db, { projectId: P, contractId: C.id, code: "OTHER", title: "Other PMS", userId: U.id });
+    const v = await eps.saveVersion(db, { projectId: P, pmsId: pms.id, code: "REBIND-V1", title: "V1", userId: U.id });
+    const n1 = await eps.saveNode(db, { projectId: P, pmsId: pms.id, code: "W1", name: "Piping", wf: 100 });
+    const nOther = await eps.saveNode(db, { projectId: P, pmsId: otherPms.id, code: "W-OTH", name: "Other WBS", wf: 100 });
+    const a1 = await eps.saveActivity(db, { projectId: P, nodeId: n1.id, code: "ACT-01", activityNo: "A-100", name: "First", wf: 40 });
+    const a2 = await eps.saveActivity(db, { projectId: P, nodeId: n1.id, code: "ACT-02", activityNo: "A-200", name: "Second", wf: 30 });
+    const a3 = await eps.saveActivity(db, { projectId: P, nodeId: n1.id, code: "ACT-03", activityNo: "A-300", name: "Third", wf: 30 });
+    const aOther = await eps.saveActivity(db, { projectId: P, nodeId: nOther.id, code: "OTH-01", activityNo: "O-1", name: "Foreign", wf: 100 });
+
+    await plan.addToPlan(db, { projectId: P, versionId: v.id, activityIds: [a1.id, a3.id], startOn: "2027-02-01", days: 5, volumePlan: 50, description: "Keep me", userId: U.id });
+    const initialRows = (await plan.planRows(db, { projectId: P, versionId: v.id })).rows;
+    const p1 = initialRows.find((r) => r.activity_id === a1.id);
+    const reqTypes = await plan.requirementTypes(db, { projectId: P, contractId: C.id });
+    await plan.saveRequirement(db, { projectId: P, versionId: v.id, activityId: a1.id, name: "Drawing IFC", typeId: reqTypes[0].id, userId: U.id });
+    await plan.saveComment(db, { projectId: P, versionId: v.id, activityId: a1.id, item: "Must survive rebind", userId: U.id });
+
+    // Refuses cross-PMS rebind
+    await throws(() => plan.changePlanIdentifiers(db, { projectId: P, id: p1.id, targetActivityId: aOther.id, code: aOther.code, userId: U.id }), "PMS");
+    // Refuses duplicate activity already planned in the same version
+    await throws(() => plan.changePlanIdentifiers(db, { projectId: P, id: p1.id, targetActivityId: a3.id, code: a3.code, userId: U.id }), "قبلاً در برنامه");
+
+    // Rebind p1 from a1 to a2: preserves schedule/volume/description & migrates requirement/comment
+    const rebound = await plan.changePlanIdentifiers(db, {
+      projectId: P, id: p1.id, targetActivityId: a2.id, code: a2.code, activityNo: a2.activity_no, userId: U.id,
+    });
+    equal(rebound.rebound, true);
+    equal(rebound.id, a2.id);
+    equal(rebound.code, "ACT-02");
+    equal(rebound.activityNo, "A-200");
+
+    const afterRows = (await plan.planRows(db, { projectId: P, versionId: v.id })).rows;
+    const p1After = afterRows.find((r) => r.id === p1.id);
+    equal(p1After.activity_id, a2.id);
+    equal(p1After.volume_plan, 50);
+    equal(p1After.description, "Keep me");
+
+    // Requirements and comments migrated cleanly to a2
+    const detailA2 = await plan.previewDetail(db, { projectId: P, versionId: v.id, activityId: a2.id });
+    equal(detailA2.requirements.length, 1);
+    equal(detailA2.requirements[0].name, "Drawing IFC");
+    equal(detailA2.comments.length, 1);
+    equal(detailA2.comments[0].item, "Must survive rebind");
+
+    // Old master activity a1 remains untouched
+    const { rows: [a1Db] } = await db.query("SELECT code, activity_no FROM wbs_activity WHERE id = $1", [a1.id]);
+    equal([a1Db.code, a1Db.activity_no], ["ACT-01", "A-100"]);
+
+    // Inline Activity ID edit on rebound row
+    const inline = await plan.changePlanIdentifiers(db, {
+      projectId: P, id: p1.id, code: "ACT-02", activityNo: "A-200-REV1", userId: U.id,
+    });
+    equal(inline.rebound, false);
+    equal(inline.activityNo, "A-200-REV1");
+
+    // Verify 9-field audit trail
+    const audits = await plan.planIdentifierAudit(db, { projectId: P, planId: p1.id });
+    equal(audits.length, 2);
+    // Most recent first: inline edit
+    equal(audits[0].contract_id, C.id);
+    equal(audits[0].version_id, v.id);
+    equal(audits[0].plan_id, p1.id);
+    equal(audits[0].old_activity_code, "ACT-02");
+    equal(audits[0].new_activity_code, "ACT-02");
+    equal(audits[0].old_activity_no, "A-200");
+    equal(audits[0].new_activity_no, "A-200-REV1");
+    equal(audits[0].changed_by, U.id);
+    assert(audits[0].changed_at, "changed_at recorded");
+    // Earlier entry: rebind
+    equal(audits[1].old_activity_code, "ACT-01");
+    equal(audits[1].new_activity_code, "ACT-02");
+    equal(audits[1].old_activity_no, "A-100");
+    equal(audits[1].new_activity_no, "A-200");
+  });
+});
+
 await run();

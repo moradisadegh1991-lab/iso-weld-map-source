@@ -15,6 +15,7 @@ import { inheritedWorkflowNodes } from "../../../lib/db/repos/structure-sharing.
 import { contractMembers, listProjectUsers } from "../../../lib/db/repos/users.mjs";
 import { logEvent } from "../../../lib/db/repos/log.mjs";
 import { PERMISSIONS } from "../../../lib/reports/workflow.mjs";
+import { invalidatePermissionCache } from "../../../lib/permissions/effective.mjs";
 
 /**
  * The workflow of each report type: its stages, their review groups and the
@@ -55,7 +56,7 @@ export async function GET(request) {
       let inheritedWorkflows = admin && contractId
         ? await inheritedWorkflowNodes(db, { projectId, contractId }, async (tx, srcPid, wid) => {
             const { rows: [meta] } = await tx.query(
-              `SELECT w.code, w.description, k.contract_no
+              `SELECT w.code, w.description, w.active, k.contract_no
                  FROM workflow w LEFT JOIN contract k ON k.id = w.contract_id
                 WHERE w.id = $1`, [wid]);
             const { rows: wForms } = await tx.query(
@@ -64,6 +65,7 @@ export async function GET(request) {
             return {
               code: meta?.code || "",
               description: meta?.description || "",
+              active: meta?.active !== false,
               sourceContractNo: meta?.contract_no || null,
               forms: wForms,
               stageList: await rp.workflowOf(tx, { projectId: srcPid, workflowId: wid }),
@@ -74,15 +76,63 @@ export async function GET(request) {
       if (inheritedWorkflows.length) {
         inheritedWorkflows = await swfs.mergeSharedWorkflowAdditions(db, { projectId, contractId, items: inheritedWorkflows });
       }
+      const reqByWorkflow = await wfs.workflowRequests(db, {
+        projectId,
+        workflowIds: [...workflows.map((w) => w.id), ...inheritedWorkflows.map((w) => w.workflowKey).filter(Boolean)],
+        contractId,
+      });
+      const attachSummary = (w, reqKey) => {
+        const tiles = new Set();
+        const perms = new Set();
+        let groupsCount = 0;
+        let dutiesCount = 0;
+        let membersCount = 0;
+        for (const f of w.forms || []) {
+          if (f.code === "CR") tiles.add("/contract-reports");
+          else if (f.code === "DR") tiles.add("/daily-reports");
+          else if (f.code) tiles.add(`/forms/${f.code}`);
+        }
+        for (const st of w.stageList || []) {
+          for (const g of st.groups || []) {
+            groupsCount += 1;
+            for (const d of g.duties || []) {
+              dutiesCount += 1;
+              for (const p of d.permissions || []) perms.add(p);
+              for (const t of d.tiles || []) tiles.add(t);
+            }
+            for (const m of g.members || []) {
+              if (!(m.via || []).length || m.directLocal) membersCount += 1;
+              for (const p of m.permissions || []) perms.add(p);
+              for (const t of m.tiles || []) tiles.add(t);
+            }
+          }
+        }
+        w.requests = reqByWorkflow[reqKey] || [];
+        w.relatedTiles = [...tiles];
+        w.accessSummary = {
+          permissions: [...perms],
+          stages: (w.stageList || []).length,
+          groups: groupsCount,
+          duties: dutiesCount,
+          directMembers: membersCount,
+        };
+      };
+      for (const w of workflows) attachSummary(w, w.id);
+      for (const w of inheritedWorkflows) attachSummary(w, w.workflowKey);
       const scope = url.searchParams.get("trees") ? await wfs.scopeTrees(db, { projectId }) : null;
       const contracts = admin ? (await db.query("SELECT id, contract_no, title FROM contract WHERE project_id = $1 ORDER BY contract_no", [projectId])).rows : [];
       const catalogForms = admin ? (await forms.formTypes(db, { projectId, published: true })).filter((form) => form.active) : [];
-      return Response.json({ types, users, permissions: PERMISSIONS, workflows, inheritedWorkflows, duties: admin ? await wfs.duties(db, { projectId }) : (await wfs.duties(db, { projectId })).map((d) => ({ ...d, members: [], formRules: [], pmsScope: [], planningForms: {} })),
+      const allAppointments = admin ? await contractMembers(db, { projectId }) : [];
+      const appointments = contractId ? allAppointments.filter((a) => a.contract_id === contractId) : allAppointments;
+      const allStakeholders = admin ? (await db.query("SELECT s.id,s.contract_id,s.company_id,s.role,c.name FROM contract_stakeholder s JOIN company c ON c.id=s.company_id WHERE s.project_id=$1 ORDER BY c.name,s.role", [projectId])).rows : [];
+      const stakeholders = contractId ? allStakeholders.filter((s) => s.contract_id === contractId) : allStakeholders;
+      return Response.json({ types, users, permissions: PERMISSIONS, workflows, inheritedWorkflows,
+        duties: admin ? await wfs.duties(db, { projectId, contractId }) : (await wfs.duties(db, { projectId, contractId })).map((d) => ({ ...d, members: [], formRules: [], pmsScope: [], planningForms: {} })),
         tileCatalog: admin ? tileCatalog(SECTIONS, catalogForms) : [],
         catalogForms: catalogForms.map(({code, form_company_id, form_contract_id}) => ({code, form_company_id, form_contract_id})),
-        appointments: admin ? await contractMembers(db,{projectId}) : [],
-        stakeholders: admin ? (await db.query("SELECT s.id,s.contract_id,s.company_id,s.role,c.name FROM contract_stakeholder s JOIN company c ON c.id=s.company_id WHERE s.project_id=$1 ORDER BY c.name,s.role",[projectId])).rows : [],
-        roles: admin ? await wfs.roles(db, { projectId }) : [], contracts,
+        appointments,
+        stakeholders,
+        roles: admin ? await wfs.roles(db, { projectId, contractId }) : [], contracts,
         sections: wfs.FORM_PARTS, scope, may: { types: admin, tree: admin, duties: admin } });
     });
   } catch (e) { return errorResponse(e); }
@@ -143,6 +193,7 @@ export async function POST(request) {
           label: `${LABEL[kind](body)} (اشتراکی)`, action: kind.endsWith("remove") ? "cancelled" : "updated",
           comment: ["member", "group-duty"].includes(kind) ? (body.permissions || []).map((p) => PERMISSIONS[p] || p).join("، ") || null
             : kind === "stage-deadline" ? (body.days ? `${body.days} روز: ${body.text}` : "بی‌مهلت") : null, userId: user.id });
+        invalidatePermissionCache(projectId, body.contractId || null);
         return Response.json({ ok: true, row: row || null });
       }
       if (!admin) {
@@ -208,6 +259,7 @@ export async function POST(request) {
         comment: ["member", "group-duty", "duty", "duty-member"].includes(kind) ? [(body.permissions || []).map((p) => PERMISSIONS[p] || p).join("، "),
           kind === "duty-member" && body.temporary ? `موقت ${body.startsOn} تا ${body.endsOn}` : ""].filter(Boolean).join(" · ") || null
           : kind === "stage-deadline" ? (body.days ? `${body.days} روز: ${body.text}` : "بی‌مهلت") : null, userId: user.id });
+      invalidatePermissionCache(projectId, body.contractId || null);
       return Response.json({ ok: true, row: row || null });
     });
   } catch (e) { return errorResponse(e); }

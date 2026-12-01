@@ -18,7 +18,7 @@ import { money } from "../../components/contracts/ui";
 const KIND_FA = { advance: "پیش‌پرداخت", statement: "صورت وضعیت", retention_release: "آزادسازی حسن انجام کار" };
 
 export default function FinancePage() {
-  const { projectId, role, call } = usePlatform();
+  const { projectId, project, role, call } = usePlatform();
   const { data, error, reload } = useProjectData((id) => `/api/finance?projectId=${id}`, []);
   const [msg, setMsg] = useState(null);
   const may = can({ role }, ACTIONS.MANAGE_FINANCE);
@@ -81,7 +81,10 @@ export default function FinancePage() {
               ))}</tbody>
             </table>
           </TableKit>
-          {may && <OtherPayment contracts={data.contracts.filter((c) => c.status === "signed" || c.status === "closed")} pay={pay} />}
+          {may && (() => {
+            const allowedIds = new Set(data.activeContractIds ?? (project?.contracts || []).map((c) => c.id));
+            return <OtherPayment contracts={data.contracts.filter((c) => allowedIds.has(c.id) && (c.status === "signed" || c.status === "closed"))} pay={pay} />;
+          })()}
         </div>
 
         <div className="card">

@@ -15,17 +15,24 @@ import TableKit from "../../../components/ui/TableKit";
  * each step in the statement's trail with whoever took it.
  */
 export default function StatementsPage() {
-  const { projectId, role, call } = usePlatform();
+  const { projectId, project, contractId: pickedContractId, role, call } = usePlatform();
   const { t, L, date } = usePrefs();
-  const { data, error, reload } = useProjectData((id) => `/api/contracts?projectId=${id}`, []);
+  const { data, error, reload } = useProjectData((id) => `/api/contracts?projectId=${id}&activeOnly=1`, []);
   const [contractId, setContractId] = useState("");
   const [statementId, setStatementId] = useState(null);
   const [periodTo, setPeriodTo] = useState(localToday());
   const [msg, setMsg] = useState(null);
   const mayPrepare = can({ role }, ACTIONS.PREPARE_STATEMENT);
 
-  const signed = data?.contracts.filter((c) => c.status === "signed" || c.status === "closed") || [];
-  useEffect(() => { if (!contractId && signed.length) setContractId(signed[0].id); }, [signed.length]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const allowedIds = new Set(data?.activeContractIds ?? (project?.contracts || []).map((c) => c.id));
+  const signed = (data?.contracts || []).filter((c) => allowedIds.has(c.id) && (c.status === "signed" || c.status === "closed"));
+  useEffect(() => {
+    if (pickedContractId && signed.some((x) => x.id === pickedContractId)) {
+      setContractId(pickedContractId);
+      return;
+    }
+    if (!signed.some((x) => x.id === contractId)) setContractId(signed[0]?.id || "");
+  }, [pickedContractId, signed.map((x) => x.id).join(",")]);   // eslint-disable-line react-hooks/exhaustive-deps
   const c = signed.find((x) => x.id === contractId);
 
   async function create(e) {

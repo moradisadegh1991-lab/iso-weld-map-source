@@ -151,6 +151,14 @@ export default function PlanningPage() {
       <div style={{ height }}>
         <ActivityGrid planningDates data={tree.data} columns={columns} defaultCols={["code", "activityNo", "name", "unit", "volActual", "done", "inPlan", "pStart", "pDays", "pFinish", "pBefore", "pPlanned"]}
           storeKey="p6-planning" selected={sel?.id} onSelect={(r) => setSel(r)} onVisible={setVisible}
+          onEditIdentifiers={may ? (row) => {
+            const p = plan.get(row.id);
+            if (p) setIdentifierEdit({ versionId, activity: p, planId: p.id });
+          } : undefined}
+          onEditActivityNo={may ? (row, activityNo) => {
+            const p = plan.get(row.id);
+            if (p) return post({ kind: "plan-identifiers", id: p.id, code: p.code, activityNo }, () => t("ep.identifiers.saved"));
+          } : undefined}
           onOpen={may ? (r) => { setSel(r); add([r.id]); } : null} />
       </div>
       {grip}
