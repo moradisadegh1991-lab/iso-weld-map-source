@@ -36,7 +36,8 @@
     "controls:snapshot": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./tools/register.mjs tools/snapshot.mjs",
     "daily:catalog": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./tools/register.mjs tools/load-daily-catalog.mjs",
     "furnace:load": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./tools/register.mjs tools/load-furnace.mjs",
-    "tiles:map": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tools/tile-apis.mjs"
+    "tiles:map": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tools/tile-apis.mjs",
+    "agents:sweep": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./tools/register.mjs tools/agents-cron.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1141.0",

@@ -353,4 +353,35 @@ test("Phase D agents: MC Readiness Compiler, Commercial IPC Auditor, and HSE SIM
   assert(body.proposals.some((p) => p.fingerprint.startsWith("hse-cert-expiring:")), "Expiring HSE competence cert detected");
 });
 
+test("Phase E: event-driven hooks, scheduled sweep runner, and HITL eval telemetry", async () => {
+  const { emitAgentEvent } = await import("../../lib/agents/events.mjs");
+  const { runScheduledSweep } = await import("../../tools/agents-cron.mjs");
+
+  // 1. Event-driven hook triggers only the subscribed agent with trigger_kind = 'event:...'
+  await inP(async () => {
+    const ev = await emitAgentEvent(db, {
+      projectId: P, contractId: cA.id, event: "hse.permit.changed", userId: U.engA.id, useLlm: false,
+    });
+    equal(ev.ok, true);
+    equal(ev.runs.length, 1);
+    equal(ev.runs[0].agent_code, "hse-simops-watchdog");
+    equal(ev.runs[0].trigger_kind, "event:hse.permit.changed");
+  });
+
+  // 2. Scheduled sweep iterates across project & open contracts cleanly
+  const sweep = await runScheduledSweep(db, { useLlm: false });
+  assert(sweep.length >= 1, "Scheduled sweep processed active project");
+  assert(sweep[0].contracts.length >= 2, "Scheduled sweep processed both contracts");
+
+  // 3. Eval telemetry reports real human acceptance rate, event runs, and scheduled runs
+  const state = await (await agentsRoute.GET(req("engA", `/api/agents?projectId=${P}&contractId=${cA.id}`))).json();
+  assert(state.evalMetrics, "evalMetrics exposed by GET /api/agents");
+  equal(state.evalMetrics.executedProposals, 2, "2 approved & executed proposals");
+  equal(state.evalMetrics.rejectedProposals, 1, "1 rejected proposal");
+  equal(state.evalMetrics.acceptanceRatePct, 66.7, "Human acceptance rate = 2/3 = 66.7%");
+  assert(state.evalMetrics.eventTriggeredRuns >= 1, "Event-triggered run tracked");
+  assert(state.evalMetrics.scheduledRuns >= 1, "Scheduled run tracked");
+  equal(state.evalMetrics.runSuccessRatePct, 100, "100% run success rate");
+});
+
 await run();
