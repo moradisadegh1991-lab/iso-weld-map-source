@@ -27,7 +27,7 @@ import { usePrefs } from "../../lib/client/prefs.mjs";
 const blankDuty = { id: null, code: "", name: "", description: "", permissions: ["view"], roleId: null, active: true, formRules: [], pmsScope: [], planningForms: {}, tiles: [] };
 
 export default function ReportSetup({ rolesOnly = false }) {
-  const { projectId, contractId, call, reload: reloadShell } = usePlatform();
+  const { projectId, contractId, call, reload: reloadShell, registerDirtyGuard } = usePlatform();
   const { t: tr, L } = usePrefs();
   const { data, error, reload } = useProjectData((id) => `/api/report-setup?projectId=${id}&trees=1${contractId ? `&contractId=${contractId}` : ""}`, [contractId]);
   const [msg, setMsg] = useState(null);
@@ -46,6 +46,8 @@ export default function ReportSetup({ rolesOnly = false }) {
   const [sharedDutyKey, setSharedDutyKey] = useState(null);
   const [confirm, confirmation] = useConfirm();
   const ask = (title) => confirm({ title, badge: "", confirmLabel: tr("tk.yes"), cancelLabel: tr("common.cancel") });
+
+  useEffect(() => registerDirtyGuard(() => !!(nd.name?.trim() || nw.name?.trim())), [registerDirtyGuard, nd.name, nw.name]);
 
   useEffect(() => {
     setWfId(null);

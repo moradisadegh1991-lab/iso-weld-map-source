@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { usePlatform, useProjectData } from "../../lib/client/platform.mjs";
 import { localToday, DayHint } from "../../components/ui/WorkDate";
 
@@ -127,9 +127,9 @@ function Datalists({ catalog }) {
 const fromContent = (c) => ({ ...EMPTY, ...c, weather: { ...EMPTY.weather, ...(c?.weather || {}) }, hse: { ...EMPTY.hse, ...(c?.hse || {}) } });
 
 export default function DailyReportsPage() {
-  const { projectId, call } = usePlatform();
+  const { projectId, contractId, call, registerDirtyGuard } = usePlatform();
   const { t, L: lbl, date: dateOf, dateTime } = usePrefs();
-  const { data, error, reload } = useProjectData((id) => `/api/daily-reports?projectId=${id}`, []);
+  const { data, error, reload } = useProjectData((id) => `/api/daily-reports?projectId=${id}`, [contractId]);
   const [msg, setMsg] = useState(null);
   const [openId, setOpenId] = useState(null);
   // a request named in the link (the desk's «open», owner's requirements 2026-10-22, item 14) opens at once
@@ -148,6 +148,19 @@ export default function DailyReportsPage() {
   const [comment, setComment] = useState("");
   const [send, setSend] = useState({ userIds: [], note: "" });
   const [accept, setAccept] = useState(false);          // the signature stands through the stage's later changes
+
+  useEffect(() => registerDirtyGuard(() => !!(draft || edit)), [registerDirtyGuard, draft, edit]);
+  const prevContract = useRef(contractId);
+  useEffect(() => {
+    if (prevContract.current && prevContract.current !== contractId) {
+      setOpenId(null);
+      setView(null);
+      setDraft(null);
+      setEdit(null);
+      setMsg(null);
+    }
+    prevContract.current = contractId;
+  }, [contractId]);
 
   async function open(id) {
     setMsg(null); setOpenId(id); setEdit(null); setDeleting(false); setDelReason(""); setComment("");

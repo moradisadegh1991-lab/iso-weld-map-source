@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { usePlatform, useProjectData } from "../../../lib/client/platform.mjs";
@@ -41,6 +41,15 @@ export default function FormReportsPage() {
   }, []);
   const [msg, setMsg] = useState(null);
   const [ok, setOk] = useState(null);
+  const prevContract = useRef(contractId);
+  useEffect(() => {
+    if (prevContract.current && prevContract.current !== contractId) {
+      setOpenId(null);
+      setMsg(null);
+      setOk(null);
+    }
+    prevContract.current = contractId;
+  }, [contractId]);
   async function post(body, done) {
     setMsg(null); setOk(null);
     try { const r = await call("/api/forms", { method: "POST", body: JSON.stringify({ projectId, contractId, code, ...body }) }); reload(); if (done) setOk(done(r)); return r; }
@@ -111,6 +120,7 @@ function NewReport({ T, projectId, contractId, code, call, post, open }) {
 }
 
 function ReportView({ projectId, contractId, id, call, users, readOnly = false, close }) {
+  const { registerDirtyGuard } = usePlatform();
   const [v, setV] = useState(null);
   const [err, setErr] = useState(null);
   const [msg, setMsg] = useState(null);
@@ -119,8 +129,9 @@ function ReportView({ projectId, contractId, id, call, users, readOnly = false, 
   const [deleting, setDeleting] = useState(false);
   const [delReason, setDelReason] = useState("");
   const [tab, setTab] = useState("content");
+  useEffect(() => registerDirtyGuard(() => !!draft), [registerDirtyGuard, draft]);
   const load = () => call(`/api/forms?projectId=${projectId}&id=${id}&contractId=${contractId}`).then((x) => { setV(x); setDraft(null); }).catch((e) => setErr(e.message));
-  useEffect(() => { load(); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { load(); }, [id, contractId]); // eslint-disable-line react-hooks/exhaustive-deps
   async function post(body, done) {
     setMsg(null); setOk(null);
     try { const r = await call("/api/forms", { method: "POST", body: JSON.stringify({ projectId, contractId, reportId: id, ...body }) }); await load(); if (done) setOk(done(r)); return r; }

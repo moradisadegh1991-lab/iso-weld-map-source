@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { usePlatform, useProjectData } from "../../lib/client/platform.mjs";
 import { localToday } from "../../components/ui/WorkDate";
 import { flatten } from "../../components/ui/TreeEditor";
@@ -51,6 +51,15 @@ export default function ContractReportsPage() {
   const { data, error, reload } = useProjectData((id) => `/api/contract-reports?projectId=${id}${contractId ? `&contractId=${contractId}` : ""}`, [contractId]);
   const [msg, setMsg] = useState(null);
   const [ok, setOk] = useState(null);
+  const prevContract = useRef(contractId);
+  useEffect(() => {
+    if (prevContract.current && prevContract.current !== contractId) {
+      setOpenId(null);
+      setMsg(null);
+      setOk(null);
+    }
+    prevContract.current = contractId;
+  }, [contractId]);
   async function post(body, done) {
     setMsg(null); setOk(null);
     try { const r = await call("/api/contract-reports", { method: "POST", body: JSON.stringify({ projectId, ...body }) }); reload(); if (done) setOk(done(r)); return r; }
