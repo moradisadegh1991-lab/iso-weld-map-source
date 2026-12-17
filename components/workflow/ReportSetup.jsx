@@ -395,8 +395,8 @@ export default function ReportSetup({ rolesOnly = false }) {
         <h2>{tr("rs.tree")}</h2>
         <p className="sm muted">{tr("rs.treeNote")}</p>
         <TreeEditor nodes={tree} searchable editable={!!may.tree}
-          canDrag={(n) => !n.inherited && (!contractId || !n.contractId || n.contractId === contractId)}
-          canDrop={(n) => !n.inherited && (!contractId || !n.contractId || n.contractId === contractId)}
+          canDrag={(n) => !!n && !n.inherited && (!contractId || !n.contractId || n.contractId === contractId)}
+          canDrop={(n) => !n || (!n.inherited && (!contractId || !n.contractId || n.contractId === contractId))}
           label={tr("rs.workflow")}
           onMove={(id, parentId) => { const w = data.workflows.find((x) => x.id === id); if (w) post({ kind: "workflow", id, parentId, name: w.name, code: w.code, description: w.description, seq: w.seq, contractId: w.contractId || contractId || null }); }}
           render={(n) => (
@@ -405,7 +405,7 @@ export default function ReportSetup({ rolesOnly = false }) {
               {n.code && <span className="mono sm">{n.code} </span>}{n.name}
               {n.inherited && <small className="shared-mark">{tr("rs.sharedMark")}</small>}
               {!n.inherited && n.contractNo && <span className="mono sm muted"> [{n.contractNo}]</span>}
-              <span className="sm muted"> {n.stages ? tr("rs.nodeStages", { n: n.stages }) : tr("rs.folder")}{n.forms.length ? ` · ${n.forms.map((f) => f.code).join(tr("c.sep"))}` : ""}{(n.requests?.length || 0) > 0 ? ` · ${tr("rs.reqCount", { n: n.requests.length })}` : ""}</span>
+              <span className="sm muted"> {n.stages ? tr("rs.nodeStages", { n: n.stages }) : tr("rs.folder")}{(n.forms?.length || 0) ? ` · ${n.forms.map((f) => f.code).join(tr("c.sep"))}` : ""}{(n.requests?.length || 0) > 0 ? ` · ${tr("rs.reqCount", { n: n.requests.length })}` : ""}</span>
             </button>)}
           actions={may.tree ? (n) => (n.inherited || (contractId && n.contractId && n.contractId !== contractId) ? null : <span className="row">
             <button className="btn ghost sm" type="button" onClick={() => setNw({ id: n.id, name: n.name, code: n.code || "", parentId: n.parentId || "", description: n.description || "", seq: n.seq })}>{tr("dr.edit")}</button>
@@ -678,6 +678,23 @@ function RenameNode({ kind, node, post, tr, extra = {} }) {
   </form>;
 }
 
+const DEFAULT_SUBFORM_ORDER = ["details", "stages", "pages", "headers"];
+const SUBFORM_TITLES = {
+  details: "جزئیات گردش کار",
+  stages: "مراحل گردش کار",
+  pages: "صفحه‌های گردش کار",
+  headers: "تعریف سربرگ‌ها",
+};
+const FIELD_TYPE_LABELS = {
+  text: "متن",
+  number: "عدد",
+  date: "تاریخ",
+  select: "انتخابی",
+  listbox: "لیست‌باکس",
+  combobox: "کمبوباکس",
+  check: "بله / خیر",
+};
+
 function Workflow({ wf, data, post, perm, tr, contractId = null, mayEditTree = false, onEditNode = null }) {
   const { L } = usePrefs();
   const isSharedWf = !!wf.inherited;
@@ -688,6 +705,35 @@ function Workflow({ wf, data, post, perm, tr, contractId = null, mayEditTree = f
   const [memberFoldOpen, setMemberFoldOpen] = useState({});
   const [memberRightsOpen, setMemberRightsOpen] = useState({});
   const dragging = useRef(null);
+  const draggingCard = useRef(null);
+  const [overCard, setOverCard] = useState(null);
+  const [cardOrder, setCardOrder] = useState(() => {
+    if (Array.isArray(wf.subformOrder) && wf.subformOrder.length === 4) return wf.subformOrder;
+    try {
+      const saved = JSON.parse(localStorage.getItem("epc.wf.subformOrder") || "null");
+      if (Array.isArray(saved) && saved.length === 4) return saved;
+    } catch { /* ignore */ }
+    return DEFAULT_SUBFORM_ORDER;
+  });
+  useEffect(() => {
+    if (Array.isArray(wf.subformOrder) && wf.subformOrder.length === 4) {
+      setCardOrder(wf.subformOrder);
+    }
+  }, [wf.id, wf.subformOrder]);
+  const reorderCards = (sourceKey, targetKey) => {
+    if (!sourceKey || !targetKey || sourceKey === targetKey) return;
+    const next = [...cardOrder];
+    const from = next.indexOf(sourceKey);
+    const to = next.indexOf(targetKey);
+    if (from < 0 || to < 0) return;
+    next.splice(from, 1);
+    next.splice(to, 0, sourceKey);
+    setCardOrder(next);
+    try { localStorage.setItem("epc.wf.subformOrder", JSON.stringify(next)); } catch { /* ignore */ }
+    if (canEditWf && mayEditTree) {
+      post({ kind: "workflow-subform-order", workflowId: wf.id, subformOrder: next });
+    }
+  };
   const selectedStage = wf.stageList.find((stage) => stage.id === stageId) || wf.stageList[0];
   async function moveStage(sourceId, targetId) {
     if (!canEditWf || !sourceId || sourceId === targetId || reordering) return;
@@ -721,9 +767,43 @@ function Workflow({ wf, data, post, perm, tr, contractId = null, mayEditTree = f
   const groupTarget = (g) => isSharedWf
     ? { ...sharedCtx, ...(g.inherited ? { sourceGroupId: g.id } : { localGroupId: g.id }) }
     : { groupId: g.id, contractId };
-  return (
-    <>
-      <div className="card" data-workflow-details={wf.code || wf.name}>
+  const wrapSubform = (key, titleText, extraAttr, content) => (
+    <div
+      key={key}
+      className={`card hstrip-card${key === "stages" || key === "headers" ? " wide" : ""}${overCard === key ? " drag-over" : ""}`}
+      {...extraAttr}
+      onDragOver={(e) => { if (draggingCard.current && draggingCard.current !== key) { e.preventDefault(); if (overCard !== key) setOverCard(key); } }}
+      onDragLeave={() => setOverCard((cur) => (cur === key ? null : cur))}
+      onDrop={(e) => {
+        if (!draggingCard.current) return;
+        e.preventDefault();
+        const src = draggingCard.current;
+        draggingCard.current = null;
+        setOverCard(null);
+        reorderCards(src, key);
+      }}>
+      <div
+        className="hstrip-draghead"
+        draggable
+        title="برای تغییر ترتیب زیرفرم‌ها، بکشید و رها کنید"
+        onDragStart={(e) => { draggingCard.current = key; e.dataTransfer.setData("text/plain", key); e.dataTransfer.effectAllowed = "move"; }}
+        onDragEnd={() => { draggingCard.current = null; setOverCard(null); }}>
+        <span className="row" style={{ gap: 6, alignItems: "center" }}>
+          <span aria-hidden="true" className="muted">⠿</span>
+          <b style={{ margin: 0 }}>{titleText}</b>
+        </span>
+        <span className="sm muted">جابه‌جایی افقی</span>
+      </div>
+      {content}
+    </div>
+  );
+
+  const subformsByKey = {
+    details: wrapSubform(
+      "details",
+      tr("rs.workflowDetails", { name: wf.name }),
+      { "data-workflow-details": wf.code || wf.name },
+      <>
         <div className="row" style={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
           <h2 style={{ margin: 0 }}>
             {tr("rs.workflowDetails", { name: wf.name })}{" "}
@@ -818,9 +898,13 @@ function Workflow({ wf, data, post, perm, tr, contractId = null, mayEditTree = f
             </table>
           </div>
         )}
-      </div>
-
-      <div className="card" data-workflow={wf.code || wf.name}>
+      </>,
+    ),
+    stages: wrapSubform(
+      "stages",
+      tr("rs.stagesOf", { name: wf.name }),
+      { "data-workflow": wf.code || wf.name },
+      <>
         <h2>{tr("rs.stagesOf", { name: wf.name })} {isSharedWf && <small className="shared-mark">{tr("rs.sharedMark")}</small>}</h2>
         <p className="sm muted">{wf.forms.length ? tr("rs.followedBy", { forms: wf.forms.map((f) => `${f.code} ${f.name}`).join(tr("c.sep")) }) : tr("rs.followedByNone")}</p>
         {reports > 0 && <p className="muted sm">{tr("rs.hasReports", { n: reports })}</p>}
@@ -989,9 +1073,13 @@ function Workflow({ wf, data, post, perm, tr, contractId = null, mayEditTree = f
           </form>
         </Fold>}
         <p className="muted sm">{tr("rs.priorityNote")}</p>
-      </div>
-
-      <div className="card" data-pages>
+      </>,
+    ),
+    pages: wrapSubform(
+      "pages",
+      tr("rs.pagesOf", { name: wf.name }),
+      { "data-pages": "" },
+      <>
         <h2>{tr("rs.pagesOf", { name: wf.name })}</h2>
         <p className="sm muted">{tr("rs.pagesNote")}</p>
         {wf.pages.length === 0 ? <p className="empty-note">{tr("rs.noPages")}</p> : (
@@ -1023,10 +1111,118 @@ function Workflow({ wf, data, post, perm, tr, contractId = null, mayEditTree = f
             <button className="btn" type="submit">{np.id ? tr("rs.savePage") : tr("rs.addPage")}</button>
             {np.id && <button className="btn ghost" type="button" onClick={() => setNp({ pageNo: "", name: "", sections: [] })}>{tr("common.cancel")}</button>}</div>
         </form>}
-      </div>
+      </>,
+    ),
+    headers: wrapSubform(
+      "headers",
+      SUBFORM_TITLES.headers,
+      { "data-workflow-headers": wf.code || wf.name },
+      <WorkflowHeadersSubform
+        key={wf.id}
+        wf={wf}
+        fieldTypes={data.fieldTypes || FIELD_TYPE_LABELS}
+        canEdit={canEditWf && mayEditTree}
+        post={post}
+      />,
+    ),
+  };
 
+  return (
+    <>
+      <div className="hstrip" data-wf-subforms>
+        {cardOrder.map((k) => subformsByKey[k]).filter(Boolean)}
+      </div>
       <WorkflowRequests wf={wf} tr={tr} />
     </>
+  );
+}
+
+const BLANK_WF_FIELD = { label: "", key: "", type: "text", required: false, options: "" };
+
+function WorkflowHeadersSubform({ wf, fieldTypes, canEdit, post }) {
+  const [fields, setFields] = useState(() =>
+    (Array.isArray(wf.headerFields) ? wf.headerFields : []).map((f) => ({
+      ...BLANK_WF_FIELD,
+      ...f,
+      options: Array.isArray(f.options) ? f.options.join("، ") : (f.options || ""),
+    }))
+  );
+  const [coverEnabled, setCoverEnabled] = useState(!!wf.coverEnabled);
+  const put = (i, k, v) => setFields((prev) => prev.map((x, j) => (j === i ? { ...x, [k]: v } : x)));
+  const move = (i, d) => setFields((prev) => {
+    const next = [...prev];
+    const [item] = next.splice(i, 1);
+    next.splice(i + d, 0, item);
+    return next;
+  });
+
+  return (
+    <form onSubmit={async (e) => {
+      e.preventDefault();
+      await post({ kind: "workflow-headers", workflowId: wf.id, headerFields: fields, coverEnabled }, "سربرگ‌های گردش کار ذخیره شد.");
+    }}>
+      <h2>تعریف سربرگ‌های گردش کار</h2>
+      <p className="sm muted">
+        فیلدهای سربرگ برای ایجاد و ویرایش درخواست‌های این گردش کار در «درخواست‌های من». فیلدهای لیست‌باکس و کمبوباکس داده‌های قبلی ثبت‌شده در همین گردش کار را نیز خلاصه و پیشنهاد می‌کنند.
+      </p>
+      <label className="sm" style={{ display: "flex", gap: 6, alignItems: "center", marginBottom: 8 }}>
+        <input type="checkbox" disabled={!canEdit} checked={coverEnabled} onChange={(e) => setCoverEnabled(e.target.checked)} />
+        صفحهٔ درخواست دارای کاور (Cover) باشد
+      </label>
+      <div className="tablewrap">
+        <table className="dtable sm">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>عنوان</th>
+              <th>کلید (لاتین)</th>
+              <th>نوع</th>
+              <th>گزینه‌ها</th>
+              <th>لازم</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {fields.length === 0 && (
+              <tr><td colSpan={7} className="muted sm">هنوز فیلد سربرگی تعریف نشده است.</td></tr>
+            )}
+            {fields.map((x, i) => (
+              <tr key={i} data-wf-header-row>
+                <td className="mono">{i + 1}</td>
+                <td><input aria-label={`عنوان سربرگ ${i + 1}`} disabled={!canEdit} value={x.label} onChange={(e) => put(i, "label", e.target.value)} required /></td>
+                <td><input aria-label={`کلید سربرگ ${i + 1}`} dir="ltr" disabled={!canEdit} value={x.key} placeholder={`h${i + 1}`} onChange={(e) => put(i, "key", e.target.value)} style={{ width: 90 }} /></td>
+                <td>
+                  <select aria-label={`نوع سربرگ ${i + 1}`} disabled={!canEdit} value={x.type} onChange={(e) => put(i, "type", e.target.value)}>
+                    {Object.entries(fieldTypes).map(([k, lbl]) => <option key={k} value={k}>{lbl}</option>)}
+                  </select>
+                </td>
+                <td>
+                  {["select", "listbox", "combobox"].includes(x.type)
+                    ? <input aria-label={`گزینه‌های سربرگ ${i + 1}`} disabled={!canEdit} value={x.options} placeholder="با ، جدا کنید (اختیاری برای لیست‌باکس/کمبوباکس)" onChange={(e) => put(i, "options", e.target.value)} />
+                    : <span className="muted">—</span>}
+                </td>
+                <td><input type="checkbox" aria-label={`لازم سربرگ ${i + 1}`} disabled={!canEdit} checked={!!x.required} onChange={(e) => put(i, "required", e.target.checked)} /></td>
+                <td style={{ whiteSpace: "nowrap" }}>
+                  {canEdit && (
+                    <>
+                      <button className="btn ghost sm" type="button" disabled={i === 0} onClick={() => move(i, -1)} aria-label="بالا">▲</button>
+                      <button className="btn ghost sm" type="button" disabled={i === fields.length - 1} onClick={() => move(i, 1)} aria-label="پایین">▼</button>
+                      <button className="btn ghost sm" type="button" onClick={() => setFields(fields.filter((_, j) => j !== i))}>حذف</button>
+                    </>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {canEdit && (
+        <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
+          <button className="btn ghost sm" type="button" onClick={() => setFields([...fields, { ...BLANK_WF_FIELD }])}>+ فیلد سربرگ</button>
+          <button className="btn sm" type="submit">ذخیرهٔ سربرگ‌ها</button>
+        </div>
+      )}
+    </form>
   );
 }
 
@@ -1521,7 +1717,7 @@ function Roles({ data, inherited, onLink, post, tr, selected, onSelect }) {
       <p className="sm muted">{tr("rs.rolesNote")}</p>
       {dialog}
       {!contractId ? <p className="empty-note">{tr("rs.noContracts")}</p> : <>
-        <TreeEditor key={contractId} nodes={roots} canDrag={(node) => !node.party && !node.inherited} editable={!draft && !saving} label={tr("rs.role")}
+        <TreeEditor key={contractId} nodes={roots} canDrag={(node) => !!node && !node.party && !node.inherited} editable={!draft && !saving} label={tr("rs.role")}
           onMove={(id, parentId) => { if (byId.has(id) && (!parentId || byId.has(parentId) || parties.has(parentId))) run({ kind: "role", id, contractId, parentId: byId.has(parentId) ? parentId : null, stakeholderId: parties.has(parentId) ? parentId : null }, "rs.roleSaved"); }}
           render={(role) => <>
             <button type="button" aria-pressed={selected === role.id || selected === role.localKey} className="btn ghost sm" disabled={saving}

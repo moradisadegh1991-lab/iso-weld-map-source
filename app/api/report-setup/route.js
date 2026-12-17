@@ -15,6 +15,7 @@ import { inheritedWorkflowNodes } from "../../../lib/db/repos/structure-sharing.
 import { contractMembers, listProjectUsers } from "../../../lib/db/repos/users.mjs";
 import { logEvent } from "../../../lib/db/repos/log.mjs";
 import { PERMISSIONS } from "../../../lib/reports/workflow.mjs";
+import { FIELD_TYPES } from "../../../lib/reports/forms.mjs";
 import { invalidatePermissionCache } from "../../../lib/permissions/effective.mjs";
 
 /**
@@ -56,7 +57,7 @@ export async function GET(request) {
       let inheritedWorkflows = admin && contractId
         ? await inheritedWorkflowNodes(db, { projectId, contractId }, async (tx, srcPid, wid) => {
             const { rows: [meta] } = await tx.query(
-              `SELECT w.code, w.description, w.active, k.contract_no
+              `SELECT w.code, w.description, w.active, w.header_fields, w.subform_order, w.cover_enabled, k.contract_no
                  FROM workflow w LEFT JOIN contract k ON k.id = w.contract_id
                 WHERE w.id = $1`, [wid]);
             const { rows: wForms } = await tx.query(
@@ -66,6 +67,9 @@ export async function GET(request) {
               code: meta?.code || "",
               description: meta?.description || "",
               active: meta?.active !== false,
+              headerFields: Array.isArray(meta?.header_fields) ? meta.header_fields : [],
+              subformOrder: Array.isArray(meta?.subform_order) ? meta.subform_order : ["details", "stages", "pages", "headers"],
+              coverEnabled: !!meta?.cover_enabled,
               sourceContractNo: meta?.contract_no || null,
               forms: wForms,
               stageList: await rp.workflowOf(tx, { projectId: srcPid, workflowId: wid }),
@@ -133,7 +137,7 @@ export async function GET(request) {
         appointments,
         stakeholders,
         roles: admin ? await wfs.roles(db, { projectId, contractId }) : [], contracts,
-        sections: wfs.FORM_PARTS, scope, may: { types: admin, tree: admin, duties: admin } });
+        sections: wfs.FORM_PARTS, fieldTypes: FIELD_TYPES, scope, may: { types: admin, tree: admin, duties: admin } });
     });
   } catch (e) { return errorResponse(e); }
 }
@@ -149,9 +153,11 @@ const LABEL = {
   role: (b) => b.name ? `نقش «${b.name}»` : "جابه‌جایی نقش", "role-remove": () => "حذف نقش", "duty-member": () => "دارندهٔ وظیفه و دسترسی او", "duty-member-remove": () => "برداشتن دارندهٔ وظیفه",
   "stage-deadline": () => "مهلت مرحله",
   "stage-order": () => "ترتیب مراحل گردش کار",
+  "workflow-headers": () => "فیلدهای سربرگ گردش کار",
+  "workflow-subform-order": () => "ترتیب زیرفرم‌های گردش کار",
 };
 // what only the project's manager decides: the duties, the tree, and which workflow a form follows
-const ADMIN_ONLY = ["type", "template", "duty", "duty-remove", "duty-members", "duty-member", "duty-member-remove", "role", "role-remove", "workflow", "workflow-remove", "attach"];
+const ADMIN_ONLY = ["type", "template", "duty", "duty-remove", "duty-members", "duty-member", "duty-member-remove", "role", "role-remove", "workflow", "workflow-remove", "attach", "workflow-headers", "workflow-subform-order"];
 
 export async function POST(request) {
   try {
@@ -207,7 +213,7 @@ export async function POST(request) {
           if (t.form_contract_id && !await contractAccess(db, { projectId, contractId: t.form_contract_id, userId: user.id, role: membership.role })) throw forbidden();
         }
       }
-      if (body.contractId && ["workflow", "workflow-remove", "stage", "stage-remove", "stage-order", "rename-stage", "approver", "stage-color", "stage-deadline", "group", "group-remove", "rename-group", "group-duty", "group-duty-remove", "member", "member-remove", "page", "page-remove"].includes(kind)) {
+      if (body.contractId && ["workflow", "workflow-remove", "workflow-headers", "workflow-subform-order", "stage", "stage-remove", "stage-order", "rename-stage", "approver", "stage-color", "stage-deadline", "group", "group-remove", "rename-group", "group-duty", "group-duty-remove", "member", "member-remove", "page", "page-remove"].includes(kind)) {
         await wfs.assertWorkflowEditable(db, {
           projectId,
           contractId: body.contractId,
@@ -241,6 +247,8 @@ export async function POST(request) {
         "duty-members": () => wfs.setDutyMembers(db, a).then(() => null),
         workflow: () => wfs.saveWorkflow(db, a),
         "workflow-remove": () => wfs.removeWorkflow(db, a),
+        "workflow-headers": () => wfs.saveWorkflowHeaders(db, a),
+        "workflow-subform-order": () => wfs.saveWorkflowSubformOrder(db, a),
         attach: () => wfs.attachWorkflow(db, a),
         page: () => wfs.savePage(db, a),
         "page-remove": () => wfs.removePage(db, a),

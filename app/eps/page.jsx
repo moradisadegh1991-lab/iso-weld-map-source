@@ -7,6 +7,8 @@ import { usePrefs } from "../../lib/client/prefs.mjs";
 import { useEpsFmt } from "../../components/eps/ActivityDetail";
 import WorkCalendar, { CalendarSelect } from "../../components/eps/WorkCalendar";
 import ActivityGrid, { useSplit } from "../../components/eps/ActivityGrid";
+import { RequestSelector } from "../../components/eps/RequestSelector";
+import ChangeRequestHistoryTable from "../../components/eps/ChangeRequestHistoryTable";
 /**
  * The contract's EPS (owner's requirements 2026-10-22: «کادر بالای صفحه
  * بهینه‌تر و ارتفاع به حداقل… ساختار دقیقاً شبیه بخش ساختار درختی صفحهٔ
@@ -51,18 +53,35 @@ export default function EpsPage() {
   const [sel, setSel] = useState(null);
   const [adding, setAdding] = useState(false);
   const [imp, setImp] = useState(null);
+  const [selectedRequest, setSelectedRequest] = useState(null);
+  const [copiedPms, setCopiedPms] = useState(null);
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [changeRefresh, setChangeRefresh] = useState(0);
   // what the last file import named and left empty, listed in full under its message
   const [notes, setNotes] = useState([]);
   const { t } = usePrefs();
   const { height, grip } = useSplit("p6-eps", 300);
   const live = useRef({});
-  live.current = { reload };
+  live.current = { reload, selectedRequest };
+  const reqAllowsCreate = !!selectedRequest && selectedRequest.canCreate;
+  const reqAllowsEdit = !!selectedRequest && selectedRequest.canEdit;
+  const reqAllowsDelete = !!selectedRequest && selectedRequest.canDelete;
   async function post(body, done) {
     setMsg(null); setOk(null);
+    const isCal = body.kind === "calendar" || body.kind === "calendar-remove";
     try {
-      const r = await call("/api/eps", { method: "POST", body: JSON.stringify({ projectId, contractId, ...body }) });
+      const r = await call("/api/eps", {
+        method: "POST",
+        body: JSON.stringify({
+          projectId,
+          contractId,
+          ...(isCal ? {} : { reportId: selectedRequest?.id || null, requireRequest: true }),
+          ...body,
+        }),
+      });
       const updated = reload();
-      if (body.kind === "calendar" || body.kind === "calendar-remove") await updated;
+      if (isCal) await updated;
+      else setChangeRefresh((n) => n + 1);
       if (done) setOk(done(r));
       return r;
     }
@@ -87,8 +106,8 @@ export default function EpsPage() {
   const removeNow = async (rows, all) => {
     setMsg(null); setOk(null);
     try {
-      for (const r of rows) await call("/api/eps", { method: "POST", body: JSON.stringify({ projectId, contractId, kind: "eps-remove", epsKind: r.kind, id: r.item.id, all }) });
-      setOk(t("ep.removed")); reload(); return true;
+      for (const r of rows) await call("/api/eps", { method: "POST", body: JSON.stringify({ projectId, contractId, kind: "eps-remove", epsKind: r.kind, id: r.item.id, all, reportId: selectedRequest?.id || null, requireRequest: true }) });
+      setOk(t("ep.removed")); setChangeRefresh((n) => n + 1); reload(); return true;
     } catch (e) { setMsg(e.message); reload(); return false; }
   };
   async function askRemovePms(p) {
@@ -105,11 +124,14 @@ export default function EpsPage() {
     { key: "calendarId", title: "ep.cal.title", width: 130, get: (r) => data?.calendars?.find((c) => c.id === r.item.effectiveCalendarId)?.name ?? t("ep.cal.allDays") },
     ...EPS_COLUMNS.slice(1)], [data?.may?.edit, data?.calendars, t]); // eslint-disable-line react-hooks/exhaustive-deps
   const ops = useMemo(() => {
-    if (!data?.may?.edit) return null;
-    const send = (body) => call("/api/eps", { method: "POST", body: JSON.stringify({ projectId, contractId, ...body }) });
+    if (!data?.may?.edit || !selectedRequest || (!reqAllowsCreate && !reqAllowsEdit && !reqAllowsDelete)) return null;
+    const send = (body) => call("/api/eps", {
+      method: "POST",
+      body: JSON.stringify({ projectId, contractId, reportId: selectedRequest?.id || null, requireRequest: true, ...body }),
+    });
     const batch = async (list, done) => {
       setMsg(null); setOk(null);
-      try { for (const b of list) await send(b); live.current.reload(); if (done) setOk(done); return true; }
+      try { for (const b of list) await send(b); live.current.reload(); setChangeRefresh((n) => n + 1); if (done) setOk(done); return true; }
       catch (e) { setMsg(e.message); live.current.reload(); return false; }
     };
     const n = (v) => (v === "" || v === undefined ? null : v);
@@ -162,11 +184,35 @@ export default function EpsPage() {
   if (error) return <p className="err">{error}</p>;
   if (!data) return <p className="muted">{t("common.loading")}</p>;
   const may = data.may.edit;
-  const toolbar = may && <>
-    {data.may.contractWide && <button className="btn sm" type="button" data-new-pms onClick={() => { setAdding(true); setSel(null); }}>{t("ep.bd.newPms")}</button>}
-    {data.may.import !== false && (data.may.contractWide || data.pms.some((p) => p.active !== false && !p.partialWbs)) && <button className="btn ghost sm" type="button" data-import-open onClick={() => setImp({ mode: data.pms.some((p) => p.active !== false && !p.partialWbs) ? "replace" : "new", pmsId: data.pms.find((p) => p.active !== false && !p.partialWbs)?.id || "", pmsCode: "", title: "", versionCode: "", fileKind: "mspdi", file: null })}>{t("ep.bd.importOpen")}</button>}</>;
+  const canCreateHere = may && data.may.contractWide && reqAllowsCreate;
+  const canEditHere = may && reqAllowsEdit;
+  const canDeleteHere = may && reqAllowsDelete;
   const pickedPms = sel?.kind === "node" ? data.pms.find((p) => p.id === sel.id) : null;
   const pickedVer = sel?.kind === "act" ? data.pms.flatMap((p) => p.versions.map((v) => ({ v, p }))).find((x) => x.v.id === sel.id) : null;
+  const toolbar = (
+    <>
+      {may && data.may.contractWide && (
+        <button className="btn sm" type="button" data-new-pms disabled={!reqAllowsCreate}
+          title={!reqAllowsCreate ? t("ep.req.pickForPms") : undefined}
+          onClick={() => { setAdding(true); setSel(null); }}>{t("ep.bd.newPms")}</button>
+      )}
+      <RequestSelector projectId={projectId} contractId={contractId} formKey="pms"
+        value={selectedRequest?.id || ""} onChange={setSelectedRequest} />
+      {may && pickedPms && (
+        <button className="btn ghost sm" type="button" data-copy-pms
+          onClick={() => setCopiedPms(pickedPms)}>{t("ep.cp.copyPms")}</button>
+      )}
+      {copiedPms && canCreateHere && (
+        <button className="btn sm" type="button" data-paste-pms
+          onClick={() => setPasteOpen(true)}>{t("ep.cp.pastePms", { code: copiedPms.code })}</button>
+      )}
+      {may && data.may.import !== false && (data.may.contractWide || data.pms.some((p) => p.active !== false && !p.partialWbs)) && (
+        <button className="btn ghost sm" type="button" data-import-open disabled={!reqAllowsCreate && !reqAllowsEdit}
+          onClick={() => setImp({ mode: data.pms.some((p) => p.active !== false && !p.partialWbs) ? "replace" : "new", pmsId: data.pms.find((p) => p.active !== false && !p.partialWbs)?.id || "", pmsCode: "", title: "", versionCode: "", fileKind: "mspdi", file: null })}>{t("ep.bd.importOpen")}</button>
+      )}
+      <Link className="btn ghost sm" href="/eps/preview">{t("ep.req.pmsPreview")}</Link>
+    </>
+  );
   return (
     <div className="page">
       <div className="pagehead"><h1>{t("ep.link.board")}</h1>
@@ -174,24 +220,55 @@ export default function EpsPage() {
       {msg && <p className="err" role="alert">{msg}</p>}
       {ok && <p className="okmsg toast" role="status">{ok}</p>}
       {asking && <RemoveAsk items={asking.items} close={(r) => { asking.resolve(r); setAsking(null); }} />}
+      {pasteOpen && copiedPms && (
+        <PastePmsModal
+          source={copiedPms}
+          onClose={() => setPasteOpen(false)}
+          onPaste={async (opts) => {
+            const res = await post({ kind: "pms-copy", sourcePmsId: copiedPms.id, ...opts },
+              (r) => t("ep.cp.copied", { code: r.row.row.code, nodes: r.row.counts.nodes, activities: r.row.counts.activities, versions: r.row.counts.versions }));
+            if (res) { setPasteOpen(false); setCopiedPms(null); }
+          }}
+        />
+      )}
       <WorkCalendar key={contractId} calendars={data.calendars || []} may={data.may.contractWide} post={post} />
       {imp && <ImportPlan data={data} imp={imp} setImp={setImp} projectId={projectId} contractId={contractId} call={call} done={(m, notes = []) => { setImp(null); setOk(m); setNotes(notes); reload(); }} fail={setMsg} />}
       {notes.length > 0 && <div className="card" data-import-notes><b>{t("ep.im.notes", { n: notes.length })}</b>
         <ul className="sm" style={{ maxHeight: 220, overflowY: "auto" }}>{notes.map((x, i) => <li key={i} dir="auto">{x}</li>)}</ul>
         <button type="button" className="btn ghost sm" onClick={() => setNotes([])}>{t("ep.close")}</button></div>}
-      {data.pms.length === 0 && !adding ? <div className="card"><p className="empty-note">{t("ep.bd.none")}</p>{data.may.contractWide && <p className="row" style={{ gap: 6 }}><button className="btn" type="button" data-new-pms onClick={() => setAdding(true)}>{t("ep.bd.newPms")}</button>
-        {data.may.import !== false && <button className="btn ghost" type="button" data-import-open onClick={() => setImp({ mode: "new", pmsId: "", pmsCode: "", title: "", versionCode: "", fileKind: "mspdi", file: null })}>{t("ep.bd.importOpen")}</button>}</p>}</div> : <>
+      {data.pms.length === 0 && !adding ? (
+        <div className="card">
+          <p className="empty-note">{t("ep.bd.none")}</p>
+          <div className="row" style={{ gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+            {may && data.may.contractWide && <button className="btn" type="button" data-new-pms disabled={!reqAllowsCreate} onClick={() => setAdding(true)}>{t("ep.bd.newPms")}</button>}
+            <RequestSelector projectId={projectId} contractId={contractId} formKey="pms" value={selectedRequest?.id || ""} onChange={setSelectedRequest} />
+            {copiedPms && canCreateHere && <button className="btn" type="button" data-paste-pms onClick={() => setPasteOpen(true)}>{t("ep.cp.pastePms", { code: copiedPms.code })}</button>}
+            {may && data.may.import !== false && <button className="btn ghost" type="button" data-import-open disabled={!reqAllowsCreate} onClick={() => setImp({ mode: "new", pmsId: "", pmsCode: "", title: "", versionCode: "", fileKind: "mspdi", file: null })}>{t("ep.bd.importOpen")}</button>}
+            <Link className="btn ghost sm" href="/eps/preview">{t("ep.req.pmsPreview")}</Link>
+          </div>
+        </div>
+      ) : <>
         <div style={{ height }} data-eps-tree>
           <ActivityGrid data={tree} columns={columns} defaultCols={DEFAULT_COLS} storeKey="p6-eps" customKey="eps-board" selected={sel?.id}
             onSelect={(r) => { setSel(r); setAdding(false); }} toolbar={toolbar} ops={ops} />
         </div>
         {grip}</>}
       <div className="p6-detail" data-eps-detail>
-        {adding ? <PmsForm init={{ ...BLANK_PMS }} calendars={data.calendars} labels={data.labels} post={post} close={() => setAdding(false)} />
-          : pickedPms ? <PmsForm key={`${pickedPms.id}|${pickedPms.title}|${pickedPms.budget_plan}`} p={pickedPms} calendars={data.calendars} labels={data.labels} post={post} may={may && !pickedPms.partialWbs} askRemove={askRemovePms} />
-          : pickedVer ? <VersionForm key={pickedVer.v.id} v={pickedVer.v} p={pickedVer.p} calendars={data.calendars} post={post} may={may && !pickedVer.p.partialWbs}
+        {adding ? <PmsForm init={{ ...BLANK_PMS }} calendars={data.calendars} labels={data.labels} post={post} may={canCreateHere} close={() => setAdding(false)} />
+          : pickedPms ? <PmsForm key={`${pickedPms.id}|${pickedPms.title}|${pickedPms.budget_plan}`} p={pickedPms} calendars={data.calendars} labels={data.labels} post={post} may={canEditHere && !pickedPms.partialWbs} canRemove={canDeleteHere && !pickedPms.partialWbs} askRemove={askRemovePms} />
+          : pickedVer ? <VersionForm key={pickedVer.v.id} v={pickedVer.v} p={pickedVer.p} calendars={data.calendars} post={post} may={canEditHere && !pickedVer.p.partialWbs} canRemove={canDeleteHere && !pickedVer.p.partialWbs}
             askRemove={async () => { const a = await askRemove([{ kind: "version", item: pickedVer.v }]); if (a) await removeNow([{ kind: "version", item: pickedVer.v }], a.all); }} />
           : data.pms.length > 0 && <p className="empty-note">{t("ep.bd.pick")}</p>}
+        <div style={{ marginTop: 12 }}>
+          <ChangeRequestHistoryTable
+            projectId={projectId}
+            formKey="pms"
+            pmsId={pickedPms?.id || pickedVer?.p?.id || null}
+            includePmsChildren
+            title={t("ep.req.changes")}
+            refreshKey={changeRefresh}
+          />
+        </div>
       </div>
     </div>
   );
@@ -202,7 +279,7 @@ const field = (st, set, k, l, type = "text", extra = {}) => (
     <input id={`ep-${k}`} type={type} dir={type === "text" && k !== "title" && k !== "description" ? "ltr" : undefined} value={st[k] ?? ""} onChange={(e) => set({ ...st, [k]: e.target.value })} {...extra} /></div>);
 
 /** A PMS: new, or the one picked — its WBS opens from here. */
-function PmsForm({ p = null, init = null, labels, calendars = [], post, may = true, close = null, askRemove = null }) {
+function PmsForm({ p = null, init = null, labels, calendars = [], post, may = true, canRemove = may, close = null, askRemove = null }) {
   const { t } = usePrefs();
   const { fmt } = useEpsFmt();
   const [pf, setPf] = useState(() => init || { id: p.id, code: p.code, title: p.title, pmsType: p.pms_type || "", description: p.description || "", registeredOn: p.registered_on || "",
@@ -228,15 +305,17 @@ function PmsForm({ p = null, init = null, labels, calendars = [], post, may = tr
           {F("budgetPlan", t("ep.bd.rootBudget"), "text", { inputMode: "decimal" })}{F("budgetActual", t("ep.d.budgetActual"), "text", { inputMode: "decimal" })}
         </div>
         <p className="sm muted">{t("ep.bd.spans", { plan: fmt(span(pf.planStart, pf.planEnd)), actual: fmt(span(pf.actualStart, pf.actualEnd)) })}</p>
-        {may && <p className="row" style={{ gap: 6 }}><button className="btn" type="submit">{t("ep.save")}</button>
-          {close && <button className="btn ghost" type="button" onClick={close}>{t("ep.cancel")}</button>}
-          {p && <button className="btn ghost danger" type="button" data-pms-remove onClick={() => askRemove(p)}>{t("ep.remove")}</button>}</p>}
       </fieldset>
+      <p className="row" style={{ gap: 6 }}>
+        {may && <button className="btn" type="submit">{t("ep.save")}</button>}
+        {close && <button className="btn ghost" type="button" onClick={close}>{t("ep.cancel")}</button>}
+        {p && canRemove && <button className="btn ghost danger" type="button" data-pms-remove onClick={() => askRemove(p)}>{t("ep.remove")}</button>}
+      </p>
     </form>);
 }
 
 /** A version picked: its schedule's fields, master plan or not, and its planning and activities a click away. */
-function VersionForm({ v, p, calendars = [], post, may, askRemove }) {
+function VersionForm({ v, p, calendars = [], post, may, canRemove = may, askRemove }) {
   const { t } = usePrefs();
   const [vf, setVf] = useState({ id: v.id, pmsId: p.id, code: v.code, title: v.title, description: v.description || "", registeredOn: v.registered_on || "",
     startOn: v.start_on || "", endOn: v.end_on || "", budgetPlan: v.budget_plan ?? "", budgetActual: v.budget_actual ?? "" });
@@ -257,9 +336,11 @@ function VersionForm({ v, p, calendars = [], post, may, askRemove }) {
         </div>
         <label className="sm" title={t("ep.bd.masterTip")} data-master-toggle>
           <input type="checkbox" checked={!!v.master} onChange={(e) => post({ kind: "version-master", id: v.id, master: e.target.checked }, () => (e.target.checked ? t("ep.bd.masterSet", { code: v.code, pms: p.code }) : t("ep.bd.masterOff", { code: v.code })))} /> Master plan</label>
-        {may && <p className="row" style={{ gap: 6 }}><button className="btn" type="submit">{t("ep.save")}</button>
-          <button className="btn ghost danger" type="button" data-version-remove onClick={askRemove}>{t("ep.remove")}</button></p>}
       </fieldset>
+      <p className="row" style={{ gap: 6 }}>
+        {may && <button className="btn" type="submit">{t("ep.save")}</button>}
+        {canRemove && <button className="btn ghost danger" type="button" data-version-remove onClick={askRemove}>{t("ep.remove")}</button>}
+      </p>
     </form>);
 }
 
@@ -375,6 +456,74 @@ function ImportPlan({ data, imp, setImp, projectId, contractId, call, done, fail
  * and WBS; without it only an empty one goes. What still stops a PMS (a
  * control account on its WBS) is said, and OK stays shut.
  */
+function PastePmsModal({ source, onClose, onPaste }) {
+  const { t } = usePrefs();
+  const [code, setCode] = useState(`${source.code.slice(0, 15)}-C1`);
+  const [title, setTitle] = useState(t("ep.cp.copySuffix", { title: source.title }));
+  const [copyWbs, setCopyWbs] = useState(true);
+  const [copyActivities, setCopyActivities] = useState(false);
+  const [copyDailyReports, setCopyDailyReports] = useState(false);
+  const [copyPlan, setCopyPlan] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const toggleWbs = (checked) => {
+    setCopyWbs(checked);
+    if (!checked) {
+      setCopyActivities(false);
+      setCopyDailyReports(false);
+      setCopyPlan(false);
+    }
+  };
+  const toggleActivities = (checked) => {
+    setCopyActivities(checked);
+    if (!checked) setCopyPlan(false);
+  };
+
+  return (
+    <div className="p6-modal" role="dialog" aria-label={t("ep.cp.modalAria")} data-paste-pms-modal onClick={onClose}>
+      <form className="card" style={{ maxWidth: 480 }} onClick={(e) => e.stopPropagation()} onSubmit={async (e) => {
+        e.preventDefault();
+        setBusy(true);
+        try {
+          await onPaste({ code, title, copyWbs, copyActivities, copyDailyReports, copyPlan });
+        } finally {
+          setBusy(false);
+        }
+      }}>
+        <h2>{t("ep.cp.modalTitle", { code: source.code })}</h2>
+        <div className="grid2">
+          <div className="field">
+            <label htmlFor="cp-code">{t("ep.cp.newCode")}</label>
+            <input id="cp-code" dir="ltr" required value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} />
+          </div>
+          <div className="field">
+            <label htmlFor="cp-title">{t("ep.cp.newTitle")}</label>
+            <input id="cp-title" required value={title} onChange={(e) => setTitle(e.target.value)} />
+          </div>
+        </div>
+        <div style={{ display: "grid", gap: 8, marginBlock: 12 }}>
+          <label className="sm">
+            <input type="checkbox" checked={copyWbs} onChange={(e) => toggleWbs(e.target.checked)} /> {t("ep.cp.copyWbs")}
+          </label>
+          <label className="sm" style={{ opacity: copyWbs ? 1 : 0.55 }}>
+            <input type="checkbox" disabled={!copyWbs} checked={copyActivities} onChange={(e) => toggleActivities(e.target.checked)} /> {t("ep.cp.copyActs")}
+          </label>
+          <label className="sm" style={{ opacity: copyWbs ? 1 : 0.55 }}>
+            <input type="checkbox" disabled={!copyWbs} checked={copyDailyReports} onChange={(e) => setCopyDailyReports(e.target.checked)} /> {t("ep.cp.copyDaily")}
+          </label>
+          <label className="sm" style={{ opacity: copyActivities ? 1 : 0.55 }}>
+            <input type="checkbox" disabled={!copyActivities} checked={copyPlan} onChange={(e) => setCopyPlan(e.target.checked)} /> {t("ep.cp.copyPlan")}
+          </label>
+        </div>
+        <div className="row" style={{ gap: 8 }}>
+          <button className="btn" type="submit" disabled={busy}>{busy ? t("ep.cp.copying") : t("ep.cp.pasteBtn")}</button>
+          <button className="btn ghost" type="button" onClick={onClose}>{t("ep.cp.cancel")}</button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
 function RemoveAsk({ items, close }) {
   const { t } = usePrefs();
   const [all, setAll] = useState(false);

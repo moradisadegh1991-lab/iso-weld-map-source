@@ -1,0 +1,620 @@
+"use client";
+import { useState } from "react";
+import Link from "next/link";
+import { usePlatform, useProjectData } from "../../lib/client/platform.mjs";
+import { usePrefs } from "../../lib/client/prefs.mjs";
+import { Workflow, Actions, History } from "../reports/WorkflowPanel";
+import ChangeRequestHistoryTable from "../eps/ChangeRequestHistoryTable";
+
+function HeaderFieldInput({ f, value, onChange, history = [], idPrefix }) {
+  const opts = [...new Set([...(f.options || []), ...(history || [])].filter(Boolean))];
+  const id = `${idPrefix}-${f.key}`;
+  if (f.type === "select" || f.type === "listbox") {
+    return (
+      <select id={id} required={!!f.required} value={value ?? ""} onChange={(e) => onChange(e.target.value)}>
+        <option value="">— انتخاب —</option>
+        {opts.map((o) => <option key={o} value={o}>{o}</option>)}
+      </select>
+    );
+  }
+  if (f.type === "combobox") {
+    const dlId = `${id}-list`;
+    return (
+      <>
+        <input id={id} list={dlId} required={!!f.required} value={value ?? ""} onChange={(e) => onChange(e.target.value)} placeholder="انتخاب یا تایپ…" />
+        <datalist id={dlId}>
+          {opts.map((o) => <option key={o} value={o} />)}
+        </datalist>
+      </>
+    );
+  }
+  if (f.type === "check") {
+    return <input id={id} type="checkbox" checked={!!value} onChange={(e) => onChange(e.target.checked)} />;
+  }
+  return (
+    <input
+      id={id}
+      type={f.type === "date" ? "date" : "text"}
+      dir={f.type === "number" || f.type === "date" ? "ltr" : undefined}
+      inputMode={f.type === "number" ? "decimal" : undefined}
+      required={!!f.required}
+      value={value ?? ""}
+      onChange={(e) => onChange(e.target.value)}
+    />
+  );
+}
+
+/**
+ * Panel opened when clicking «ایجاد درخواست» on a workflow:
+ * lists the workflow's requests with Create / Edit / Delete and builds
+ * dynamic inputs from the workflow's `headerFields`.
+ */
+export function WorkflowRequestManager({
+  workflow,
+  requests = [],
+  projectId,
+  contractId,
+  onClose,
+  onRefresh,
+  onSelectRequest,
+}) {
+  const { call } = usePlatform();
+  const { date } = usePrefs();
+  const [editing, setEditing] = useState(null); // null = new mode when formOpen
+  const [formOpen, setFormOpen] = useState(true);
+  const [title, setTitle] = useState("");
+  const [reportDate, setReportDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [header, setHeader] = useState({});
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState(null);
+  const [ok, setOk] = useState(null);
+
+  const wfRequests = requests.filter((r) => r.workflowId === workflow.id);
+
+  const startNew = () => {
+    setEditing(null);
+    setTitle("");
+    setReportDate(new Date().toISOString().slice(0, 10));
+    setHeader({});
+    setFormOpen(true);
+    setMsg(null);
+    setOk(null);
+  };
+
+  const startEdit = async (req) => {
+    setMsg(null);
+    setOk(null);
+    try {
+      const detail = await call(`/api/desk?projectId=${projectId}&id=${req.id}`);
+      setEditing(req);
+      setTitle(req.title || "");
+      setReportDate(String(req.reportDate || "").slice(0, 10));
+      setHeader(detail.headerValues || {});
+      setFormOpen(true);
+    } catch (e) {
+      setMsg(e.message);
+    }
+  };
+
+  const removeReq = async (req) => {
+    const reason = window.prompt(`دلیل حذف (لغو) درخواست ${req.reportNo}:`, "حذف درخواست");
+    if (reason === null) return;
+    setBusy(true);
+    setMsg(null);
+    setOk(null);
+    try {
+      await call("/api/desk", {
+        method: "POST",
+        body: JSON.stringify({ projectId, kind: "delete-request", reportId: req.id, comment: reason }),
+      });
+      setOk(`درخواست ${req.reportNo} لغو شد.`);
+      onRefresh();
+    } catch (e) {
+      setMsg(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submitForm = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    setMsg(null);
+    setOk(null);
+    try {
+      if (editing) {
+        await call("/api/desk", {
+          method: "POST",
+          body: JSON.stringify({ projectId, kind: "edit-request", reportId: editing.id, title, header }),
+        });
+        setOk(`درخواست ${editing.reportNo} ویرایش شد.`);
+        setEditing(null);
+        setFormOpen(false);
+      } else {
+        const res = await call("/api/desk", {
+          method: "POST",
+          body: JSON.stringify({
+            projectId,
+            contractId: contractId || null,
+            kind: "create-request",
+            workflowId: workflow.id,
+            title,
+            reportDate,
+            header,
+          }),
+        });
+        setOk(`درخواست ${res.row?.report_no || ""} ایجاد شد.`);
+        setTitle("");
+        setHeader({});
+        if (res.row?.id) onSelectRequest?.(res.row.id);
+      }
+      onRefresh();
+    } catch (e2) {
+      setMsg(e2.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="card" data-workflow-request-manager={workflow.id} style={{ border: "1px solid var(--cy)" }}>
+      <div className="row" style={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+        <h2 style={{ margin: 0 }}>
+          درخواست‌های گردش کار: {workflow.name} {workflow.code ? <span className="mono sm muted">({workflow.code})</span> : null}
+        </h2>
+        <div className="row" style={{ gap: 6 }}>
+          {workflow.canCreate && <button type="button" className="btn sm" onClick={startNew}>+ درخواست جدید</button>}
+          <button type="button" className="btn ghost sm" onClick={onClose}>بستن</button>
+        </div>
+      </div>
+
+      {msg && <p className="err" role="alert">{msg}</p>}
+      {ok && <p className="okmsg" role="status">{ok}</p>}
+
+      {formOpen && (editing || workflow.canCreate) && (
+        <form onSubmit={submitForm} style={{ marginTop: 10, padding: 10, background: "var(--panel)", borderRadius: 6, border: "1px solid var(--rule)" }}>
+          <h3 style={{ marginTop: 0 }}>{editing ? `ویرایش درخواست ${editing.reportNo}` : "ایجاد درخواست جدید"}</h3>
+          <div className="grid2">
+            <div className="field">
+              <label htmlFor="wfr-title">عنوان درخواست</label>
+              <input id="wfr-title" required value={title} onChange={(e) => setTitle(e.target.value)} placeholder={`مثلاً: درخواست تغییرات ${workflow.name}`} />
+            </div>
+            {!editing && (
+              <div className="field">
+                <label htmlFor="wfr-date">تاریخ درخواست</label>
+                <input id="wfr-date" type="date" required value={reportDate} onChange={(e) => setReportDate(e.target.value)} />
+              </div>
+            )}
+            {(workflow.headerFields || []).map((f) => (
+              <div className="field" key={f.key}>
+                <label htmlFor={`wfr-h-${f.key}`}>{f.label}{f.required ? " *" : ""}</label>
+                <HeaderFieldInput
+                  f={f}
+                  value={header[f.key]}
+                  onChange={(val) => setHeader((prev) => ({ ...prev, [f.key]: val }))}
+                  history={workflow.fieldHistory?.[f.key] || []}
+                  idPrefix="wfr-h"
+                />
+              </div>
+            ))}
+          </div>
+          <div className="row" style={{ gap: 8, marginTop: 8 }}>
+            <button type="submit" className="btn sm" disabled={busy}>{editing ? "ذخیرهٔ تغییرات" : "ثبت درخواست"}</button>
+            <button type="button" className="btn ghost sm" onClick={() => { setFormOpen(false); setEditing(null); }}>انصراف</button>
+          </div>
+        </form>
+      )}
+
+      <div className="tablewrap" style={{ marginTop: 10 }}>
+        <table className="dtable sm">
+          <thead>
+            <tr>
+              <th>شماره</th>
+              <th>عنوان</th>
+              <th>تاریخ</th>
+              <th>مرحله</th>
+              <th>وضعیت</th>
+              <th>عملیات</th>
+            </tr>
+          </thead>
+          <tbody>
+            {wfRequests.length === 0 ? (
+              <tr><td colSpan={6} className="muted">درخواستی برای این گردش کار ثبت نشده است.</td></tr>
+            ) : (
+              wfRequests.map((r) => (
+                <tr key={r.id}>
+                  <td className="mono">{r.reportNo}</td>
+                  <td><button type="button" className="linkbtn" onClick={() => onSelectRequest?.(r.id)}>{r.title || "—"}</button></td>
+                  <td className="mono">{date(r.reportDate)}</td>
+                  <td>{r.stageName || "—"}</td>
+                  <td><span className={`pill ${r.status === "approved" ? "ok" : r.status === "cancelled" ? "bad" : ""}`}>{r.status}</span></td>
+                  <td className="row" style={{ gap: 4, whiteSpace: "nowrap" }}>
+                    <button type="button" className="btn ghost sm" onClick={() => onSelectRequest?.(r.id)}>نمایش جزئیات</button>
+                    {r.editable && <button type="button" className="btn ghost sm" onClick={() => startEdit(r)}>ویرایش</button>}
+                    {(r.deletable || workflow.canDelete) && r.status === "open" && (
+                      <button type="button" className="btn ghost sm" style={{ color: "var(--bad)" }} onClick={() => removeReq(r)}>حذف</button>
+                    )}
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+/**
+ * Horizontal subforms rendered side-by-side when clicking a request row on /desk:
+ *  - Accessible form change subforms (with tree parents + inline edit + previous request history table)
+ *  - Photos subform
+ *  - Attachments subform
+ *  - Notes subform
+ *  - Signatures / Actions subform
+ *  - History subform
+ *  - Cover subform (if coverEnabled on workflow)
+ */
+export function RequestHorizontalSubforms({ request, onParentRefresh }) {
+  const { projectId, call } = usePlatform();
+  const { t, dateTime } = usePrefs();
+  const { data, error, reload } = useProjectData(
+    (id) => (request?.id ? `/api/desk?projectId=${id}&id=${request.id}` : null),
+    [request?.id]
+  );
+  const [msg, setMsg] = useState(null);
+  const [ok, setOk] = useState(null);
+  const [noteBody, setNoteBody] = useState("");
+  const [selectedEntityByForm, setSelectedEntityByForm] = useState({});
+  const [inlineEdit, setInlineEdit] = useState(null);
+  const [uploadState, setUploadState] = useState({ photoName: "", photoCaption: "", photoFile: null, fileName: "", fileObj: null, coverFile: null });
+
+  const postDesk = async (body, done) => {
+    setMsg(null);
+    setOk(null);
+    try {
+      const r = await call("/api/desk", { method: "POST", body: JSON.stringify({ projectId, reportId: request.id, ...body }) });
+      reload();
+      onParentRefresh?.();
+      if (done) setOk(typeof done === "function" ? done(r) : done);
+      return r;
+    } catch (e) {
+      setMsg(e.message);
+      return null;
+    }
+  };
+
+  const uploadKind = async (kind, fileObj, extra = {}) => {
+    if (!fileObj) return;
+    setMsg(null);
+    setOk(null);
+    const form = new FormData();
+    form.set("projectId", projectId);
+    form.set("reportId", request.id);
+    form.set("kind", kind);
+    for (const [k, v] of Object.entries(extra)) if (v) form.set(k, v);
+    form.set("file", fileObj);
+    const res = await fetch("/api/desk", { method: "POST", body: form, credentials: "same-origin" });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) { setMsg(json.error || `خطای سرور (${res.status})`); return false; }
+    reload();
+    setOk("با موفقیت بارگذاری شد.");
+    return true;
+  };
+
+  const saveInlineItem = async (formKey, item) => {
+    setMsg(null);
+    setOk(null);
+    try {
+      if (formKey === "pms") {
+        await call("/api/eps", {
+          method: "POST",
+          body: JSON.stringify({
+            projectId,
+            kind: "pms",
+            id: item.entityId,
+            code: inlineEdit.code,
+            title: inlineEdit.title,
+            description: inlineEdit.description,
+            budgetPlan: inlineEdit.budgetPlan === "" ? null : inlineEdit.budgetPlan,
+            reportId: request.id,
+            requireRequest: true,
+          }),
+        });
+      } else if (formKey === "wbs") {
+        await call("/api/eps", {
+          method: "POST",
+          body: JSON.stringify({
+            projectId,
+            pmsId: item.pmsId,
+            kind: "node",
+            id: item.entityId,
+            parentId: item.parentId || null,
+            code: inlineEdit.code,
+            name: inlineEdit.title,
+            wf: inlineEdit.wf === "" ? null : inlineEdit.wf,
+            description: inlineEdit.description,
+            reportId: request.id,
+            requireRequest: true,
+          }),
+        });
+      } else if (formKey === "activity") {
+        await call("/api/eps", {
+          method: "POST",
+          body: JSON.stringify({
+            projectId,
+            kind: "activity",
+            id: item.entityId,
+            nodeId: item.parentId,
+            code: inlineEdit.code,
+            name: inlineEdit.title,
+            wf: inlineEdit.wf === "" ? null : inlineEdit.wf,
+            description: inlineEdit.description,
+            reportId: request.id,
+            requireRequest: true,
+          }),
+        });
+      }
+      setInlineEdit(null);
+      setOk("ردیف با موفقیت ویرایش شد.");
+      reload();
+    } catch (e) {
+      setMsg(e.message);
+    }
+  };
+
+  if (error) return <p className="err" role="alert">{error}</p>;
+  if (!data) return <p className="muted">{t("common.loading")}</p>;
+
+  const photos = (data.files || []).filter((f) => f.kind === "photo");
+  const files = (data.files || []).filter((f) => f.kind === "file");
+  const cover = (data.files || []).find((f) => f.kind === "cover") || null;
+  const fileUrl = (fid) => `/api/desk?projectId=${projectId}&file=${fid}`;
+  const ACTION_FA = { create: "ایجاد", update: "ویرایش", delete: "حذف" };
+
+  return (
+    <div style={{ marginTop: 12 }} data-desk-horizontal-subforms>
+      {msg && <p className="err" role="alert">{msg}</p>}
+      {ok && <p className="okmsg" role="status">{ok}</p>}
+      {(data.headerFields || []).length > 0 && (
+        <div className="card" style={{ marginBottom: 8 }}>
+          <h3 style={{ marginTop: 0 }}>سربرگ درخواست {data.report?.reportNo}</h3>
+          <div className="row" style={{ gap: 16, flexWrap: "wrap" }}>
+            {data.headerFields.map((hf) => (
+              <span key={hf.key} className="sm">
+                <span className="muted">{hf.label}: </span>
+                <b>{data.headerValues?.[hf.key] == null || data.headerValues?.[hf.key] === "" ? "—" : String(data.headerValues[hf.key])}</b>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="hstrip" data-desk-subforms>
+        {/* Accessible form change subforms */}
+        {(data.accessibleForms || []).map((fm) => {
+          const items = data.formChanges?.[fm.formKey]?.items
+            || (fm.formKey === "pms" ? data.formChanges?.version?.items : null)
+            || [];
+          const pickedEntityId = selectedEntityByForm[fm.formKey] || items[0]?.entityId || null;
+          return (
+            <div key={fm.formKey} className="card hstrip-card wide" data-desk-form-subform={fm.formKey}>
+              <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+                <h3 style={{ margin: 0 }}>{fm.label}</h3>
+                <Link href={fm.href} className="btn ghost sm">باز کردن فرم</Link>
+              </div>
+              {items.length === 0 ? (
+                <p className="empty-note sm">تغییری در این درخواست برای این فرم ثبت نشده است.</p>
+              ) : (
+                <div className="tablewrap" style={{ marginTop: 6 }}>
+                  <table className="dtable sm">
+                    <thead>
+                      <tr>
+                        <th>عملیات</th>
+                        <th>مسیر والد / ردیف</th>
+                        <th>مقدار تغییر</th>
+                        <th>مرحله</th>
+                        {data.editable && <th />}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {items.map((it) => {
+                        const label = it.afterData?.code || it.beforeData?.code || it.afterData?.name || it.beforeData?.name || it.afterData?.title || it.beforeData?.title || it.entityId.slice(0, 8);
+                        const titleVal = it.afterData?.name || it.afterData?.title || it.beforeData?.name || it.beforeData?.title || "";
+                        const isEditingThis = inlineEdit?.id === it.id;
+                        return (
+                          <tr key={it.id} className={pickedEntityId === it.entityId ? "sel" : ""}
+                            onClick={() => setSelectedEntityByForm((prev) => ({ ...prev, [fm.formKey]: it.entityId }))}>
+                            <td><span className="pill">{ACTION_FA[it.action] || it.action}</span></td>
+                            <td>
+                              {it.parentChain?.length > 0 && (
+                                <div className="sm muted">
+                                  {it.parentChain.map((p) => `${p.code} ${p.name}`).join(" › ")}
+                                </div>
+                              )}
+                              <b>{label}</b> {titleVal && titleVal !== label ? `— ${titleVal}` : ""}
+                            </td>
+                            <td style={it.stageColor ? { color: it.stageColor } : undefined}>{it.summaryValue || "—"}</td>
+                            <td className="sm">{it.stageName || `#${it.stageSeq}`}</td>
+                            {data.editable && (
+                              <td>
+                                {["pms", "wbs", "activity"].includes(fm.formKey) && it.action !== "delete" && !isEditingThis && (
+                                  <button type="button" className="btn ghost sm" onClick={(e) => {
+                                    e.stopPropagation();
+                                    const src = it.afterData || it.beforeData || {};
+                                    setInlineEdit({
+                                      id: it.id,
+                                      code: src.code || "",
+                                      title: src.title || src.name || "",
+                                      wf: src.wf ?? "",
+                                      budgetPlan: src.budget_plan ?? "",
+                                      description: src.description || "",
+                                    });
+                                  }}>ویرایش</button>
+                                )}
+                                {isEditingThis && (
+                                  <div className="row" style={{ gap: 4, flexWrap: "wrap" }} onClick={(e) => e.stopPropagation()}>
+                                    <input style={{ width: 90 }} value={inlineEdit.title} onChange={(e) => setInlineEdit({ ...inlineEdit, title: e.target.value })} />
+                                    <button type="button" className="btn sm" onClick={() => saveInlineItem(fm.formKey, it)}>ذخیره</button>
+                                    <button type="button" className="btn ghost sm" onClick={() => setInlineEdit(null)}>لغو</button>
+                                  </div>
+                                )}
+                              </td>
+                            )}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              <div style={{ marginTop: 10, paddingTop: 8, borderTop: "1px solid var(--rule)" }}>
+                <ChangeRequestHistoryTable
+                  projectId={projectId}
+                  formKey={fm.formKey}
+                  entityId={pickedEntityId}
+                  title="تاریخچهٔ درخواست‌های قبلی"
+                  emptyText="سابقهٔ درخواست قبلی برای این ردیف ثبت نشده است."
+                />
+              </div>
+            </div>
+          );
+        })}
+
+        {/* Photos subform */}
+        <div className="card hstrip-card" data-desk-subform-photos>
+          <h3 style={{ marginTop: 0 }}>عکس‌ها ({photos.length})</h3>
+          {data.editable && (
+            <form className="row" style={{ gap: 6, flexWrap: "wrap", alignItems: "end", marginBottom: 8 }}
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (await uploadKind("photo", uploadState.photoFile, { name: uploadState.photoName, caption: uploadState.photoCaption })) {
+                  setUploadState((s) => ({ ...s, photoName: "", photoCaption: "", photoFile: null }));
+                  e.target.reset();
+                }
+              }}>
+              <input type="file" accept="image/png,image/jpeg,image/webp" required
+                onChange={(e) => setUploadState((s) => ({ ...s, photoFile: e.target.files?.[0] || null }))} />
+              <input placeholder="عنوان عکس" value={uploadState.photoName}
+                onChange={(e) => setUploadState((s) => ({ ...s, photoName: e.target.value }))} />
+              <input placeholder="توضیح" value={uploadState.photoCaption}
+                onChange={(e) => setUploadState((s) => ({ ...s, photoCaption: e.target.value }))} />
+              <button type="submit" className="btn sm">الصاق عکس</button>
+            </form>
+          )}
+          {photos.length === 0 ? <p className="empty-note sm">عکسی پیوست نشده است.</p> : (
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(130px,1fr))", gap: 8 }}>
+              {photos.map((ph) => (
+                <figure key={ph.id} style={{ margin: 0 }}>
+                  <img src={fileUrl(ph.id)} alt={ph.caption || ph.name} style={{ width: "100%", height: 100, objectFit: "cover", borderRadius: 6 }} />
+                  <figcaption className="sm">
+                    <div>{ph.caption || ph.name}</div>
+                    {data.editable && (
+                      <button type="button" className="btn ghost sm" onClick={() => postDesk({ kind: "file-remove", fileId: ph.id }, "عکس حذف شد.")}>حذف</button>
+                    )}
+                  </figcaption>
+                </figure>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Attachments subform */}
+        <div className="card hstrip-card" data-desk-subform-files>
+          <h3 style={{ marginTop: 0 }}>پیوست‌ها ({files.length})</h3>
+          {data.editable && (
+            <form className="row" style={{ gap: 6, flexWrap: "wrap", alignItems: "end", marginBottom: 8 }}
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (await uploadKind("file", uploadState.fileObj, { name: uploadState.fileName })) {
+                  setUploadState((s) => ({ ...s, fileName: "", fileObj: null }));
+                  e.target.reset();
+                }
+              }}>
+              <input type="file" required onChange={(e) => setUploadState((s) => ({ ...s, fileObj: e.target.files?.[0] || null }))} />
+              <input placeholder="نام مستند" value={uploadState.fileName}
+                onChange={(e) => setUploadState((s) => ({ ...s, fileName: e.target.value }))} />
+              <button type="submit" className="btn sm">پیوست مستند</button>
+            </form>
+          )}
+          {files.length === 0 ? <p className="empty-note sm">مستنداتی پیوست نشده است.</p> : (
+            <ul className="sm" style={{ paddingInlineStart: 18 }}>
+              {files.map((f) => (
+                <li key={f.id}>
+                  <a href={fileUrl(f.id)}>{f.name}</a>{" "}
+                  <span className="muted mono">({Math.ceil((f.byte_size || 0) / 1024)} KB)</span>
+                  {data.editable && (
+                    <button type="button" className="btn ghost sm" style={{ marginInlineStart: 6 }}
+                      onClick={() => postDesk({ kind: "file-remove", fileId: f.id }, "پیوست حذف شد.")}>حذف</button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+
+        {/* Notes subform */}
+        <div className="card hstrip-card" data-desk-subform-notes>
+          <h3 style={{ marginTop: 0 }}>توضیحات ({(data.notes || []).length})</h3>
+          <form className="row" style={{ gap: 6, marginBottom: 8 }}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (await postDesk({ kind: "add-note", body: noteBody }, "توضیح ثبت شد.")) setNoteBody("");
+            }}>
+            <input required placeholder="توضیح جدید…" value={noteBody} onChange={(e) => setNoteBody(e.target.value)} style={{ flex: 1 }} />
+            <button type="submit" className="btn sm">ثبت</button>
+          </form>
+          {(data.notes || []).length === 0 ? <p className="empty-note sm">توضیحی ثبت نشده است.</p> : (
+            <ul className="sm" style={{ paddingInlineStart: 18 }}>
+              {data.notes.map((n) => (
+                <li key={n.id}>
+                  <b>{n.created_name || "—"}</b> <span className="muted mono">({dateTime(n.created_at)})</span>: {n.body}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+
+        {/* Signatures / Actions subform */}
+        <div className="card hstrip-card wide" data-desk-subform-signatures>
+          <h3 style={{ marginTop: 0 }}>امضاء و اقدامات گردش کار</h3>
+          <Workflow v={data.workflowView || data} />
+          <Actions v={data.workflowView || data} users={data.users || []} post={postDesk} />
+        </div>
+
+        {/* History subform */}
+        <div className="card hstrip-card wide" data-desk-subform-history>
+          <History v={data.workflowView || data} />
+        </div>
+
+        {/* Cover subform (if enabled on workflow) */}
+        {data.coverEnabled && (
+          <div className="card hstrip-card" data-desk-subform-cover>
+            <h3 style={{ marginTop: 0 }}>کاور صفحه (Cover)</h3>
+            {cover ? (
+              <div style={{ marginBottom: 8 }}>
+                <img src={fileUrl(cover.id)} alt="Cover" style={{ width: "100%", maxHeight: 200, objectFit: "cover", borderRadius: 8 }} />
+              </div>
+            ) : (
+              <p className="empty-note sm">تصویر کاوری ثبت نشده است.</p>
+            )}
+            {data.editable && (
+              <form className="row" style={{ gap: 6, flexWrap: "wrap", alignItems: "end" }}
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (await uploadKind("cover", uploadState.coverFile, { name: "cover" })) {
+                    setUploadState((s) => ({ ...s, coverFile: null }));
+                    e.target.reset();
+                  }
+                }}>
+                <input type="file" accept="image/png,image/jpeg,image/webp" required
+                  onChange={(e) => setUploadState((s) => ({ ...s, coverFile: e.target.files?.[0] || null }))} />
+                <button type="submit" className="btn sm">{cover ? "تغییر عکس کاور" : "بارگذاری عکس کاور"}</button>
+              </form>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

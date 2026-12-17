@@ -170,7 +170,7 @@ function Designer({ companies, f, setF, L, sections, save, busy, admin, contract
         {L.sources.claims} — ردیف‌های گزارش هر روز از کارهایی پر می‌شود که نمایندهٔ کارفرما همان روز در این بخش تأیید کرده است</label>
       {f.source === "claims" && f.columns.every((c) => !c.bind) && (
         <p><button className="btn ghost sm" type="button" onClick={() => setF({ ...f, columns: WORK_COLUMNS })}>ستون‌های پیشنهادی برای کار تحویل‌گرفته</button></p>)}
-      <h3>فیلدهای سربرگ <span className="sm muted">(یک بار در هر گزارش، مثل محدوده، شمارهٔ صورتجلسه، نمایندهٔ پیمانکار)</span></h3>
+      <h3>فیلدهای سربرگ <span className="sm muted">(یک بار در هر گزارش، مثل محدوده، شمارهٔ صورتجلسه، نمایندهٔ پیمانکار — همچنین قابل تعریف در <Link href="/report-setup">تنظیم گردش کار</Link>)</span></h3>
       <FieldRows list={f.header} set={(header) => setF({ ...f, header })} L={L} kind="header" />
       <h3 style={{ marginTop: 12 }}>ستون‌های جدول <span className="sm muted">(هر ردیف یک کار تحویل‌شده)</span></h3>
       <FieldRows list={f.columns} set={(columns) => setF({ ...f, columns })} L={L} kind="column" source={f.source === "claims"} />

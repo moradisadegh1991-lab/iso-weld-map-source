@@ -10,6 +10,7 @@ import { can } from "../../lib/authz.mjs";
 import { usePrefs } from "../../lib/client/prefs.mjs";
 import { localizeNav } from "../../lib/i18n/nav.mjs";
 import SignIn from "./SignIn";
+import ErrorBoundary from "./ErrorBoundary";
 
 /**
  * The frame every page sits in.
@@ -98,9 +99,12 @@ function Frame({ p, pathname, children }) {
     return () => window.removeEventListener("keydown", k);
   }, [rail]);
 
-  const planningHeader = /^\/eps\/(wbs|activities|planning(?:\/preview)?|progress(?:\/(?:preview|days))?)\/?$/.test(pathname);
-  const membership = { role: p.role, areas: p.project?.areas || [], tiles: p.project?.contractTiles?.[p.contractId] ?? p.project?.tiles ?? [], party: p.project?.inspection_party || null };
-  const forms = p.project?.forms || [];
+  const planningHeader = /^\/eps\/(wbs(?:\/preview)?|activities(?:\/preview)?|planning(?:\/preview)?|progress(?:\/(?:preview|days))?)\/?$/.test(pathname);
+  const areas = Array.isArray(p.project?.areas) ? p.project.areas : [];
+  const rawTiles = p.project?.contractTiles?.[p.contractId] ?? p.project?.tiles ?? [];
+  const membership = { role: p.role, areas, tiles: Array.isArray(rawTiles) ? rawTiles : [], party: p.project?.inspection_party || null };
+  const forms = Array.isArray(p.project?.forms) ? p.project.forms : [];
+  const projects = Array.isArray(p.projects) ? p.projects : [];
   const nav = localizeNav(navigationFor(membership, can, { forms: formsForContract(forms, p.contractId) }), lang);
   const tab = activeTab(pathname, forms);
   const here = tab && { ...tab, title: nav.flatMap((g) => g.items.flatMap((s) => s.tabs)).find((x) => x.href === tab.href)?.title || tab.title };
@@ -127,7 +131,6 @@ function Frame({ p, pathname, children }) {
   const name = p.user?.displayName || p.user?.email || "";
   const initials = name.trim().charAt(0).toUpperCase() || "?";
   const groupOf = nav.find((g) => g.items.some((i) => i.key === here?.section));
-  const areas = p.project?.areas || [];
 
   return (
     <div className={`shell ${rail ? "rail" : ""} ${drawer ? "drawer" : ""}`}>
@@ -138,7 +141,7 @@ function Frame({ p, pathname, children }) {
           {["fa", "en", "ar"].map((code) => <button type="button" key={code} lang={code}
             aria-pressed={lang === code} onClick={() => setPref("lang", code)}>{code}</button>)}
         </div>}
-        {p.projects.length > 0 ? <ContractPicker p={p} /> : <span className="crumb">{t("shell.noProjects")}</span>}
+        {projects.length > 0 ? <ContractPicker p={p} projects={projects} /> : <span className="crumb">{t("shell.noProjects")}</span>}
         {planningHeader && <div id="pms-header-selectors" />}
         {section && !planningHeader && <span className="crumb">{groupOf ? `${groupOf.label} ›` : ""} {section.tabs.length > 1 ? `${section.title} ›` : ""} <b style={{ color: "var(--ink)", fontWeight: 500 }}>{here.title}</b></span>}
         <span className="grow" />
@@ -246,7 +249,7 @@ function Frame({ p, pathname, children }) {
             || e.target.closest(".tk, .p6, [role=dialog]")) return;
           const current = e.target.closest("tbody tr") || activeRow.current;
           if (!current?.isConnected || !plainRow(current)) return;
-          const rows = [...current.parentElement.rows].filter(plainRow);
+          const rows = current.parentElement?.rows ? [...current.parentElement.rows].filter(plainRow) : [];
           const next = rows[rows.indexOf(current) + direction];
           e.preventDefault();
           if (next) {
@@ -255,7 +258,7 @@ function Frame({ p, pathname, children }) {
           }
         }}>
         {section && section.tabs.length > 1 && <SectionTabs section={section} here={here} />}
-        {children}
+        <ErrorBoundary resetKey={pathname}>{children}</ErrorBoundary>
       </main>
     </div>
   );
@@ -275,21 +278,22 @@ function deleteRowSelection(row) {
  * they are assigned to). Picking a contract opens its project too; «کل پروژه»
  * is the project with no contract picked, for the project-wide sections.
  */
-function ContractPicker({ p }) {
+function ContractPicker({ p, projects }) {
   const { t } = usePrefs();
+  const list = Array.isArray(projects) ? projects : (Array.isArray(p.projects) ? p.projects : []);
   const value = p.contractId ? `c:${p.contractId}` : `p:${p.projectId}`;
   const pick = (v) => {
     const [kind, id] = v.split(":");
     if (kind === "p") return p.setContract(id, "");
-    const proj = p.projects.find((x) => (x.contracts || []).some((c) => c.id === id));
+    const proj = list.find((x) => (Array.isArray(x?.contracts) ? x.contracts : []).some((c) => c.id === id));
     if (proj) p.setContract(proj.id, id);
   };
   return (
     <select value={value} onChange={(e) => pick(e.target.value)} aria-label={t("shell.contractPick")} title={t("shell.contractPickTitle")} style={{ maxWidth: 360 }}>
-      {p.projects.map((x) => (
+      {list.map((x) => (
         <optgroup key={x.id} label={`${x.code} — ${x.name}`}>
           <option value={`p:${x.id}`}>{x.code} — {t("shell.wholeProject")}</option>
-          {(x.contracts || []).map((c) => (
+          {(Array.isArray(x?.contracts) ? x.contracts : []).map((c) => (
             <option key={c.id} value={`c:${c.id}`}>{t("shell.contract", { no: c.contract_no, title: c.title })}{c.access && c.access !== "manage" ? ` (${t(`shell.access.${c.access}`)})` : ""}</option>))}
         </optgroup>))}
     </select>

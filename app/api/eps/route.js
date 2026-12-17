@@ -13,6 +13,7 @@ import { BUDGET_MODES, SEPARATORS } from "../../../lib/eps/wbs.mjs";
 import { PMS_TYPES } from "../../../lib/db/repos/eps.mjs";
 import { importPlan, convertLegacy, legacyImports } from "../../../lib/db/repos/eps-import.mjs";
 import { logEvent } from "../../../lib/db/repos/log.mjs";
+import { assertRequestWriteAccess, recordChange } from "../../../lib/db/repos/request-changes.mjs";
 
 /**
  * EPS, PMS versions, WBS and activity templates (lib/db/repos/eps.mjs).
@@ -48,6 +49,7 @@ async function contractOf(db, projectId, b) {
     case "calendar": case "calendar-remove": return b.contractId || null;
     case "pms": return b.id ? q(PMS, b.id) : b.contractId || null;
     case "pms-budget": case "pms-active": return q(PMS, b.id);
+    case "pms-copy": return q(PMS, b.sourcePmsId);
     case "version": return b.id ? q(VERSION, b.id) : q(PMS, b.pmsId);
     case "import-plan": return b.mode === "new" ? b.contractId || null : q(PMS, b.pmsId);
     case "convert-legacy": case "wf-fit": return q(PMS, b.pmsId);
@@ -64,6 +66,7 @@ function writeTargets(b) {
   const plan = [["pms", b.pmsId], ["version", b.versionId]];
   switch (b.kind) {
     case "pms": case "pms-budget": case "pms-active": return [["pms", b.id]];
+    case "pms-copy": return [["pms", b.sourcePmsId]];
     case "version": return [["version", b.id], ["pms", b.pmsId]];
     case "version-master": return [["version", b.id]];
     case "eps-move": return b.epsKind === "version"
@@ -181,6 +184,18 @@ export async function POST(request) {
         pms: () => eps.savePms(db, a),
         "pms-budget": () => eps.savePmsBudget(db, a),
         "pms-active": () => eps.setPmsActive(db, a),
+        "pms-copy": () => eps.copyPms(db, {
+          projectId,
+          contractId: a.contractId,
+          sourcePmsId: b.sourcePmsId,
+          code: b.code || null,
+          title: b.title || null,
+          copyWbs: b.copyWbs === true || b.copyWbs === "true",
+          copyActivities: b.copyActivities === true || b.copyActivities === "true",
+          copyDailyReports: b.copyDailyReports === true || b.copyDailyReports === "true",
+          copyPlan: b.copyPlan === true || b.copyPlan === "true",
+          userId: user.id,
+        }),
         version: () => eps.saveVersion(db, a),
         "version-master": () => eps.setMaster(db, a),
         "eps-move": () => eps.moveEps(db, { ...a, kind: b.epsKind }),
@@ -215,7 +230,83 @@ export async function POST(request) {
         "convert-legacy": () => convertLegacy(db, { ...a, versionCode: b.versionCode }),
       }[kind];
       if (!run) return Response.json({ error: `unknown kind: ${kind}` }, { status: 400 });
-      return Response.json({ ok: true, row: (await run()) ?? null });
+
+      const TRACKED = {
+        pms: { formKey: "pms", action: b.id ? "update" : "create" },
+        "pms-budget": { formKey: "pms", action: "update" },
+        "pms-active": { formKey: "pms", action: "update" },
+        "pms-copy": { formKey: "pms", action: "create" },
+        version: { formKey: "version", action: b.id ? "update" : "create" },
+        "version-master": { formKey: "version", action: "update" },
+        "eps-remove": { formKey: b.epsKind === "version" ? "version" : "pms", action: "delete" },
+        node: { formKey: "wbs", action: b.id ? "update" : "create" },
+        "node-move": { formKey: "wbs", action: "update" },
+        "node-copy": { formKey: "wbs", action: "create" },
+        "node-remove": { formKey: "wbs", action: "delete" },
+        attach: { formKey: "activity", action: "create" },
+        activity: { formKey: "activity", action: b.id ? "update" : "create" },
+        "activity-remove": { formKey: "activity", action: "delete" },
+      };
+      const metaTrack = TRACKED[kind] || null;
+      const wantsRequest = !!(b.reportId || b.requireRequest === true || b.requireRequest === "true");
+      let reqCtx = null;
+      let beforeData = null;
+      if (wantsRequest && metaTrack) {
+        const accessFormKey = metaTrack.formKey === "version" ? "pms" : metaTrack.formKey;
+        reqCtx = await assertRequestWriteAccess(db, {
+          projectId,
+          contractId: a.contractId || null,
+          userId: user.id,
+          reportId: b.reportId || null,
+          formKey: accessFormKey,
+          action: metaTrack.action,
+        });
+        if (metaTrack.action !== "create") {
+          if (metaTrack.formKey === "pms" && b.id) {
+            beforeData = (await db.query("SELECT * FROM eps_pms WHERE id = $1 AND project_id = $2", [b.id, projectId])).rows[0] || null;
+          } else if (metaTrack.formKey === "version" && b.id) {
+            beforeData = (await db.query("SELECT * FROM eps_version WHERE id = $1 AND project_id = $2", [b.id, projectId])).rows[0] || null;
+          } else if (metaTrack.formKey === "wbs" && b.id) {
+            beforeData = (await db.query("SELECT * FROM wbs_node WHERE id = $1 AND project_id = $2", [b.id, projectId])).rows[0] || null;
+          } else if (metaTrack.formKey === "activity" && b.id) {
+            beforeData = (await db.query("SELECT * FROM wbs_activity WHERE id = $1 AND project_id = $2", [b.id, projectId])).rows[0] || null;
+          }
+        }
+      }
+
+      const result = (await run()) ?? null;
+
+      if (reqCtx && metaTrack) {
+        const entityObj = kind === "pms-copy" ? result?.row : result;
+        const entityId = entityObj?.id || b.id || b.nodeId || null;
+        const pmsId = metaTrack.formKey === "pms"
+          ? (entityId || b.pmsId || null)
+          : (entityObj?.pms_id || beforeData?.pms_id || b.pmsId || null);
+        const versionId = metaTrack.formKey === "version" ? (entityId || b.versionId || null) : (b.versionId || null);
+        const parentId = entityObj?.parent_id ?? entityObj?.node_id ?? beforeData?.parent_id ?? beforeData?.node_id ?? b.parentId ?? b.nodeId ?? null;
+        if (entityId) {
+          await recordChange(db, {
+            projectId,
+            contractId: reqCtx.contractId,
+            reportId: reqCtx.reportId,
+            workflowId: reqCtx.workflowId,
+            formKey: metaTrack.formKey,
+            entityId,
+            pmsId,
+            versionId,
+            parentId,
+            action: metaTrack.action,
+            stageSeq: reqCtx.stageSeq,
+            stageName: reqCtx.stageName,
+            stageColor: reqCtx.stageColor,
+            beforeData,
+            afterData: metaTrack.action === "delete" ? null : entityObj,
+            userId: user.id,
+          });
+        }
+      }
+
+      return Response.json({ ok: true, row: result });
     });
   } catch (e) { return errorResponse(e); }
 }

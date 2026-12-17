@@ -9,6 +9,8 @@ import ActivityDetail from "../../../../components/eps/ActivityDetail";
 import { Requirements, Comments, Status } from "../../../../components/eps/PlanningSubforms";
 import { COLUMNS, PLAN_COST_COLUMNS, useVersion } from "../../../../components/eps/shared";
 import { usePrefs } from "../../../../lib/client/prefs.mjs";
+import { MultiRequestSelector } from "../../../../components/eps/RequestSelector";
+import ChangeRequestHistoryTable from "../../../../components/eps/ChangeRequestHistoryTable";
 
 /**
  * The planning preview (owner's requirements 2026-10-22, items 13–28): the
@@ -21,13 +23,13 @@ import { usePrefs } from "../../../../lib/client/prefs.mjs";
  * (image 4), comments and follow-up (image 5), status with its holds
  * (image 6), the daily report history (image 7, read only) and documents.
  */
-const TABS = ["detail", "requirements", "roles", "groups", "relations", "comments", "status", "reports", "docs"];
+const TABS = ["detail", "changes", "requirements", "roles", "groups", "relations", "comments", "status", "reports", "docs"];
 
-/** The tree cut down to the activities the version plans, and the nodes above them. */
-function plannedOnly(roots) {
+/** The tree cut down to the activities the version plans (and optionally only those touched in selected requests). */
+function plannedOnly(roots, matchIds = null) {
   const cut = (n) => {
     const children = n.children.map(cut).filter(Boolean);
-    const activities = n.activities.filter((a) => a.plan);
+    const activities = n.activities.filter((a) => (a.plan || (matchIds && matchIds.has(a.id))) && (!matchIds || matchIds.has(a.id)));
     return children.length || activities.length ? { ...n, children, activities } : null;
   };
   return roots.map(cut).filter(Boolean);
@@ -44,13 +46,24 @@ export default function PlanningPreviewPage() {
   const sub = useProjectData((id) => (sel?.kind === "act" && versionId ? `/api/eps/planning?projectId=${id}&versionId=${versionId}&activityId=${sel.id}` : null), [sel?.id, versionId]);
   const [tab, setTab] = useState("detail");
   const [selectedDays, setSelectedDays] = useState([]);
+  const [selectedRequestIds, setSelectedRequestIds] = useState([]);
+  const changed = useProjectData(
+    (id) => (contractId && selectedRequestIds.length
+      ? `/api/eps/request-changes?projectId=${id}&contractId=${contractId}&formKey=planning&reportIds=${encodeURIComponent(selectedRequestIds.join(","))}`
+      : null),
+    [contractId, selectedRequestIds]
+  );
   const reportLines = useProjectData((id) => (tab === "reports" && versionId ? `/api/eps/activities?projectId=${id}&form=progress&versionId=${versionId}&lines=1` : null), [tab, versionId]);
   const reportList = useProjectData((id) => (tab === "reports" && contractId ? `/api/contract-reports?projectId=${id}&contractId=${contractId}` : null), [tab, contractId]);
   const availableDays = useMemo(() => [...new Set((reportLines.data?.lines || []).map((line) => line.date))].filter(Boolean).sort().reverse(), [reportLines.data]);
   const [msg, setMsg] = useState(null);
   const [ok, setOk] = useState(null);
   const { height, grip } = useSplit("p6-plan-preview", 380);
-  const data = useMemo(() => (tree.data ? { ...tree.data, roots: plannedOnly(tree.data.roots) } : null), [tree.data]);
+  const data = useMemo(() => {
+    if (!tree.data) return null;
+    const matchIds = selectedRequestIds.length && changed.data ? new Set(changed.data.entityIds || []) : null;
+    return { ...tree.data, roots: plannedOnly(tree.data.roots, matchIds) };
+  }, [tree.data, selectedRequestIds, changed.data]);
   const acts = useMemo(() => { const out = []; const walk = (n) => { out.push(...n.activities); n.children.forEach(walk); }; (tree.data?.roots || []).forEach(walk); return out; }, [tree.data]);
   useEffect(() => { setSel(null); setIdentifierEdit(null); setSelectedDays([]); }, [versionId]);
 
@@ -101,8 +114,20 @@ export default function PlanningPreviewPage() {
   }, [tree.data?.may?.edit, versionId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const head = (
-    <div className="pagehead"><h1>{t("ep.pv.title")}</h1>
-      <span className="sub">{picker} <Link href={versionId ? `/eps/planning?version=${versionId}` : "/eps/planning"}>{t("ep.link.planning")}</Link> · <Link href="/eps/activities">{t("ep.link.activities")}</Link></span></div>);
+    <div className="pagehead">
+      <h1>{t("ep.pv.title")}</h1>
+      <MultiRequestSelector
+        projectId={projectId}
+        contractId={contractId}
+        formKey="planning"
+        matchTiles={["/eps/activities", "/eps/planning"]}
+        values={selectedRequestIds}
+        onChange={setSelectedRequestIds}
+        label={t("ep.req.actPlanReqs")}
+      />
+      <span className="sub">{picker} <Link href={versionId ? `/eps/planning?version=${versionId}` : "/eps/planning"}>{t("ep.link.planning")}</Link> · <Link href="/eps/activities">{t("ep.link.activities")}</Link></span>
+    </div>
+  );
   if (!contractId) return <div className="page"><div className="pagehead"><h1>{t("ep.pv.title")}</h1></div><p className="empty-note">{t("cs.pick")}</p></div>;
   if (tree.error) return <div className="page">{head}<p className="err">{tree.error}</p></div>;
   if (!pmsId) return <div className="page">{head}<p className="empty-note">{t("ep.noPlan")}</p></div>;
@@ -112,6 +137,7 @@ export default function PlanningPreviewPage() {
   const a = detail.data?.activity;
   const body = () => {
     if (sel?.kind !== "act") return <p className="empty-note">{t("ep.pickActivity")}</p>;
+    if (tab === "changes") return <ChangeRequestHistoryTable projectId={projectId} formKey="planning" entityId={sel.id} title={t("ep.req.changes")} />;
     if (detail.error || sub.error) return <p className="err">{detail.error || sub.error}</p>;
     if (!detail.data || !sub.data) return <p className="muted">{t("common.loading")}</p>;
     if (tab === "requirements") return <Requirements p={sub.data} a={a} acts={acts} may={sub.data.may.edit} post={postPlan} />;
@@ -144,7 +170,7 @@ export default function PlanningPreviewPage() {
       {grip}
       <div className="p6-detail" data-preview-tabs>
         <div className="p6-tabs" role="tablist">{TABS.map((k) => <button key={k} type="button" role="tab" data-tab={k} aria-selected={tab === k} className={tab === k ? "on" : undefined}
-          onClick={() => setTab(k)}>{t(`ep.pv.tab.${k}`)}</button>)}</div>
+          onClick={() => setTab(k)}>{k === "changes" ? t("ep.req.changes") : t(`ep.pv.tab.${k}`)}</button>)}</div>
         {body()}
       </div>
     </div>

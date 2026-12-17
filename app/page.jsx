@@ -18,7 +18,12 @@ import { localizeNav } from "../lib/i18n/nav.mjs";
  */
 export default function Home() {
   const { project, role, projectId, contractId } = usePlatform();
-  const membership = { role, areas: project?.areas || [], tiles: project?.tiles || [], party: project?.inspection_party || null };
+  const membership = {
+    role,
+    areas: Array.isArray(project?.areas) ? project.areas : [],
+    tiles: Array.isArray(project?.tiles) ? project.tiles : [],
+    party: project?.inspection_party || null,
+  };
   const { lang } = usePrefs();
   const nav = localizeNav(navigationFor(membership, can, { forms: formsForContract(project?.forms, contractId) }), lang);
   // a member narrowed to tiles sees their tiles, not the project's numbers
@@ -26,6 +31,11 @@ export default function Home() {
 
   const overview = useProjectData((id) => (mine ? null : `/api/overview?projectId=${id}`), [mine]);
   const o = mine ? null : overview.data;
+  const subsystems = { total: o?.subsystems?.total ?? 0, ready: o?.subsystems?.ready ?? 0 };
+  const contractors = { total: o?.contractors?.total ?? 0, lapsed: o?.contractors?.lapsed ?? 0 };
+  const tags = { total: o?.tags?.total ?? 0, unclassified: o?.tags?.unclassified ?? 0 };
+  const welds = { total: o?.welds?.total ?? 0, tested: o?.welds?.tested ?? 0, awaitingNdt: o?.welds?.awaitingNdt ?? 0 };
+  const documents = { total: o?.documents?.total ?? 0, approved: o?.documents?.approved ?? 0 };
 
   return (
     <div className="page">
@@ -46,49 +56,49 @@ export default function Home() {
       {o && (
         <div className="tiles">
           <Stat href="/subsystems" icon="◈" title="ساب‌سیستم‌ها"
-                total={o.subsystems.total}
+                total={subsystems.total}
                 empty="هنوز شکست سیستم وارد نشده"
-                desc={`${o.subsystems.ready} از ${o.subsystems.total} آمادهٔ تحویل`}
-                value={o.subsystems.total}
-                tone={o.subsystems.ready === o.subsystems.total ? "ok" : "warn"} />
+                desc={`${subsystems.ready} از ${subsystems.total} آمادهٔ تحویل`}
+                value={subsystems.total}
+                tone={subsystems.ready === subsystems.total ? "ok" : "warn"} />
 
           <Stat href="/contractors" icon="⚑" title="پیمانکاران"
-                total={o.contractors.total}
+                total={contractors.total}
                 empty="هنوز پیمانکاری ثبت نشده"
-                desc={o.contractors.lapsed > 0
-                  ? `${o.contractors.lapsed} مورد صلاحیت منقضی با کار باز`
+                desc={contractors.lapsed > 0
+                  ? `${contractors.lapsed} مورد صلاحیت منقضی با کار باز`
                   : "همه با صلاحیت معتبر"}
-                value={o.contractors.total}
-                tone={o.contractors.lapsed > 0 ? "bad" : "ok"} />
+                value={contractors.total}
+                tone={contractors.lapsed > 0 ? "bad" : "ok"} />
 
           <Stat href="/equipment" icon="⚙" title="تجهیزات"
-                total={o.tags.total}
+                total={tags.total}
                 empty="هنوز لیست تجهیزات وارد نشده"
-                desc={o.tags.unclassified > 0
-                  ? `${o.tags.unclassified} تگ در انتظار تعیین نوع`
+                desc={tags.unclassified > 0
+                  ? `${tags.unclassified} تگ در انتظار تعیین نوع`
                   : "همهٔ تگ‌ها زنجیره دارند"}
-                value={o.tags.total}
-                tone={o.tags.unclassified > 0 ? "warn" : "ok"} />
+                value={tags.total}
+                tone={tags.unclassified > 0 ? "warn" : "ok"} />
 
           <Stat href="/piping" icon="⟜" title="جوش‌ها"
-                total={o.welds.total}
+                total={welds.total}
                 empty="هنوز رجیستری ساخته نشده"
-                desc={`${o.welds.tested} بازرسی‌شده از ${o.welds.total}`}
-                value={o.welds.total}
-                tone={o.welds.awaitingNdt > 0 ? "warn" : "ok"} />
+                desc={`${welds.tested} بازرسی‌شده از ${welds.total}`}
+                value={welds.total}
+                tone={welds.awaitingNdt > 0 ? "warn" : "ok"} />
 
           <Stat href="/piping" icon="❏" title="مدارک"
-                total={o.documents.total}
+                total={documents.total}
                 empty="هنوز مدرکی بارگذاری نشده"
-                desc={`${o.documents.approved} رجیستر تأییدشده`}
-                value={o.documents.total} tone={null} />
+                desc={`${documents.approved} رجیستر تأییدشده`}
+                value={documents.total} tone={null} />
 
           <Stat href="/qc" icon="✓" title="در انتظار NDT"
-                total={o.welds.total}
+                total={welds.total}
                 empty="جوشی ثبت نشده که بازرسی بخواهد"
                 desc="جوشِ زده‌شده که هنوز بازرسی نشده"
-                value={o.welds.awaitingNdt}
-                tone={o.welds.awaitingNdt > 0 ? "warn" : "ok"} />
+                value={welds.awaitingNdt}
+                tone={welds.awaitingNdt > 0 ? "warn" : "ok"} />
         </div>
       )}
 

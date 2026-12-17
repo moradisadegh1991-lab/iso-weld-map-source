@@ -11,6 +11,7 @@ import { transferRights, assertImport, pmsScopeOf, assertPmsTargets, assertPmsCo
 import { assertContractAccess } from "../../../../lib/db/repos/users.mjs";
 import { REL_TYPES, BUDGET_UNITS, ROLE_STATUS, QTY_MODES } from "../../../../lib/eps/activities.mjs";
 import { fromDailySheet } from "../../../../lib/eps/daily-sheet.mjs";
+import { assertRequestWriteAccess, recordChange } from "../../../../lib/db/repos/request-changes.mjs";
 import * as XLSX from "xlsx";
 
 /**
@@ -234,7 +235,44 @@ export async function POST(request) {
         "scope-apply": () => scope.applyRule(db, a),
       }[kind];
       if (!run) return Response.json({ error: `unknown kind: ${kind}` }, { status: 400 });
-      return Response.json({ ok: true, row: (await run()) ?? null });
+      const wantsRequest = !!(b.requestReportId || (b.requireRequest === true || b.requireRequest === "true"));
+      let reqCtx = null;
+      if (wantsRequest) {
+        const action = kind.endsWith("-remove") ? "delete" : kind.endsWith("-add") ? "create" : "update";
+        const formKey = kind.startsWith("progress-") ? "progress" : "activity";
+        reqCtx = await assertRequestWriteAccess(db, {
+          projectId,
+          contractId,
+          userId: user.id,
+          reportId: b.requestReportId || b.reportId || null,
+          formKey,
+          action,
+        });
+      }
+      const result = (await run()) ?? null;
+      if (reqCtx) {
+        const actId = b.activityId || b.predId || result?.activity_id || result?.id || null;
+        if (actId) {
+          await recordChange(db, {
+            projectId,
+            contractId: reqCtx.contractId,
+            reportId: reqCtx.reportId,
+            workflowId: reqCtx.workflowId,
+            formKey: kind.startsWith("progress-") ? "progress" : "activity",
+            entityId: actId,
+            pmsId: b.pmsId || null,
+            versionId: b.versionId || null,
+            action: kind.endsWith("-remove") ? "delete" : kind.endsWith("-add") ? "create" : "update",
+            stageSeq: reqCtx.stageSeq,
+            stageName: reqCtx.stageName,
+            stageColor: reqCtx.stageColor,
+            beforeData: null,
+            afterData: result && typeof result === "object" ? result : { kind, ...b },
+            userId: user.id,
+          });
+        }
+      }
+      return Response.json({ ok: true, row: result });
     });
   } catch (e) { return errorResponse(e); }
 }
