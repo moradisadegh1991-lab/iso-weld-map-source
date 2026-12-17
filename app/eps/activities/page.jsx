@@ -8,6 +8,8 @@ import { usePrefs } from "../../../lib/client/prefs.mjs";
 import { COLUMNS, useVersion, wIn, wOut } from "../../../components/eps/shared";
 import { NodeScope } from "../../../components/eps/ScopePanel";
 import { COST_FIELDS, costValues } from "../../../lib/eps/costs.mjs";
+import { RequestSelector } from "../../../components/eps/RequestSelector";
+import ChangeRequestHistoryTable from "../../../components/eps/ChangeRequestHistoryTable";
 
 import TableKit from "../../../components/ui/TableKit";
 /**
@@ -21,7 +23,7 @@ import TableKit from "../../../components/ui/TableKit";
  */
 const read = (k, d) => { try { return JSON.parse(window.localStorage.getItem(k) || "null") ?? d; } catch { return d; } };
 const write = (k, v) => { try { window.localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode */ } };
-const PAGE_TABS = ["detail", "scope", "workfront", "groups", "relations", "progress", "roles", "reports", "codes", "overall"];
+const PAGE_TABS = ["detail", "changes", "scope", "workfront", "groups", "relations", "progress", "roles", "reports", "codes", "overall"];
 
 export default function ActivitiesPage() {
   const { projectId, contractId, call } = usePlatform();
@@ -36,10 +38,15 @@ export default function ActivitiesPage() {
   const [modal, setModal] = useState(null);            // "attach" | "manual"
   const [msg, setMsg] = useState(null);
   const [ok, setOk] = useState(null);
+  const [selectedRequest, setSelectedRequest] = useState(null);
+  const [changeRefresh, setChangeRefresh] = useState(0);
   const { height, grip } = useSplit("p6-activities", 430);
   // the loaders of this render, for the row operations kept in a memo: they reload the activity selected now
   const live = useRef({});
-  live.current = { reload, detail };
+  live.current = { reload, detail, selectedRequest };
+  const reqAllowsCreate = !!selectedRequest && selectedRequest.canCreate;
+  const reqAllowsEdit = !!selectedRequest && selectedRequest.canEdit;
+  const reqAllowsDelete = !!selectedRequest && selectedRequest.canDelete;
   useEffect(() => {
     // a sub-form added since the choice was saved shows until it is unticked
     const known = read("p6-activities:known", PAGE_TABS.filter((k) => k !== "scope"));
@@ -49,16 +56,26 @@ export default function ActivitiesPage() {
   useEffect(() => { write("p6-activities:tabs", tabs); write("p6-activities:known", PAGE_TABS); if (!tabs.includes(tab) && tabs.length) setTab(tabs[0]); }, [tabs]); // eslint-disable-line react-hooks/exhaustive-deps
   async function post(url, body, done) {
     setMsg(null); setOk(null);
-    try { const r = await call(url, { method: "POST", body: JSON.stringify({ projectId, pmsId, versionId, ...body }) }); reload(); detail.reload(); if (done) setOk(done(r)); return r; }
+    const isProg = url.includes("/api/eps/activities") && body.kind?.startsWith("progress-");
+    const reqFields = isProg
+      ? { requestReportId: selectedRequest?.id || null, requireRequest: true }
+      : { reportId: selectedRequest?.id || null, requireRequest: true };
+    try {
+      const r = await call(url, { method: "POST", body: JSON.stringify({ projectId, pmsId, versionId, ...reqFields, ...body }) });
+      reload(); detail.reload(); setChangeRefresh((n) => n + 1); if (done) setOk(done(r)); return r;
+    }
     catch (e) { setMsg(e.message); return null; }
   }
   // editing rows in place, adding under a node, cut / copy / paste / delete (owner's requirements 2026-10-18, items 4, 7, 15)
   const ops = useMemo(() => {
-    if (!data?.may?.edit) return null;
-    const send = ({ url = "/api/eps", ...body }) => call(url, { method: "POST", body: JSON.stringify({ projectId, pmsId, versionId, ...body }) });
+    if (!data?.may?.edit || !selectedRequest || (!reqAllowsCreate && !reqAllowsEdit && !reqAllowsDelete)) return null;
+    const send = ({ url = "/api/eps", ...body }) => call(url, {
+      method: "POST",
+      body: JSON.stringify({ projectId, pmsId, versionId, reportId: selectedRequest?.id || null, requireRequest: true, ...body }),
+    });
     const batch = async (list, done) => {
       setMsg(null); setOk(null);
-      try { for (const b of list) await send(b); live.current.reload(); live.current.detail.reload(); if (done) setOk(done); return true; }
+      try { for (const b of list) await send(b); live.current.reload(); live.current.detail.reload(); setChangeRefresh((n) => n + 1); if (done) setOk(done); return true; }
       catch (e) { setMsg(e.message); live.current.reload(); return false; }
     };
     const own = (v) => ({ name: v.name, unit: v.unit, wf: wOut(v.wf), volumeActual: v.volActual === "" ? null : v.volActual,
@@ -95,7 +112,7 @@ export default function ActivitiesPage() {
         ]);
       },
     };
-  }, [data?.may?.edit, projectId, versionId, call]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [data?.may?.edit, projectId, versionId, call, selectedRequest, reqAllowsCreate, reqAllowsEdit, reqAllowsDelete]); // eslint-disable-line react-hooks/exhaustive-deps
   const acts = useMemo(() => {
     const out = []; const walk = (n) => { out.push(...n.activities); n.children.forEach(walk); }; (data?.roots || []).forEach(walk); return out;
   }, [data]);
@@ -108,18 +125,24 @@ export default function ActivitiesPage() {
   }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const head = (
-    <div className="pagehead"><h1>{t("ep.ac.title")}</h1>
-      <span className="sub">{picker} <Link href="/eps">{t("ep.link.board")}</Link> · <Link href="/eps/wbs">WBS</Link> · <Link href="/eps/codes">{t("ep.co.title")}</Link> · <Link href="/eps/scope">{t("ep.link.scope")}</Link> · <Link href="/eps/progress">{t("ep.link.entry")}</Link></span></div>);
+    <div className="pagehead">
+      <h1>{t("ep.ac.title")}</h1>
+      <RequestSelector projectId={projectId} contractId={contractId} formKey="activity"
+        value={selectedRequest?.id || ""} onChange={setSelectedRequest} />
+      <span className="sub">{picker} <Link href="/eps">{t("ep.link.board")}</Link> · <Link href="/eps/wbs">WBS</Link> · <Link href="/eps/activities/preview">{t("ep.req.actPreview")}</Link> · <Link href="/eps/codes">{t("ep.co.title")}</Link> · <Link href="/eps/scope">{t("ep.link.scope")}</Link> · <Link href="/eps/progress">{t("ep.link.entry")}</Link></span>
+    </div>
+  );
   if (!contractId) return <div className="page"><div className="pagehead"><h1>{t("ep.ac.title")}</h1></div><p className="empty-note">{t("cs.pick")}</p></div>;
   if (error) return <div className="page">{head}<p className="err">{error}</p></div>;
   if (!plan) return <div className="page">{head}<p className="empty-note">{t("ep.noPlan")}</p></div>;
   if (!data) return <div className="page">{head}<p className="muted">{t("common.loading")}</p></div>;
-  const may = data.may.edit;
+  const may = data.may.edit && (reqAllowsCreate || reqAllowsEdit || reqAllowsDelete);
+  const canCreateHere = data.may.edit && reqAllowsCreate;
   const node = sel ? (sel.kind === "node" ? sel.item : null) : null;
   const nodeOfSel = sel?.kind === "act" ? sel.item.node_id : sel?.id;
-  const toolbar = may && <>
-    <button type="button" className="btn sm" disabled={!nodeOfSel} title={nodeOfSel ? "" : t("ep.ac.pickFirst")} onClick={() => setModal("attach")}>{t("ep.ac.attach")}</button>
-    <button type="button" className="btn ghost sm" disabled={!nodeOfSel} onClick={() => setModal("manual")}>{t("ep.ac.manual")}</button></>;
+  const toolbar = data.may.edit && <>
+    <button type="button" className="btn sm" disabled={!nodeOfSel || !canCreateHere} title={nodeOfSel ? (!canCreateHere ? t("ep.req.pickActive") : "") : t("ep.ac.pickFirst")} onClick={() => setModal("attach")}>{t("ep.ac.attach")}</button>
+    <button type="button" className="btn ghost sm" disabled={!nodeOfSel || !canCreateHere} onClick={() => setModal("manual")}>{t("ep.ac.manual")}</button></>;
   const nodeName = (id) => { const f = (ns) => { for (const n of ns) { if (n.id === id) return n; const c = f(n.children); if (c) return c; } return null; }; return f(data.roots); };
   const target = nodeOfSel ? nodeName(nodeOfSel) : null;
 
@@ -141,18 +164,23 @@ export default function ActivitiesPage() {
       {grip}
       <div className="p6-detail">
         <div className="p6-tabs" role="tablist">
-          {tabs.map((k) => <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? "on" : undefined} onClick={() => setTab(k)}>{t(`ep.tab.${k}`)}</button>)}
+          {tabs.map((k) => <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? "on" : undefined} onClick={() => setTab(k)}>
+            {k === "changes" ? t("ep.req.changesActs") : t(`ep.tab.${k}`)}
+          </button>)}
           <span style={{ position: "relative", marginInlineStart: "auto" }}>
             <button type="button" className="btn ghost sm" onClick={() => setPickTabs(!pickTabs)}>{t("ep.ac.subforms")} ▾</button>
             {pickTabs && <div className="p6-chooser card">{PAGE_TABS.map((k) => (
-              <label key={k} style={{ display: "block" }}><input type="checkbox" checked={tabs.includes(k)} onChange={() => setTabs(tabs.includes(k) ? tabs.filter((x) => x !== k) : PAGE_TABS.filter((x) => x === k || tabs.includes(x)))} /> {t(`ep.tab.${k}`)}</label>))}
+              <label key={k} style={{ display: "block" }}><input type="checkbox" checked={tabs.includes(k)} onChange={() => setTabs(tabs.includes(k) ? tabs.filter((x) => x !== k) : PAGE_TABS.filter((x) => x === k || tabs.includes(x)))} /> {k === "changes" ? t("ep.req.changesActs") : t(`ep.tab.${k}`)}</label>))}
               <button type="button" className="btn sm" onClick={() => setPickTabs(false)}>{t("ep.close")}</button></div>}
           </span>
         </div>
         {!sel && <p className="empty-note">{t("ep.ac.pick")}</p>}
         {node && <NodeSummary n={node} />}
         {node && <NodeScope node={node} state={data.scope?.find((x) => x.rule.node_id === node.id)} may={may} post={post} L={data.labels.scope} choices={data.scopeChoices} />}
-        {sel?.kind === "act" && (detail.error ? <p className="err">{detail.error}</p> : !detail.data ? <p className="muted">{t("common.loading")}</p>
+        {tab === "changes" && sel?.kind === "act" && (
+          <ChangeRequestHistoryTable projectId={projectId} formKey="activity" entityId={sel.id} title={t("ep.req.changesActs")} refreshKey={changeRefresh} />
+        )}
+        {tab !== "changes" && sel?.kind === "act" && (detail.error ? <p className="err">{detail.error}</p> : !detail.data ? <p className="muted">{t("common.loading")}</p>
           : <ActivityDetail d={detail.data} tab={tab} may={may} post={post} acts={acts} labels={data.labels} codes={data.codes} resources={data.resources} companies={data.companies} projectId={projectId} />)}
       </div>
       {modal === "attach" && target && <Attach node={target} templates={data.templates} post={post} close={() => setModal(null)} />}

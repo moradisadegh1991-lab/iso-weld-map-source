@@ -60,9 +60,11 @@ export async function GET(request) {
           WHERE d.project_id = $1 AND ${isIsometricDoc("d")}`);      // this dashboard card is the weld registers: P&ID / SLD drafts are not counted
 
       return Response.json({
-        subsystems, contractors, tags,
-        welds: { ...welds, awaitingNdt: welds.awaiting_ndt },
-        documents,
+        subsystems: subsystems || { total: 0, ready: 0 },
+        contractors: contractors || { total: 0, lapsed: 0 },
+        tags: tags || { total: 0, unclassified: 0 },
+        welds: { total: 0, welded: 0, tested: 0, ...(welds || {}), awaitingNdt: welds?.awaiting_ndt ?? 0 },
+        documents: documents || { total: 0, approved: 0 },
       });
     });
   } catch (e) { return errorResponse(e); }

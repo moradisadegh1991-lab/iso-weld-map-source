@@ -7,6 +7,8 @@ import { useEpsFmt } from "../../../components/eps/ActivityDetail";
 import ActivityGrid, { useSplit } from "../../../components/eps/ActivityGrid";
 import { SEPARATOR_NAMES, fitTo100 } from "../../../lib/eps/wbs.mjs";
 import { COLUMNS, useVersion, wIn, wOut } from "../../../components/eps/shared";
+import { RequestSelector } from "../../../components/eps/RequestSelector";
+import ChangeRequestHistoryTable from "../../../components/eps/ChangeRequestHistoryTable";
 
 import TableKit from "../../../components/ui/TableKit";
 /**
@@ -35,7 +37,7 @@ const toForm = (n) => ({ id: n.id, parentId: n.parent_id, code: n.code, name: n.
   qty: n.qty ?? "", unit: n.unit || "", volumePlan: n.volume_plan ?? "", volumeActual: n.volume_actual ?? "", wf: wIn(n.wf_typed ?? n.wf),
   planStart: n.plan_start || "", planEnd: n.plan_end || "", actualStart: n.actual_start || "", actualEnd: n.actual_end || "",
   description: n.description || "", templateId: n.template_id || "" });
-const TABS = ["pms", "wbs", "acts", "settings"];
+const TABS = ["pms", "wbs", "acts", "changes", "settings"];
 const DEFAULT_COLS = ["order", "code", "name", "wf", "wv", "budget", "budgetA", "unit", "volPlan", "volActual", "start", "finish", "dur", "aStart", "aFinish", "tpl", "description"];
 // a node's place among its siblings, 1…n — what «display order» shows and takes
 const positions = (roots) => {
@@ -55,6 +57,8 @@ export default function WbsPage() {
   const [adding, setAdding] = useState(null);           // a new node's full form: { parentId, code }
   const [tab, setTab] = useState("wbs");
   const [overOpen, setOverOpen] = useState(false);
+  const [selectedRequest, setSelectedRequest] = useState(null);
+  const [changeRefresh, setChangeRefresh] = useState(0);
   // the tree as the grid shows it: the WBS nodes, without their activities
   const pos = useMemo(() => (data ? positions(data.roots) : new Map()), [data]);
   const columns = useMemo(() => [{ key: "order", title: "ep.wb.order", width: 60, mono: true, get: (r) => (r.kind === "node" ? pos.get(r.id) ?? "" : "") }, ...COLUMNS], [pos]);
@@ -67,20 +71,40 @@ export default function WbsPage() {
   const { w } = useEpsFmt();
   const { height, grip } = useSplit("p6-wbs", 430);
   const live = useRef({});
-  live.current = { reload, reloadBoard };
+  live.current = { reload, reloadBoard, selectedRequest };
+  const reqAllowsCreate = !!selectedRequest && selectedRequest.canCreate;
+  const reqAllowsEdit = !!selectedRequest && selectedRequest.canEdit;
+  const reqAllowsDelete = !!selectedRequest && selectedRequest.canDelete;
   async function post(body, done) {
     setMsg(null); setOk(null);
-    try { const r = await call("/api/eps", { method: "POST", body: JSON.stringify({ projectId, pmsId, ...body }) }); reload(); reloadBoard(); if (done) setOk(done(r)); return r; }
+    const isSettings = body.kind === "settings" || body.kind === "refresh-weights";
+    try {
+      const r = await call("/api/eps", {
+        method: "POST",
+        body: JSON.stringify({
+          projectId,
+          pmsId,
+          ...(isSettings ? {} : { reportId: selectedRequest?.id || null, requireRequest: true }),
+          ...body,
+        }),
+      });
+      reload(); reloadBoard();
+      if (!isSettings) setChangeRefresh((n) => n + 1);
+      if (done) setOk(done(r)); return r;
+    }
     catch (e) { setMsg(e.message); return null; }
   }
   const mode = data?.settings?.budgetMode;
   // the rows in place: a node's own fields, an activity's name, W.F and description; a row added under a node is a child node
   const ops = useMemo(() => {
-    if (!data?.may?.edit) return null;
-    const send = (body) => call("/api/eps", { method: "POST", body: JSON.stringify({ projectId, pmsId, ...body }) });
+    if (!data?.may?.edit || !selectedRequest || (!reqAllowsCreate && !reqAllowsEdit && !reqAllowsDelete)) return null;
+    const send = (body) => call("/api/eps", {
+      method: "POST",
+      body: JSON.stringify({ projectId, pmsId, reportId: selectedRequest?.id || null, requireRequest: true, ...body }),
+    });
     const batch = async (list, done) => {
       setMsg(null); setOk(null);
-      try { for (const b of list) await send(b); live.current.reload(); live.current.reloadBoard(); if (done) setOk(done); return true; }
+      try { for (const b of list) await send(b); live.current.reload(); live.current.reloadBoard(); setChangeRefresh((n) => n + 1); if (done) setOk(done); return true; }
       catch (e) { setMsg(e.message); live.current.reload(); return false; }
     };
     const num = (v) => (v === "" || v === undefined ? null : v);
@@ -152,7 +176,7 @@ export default function WbsPage() {
         return batch([{ kind: "node-move", id: row.id, parentId: row.item.parent_id || null, [dir < 0 ? "beforeId" : "afterId"]: to.id }], t("ep.wb.moved"));
       },
     };
-  }, [data, projectId, pmsId, call, mode]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [data, projectId, pmsId, call, mode, selectedRequest, reqAllowsCreate, reqAllowsEdit, reqAllowsDelete]); // eslint-disable-line react-hooks/exhaustive-deps
   // keep the selection's figures current after a reload
   useEffect(() => {
     if (!sel || !data) return;
@@ -165,12 +189,17 @@ export default function WbsPage() {
   const head = (
     <div className="pagehead"><h1>{t("ep.wb.title")}</h1>
       <span className="sub">{picker}
-        {" "}<Link href="/eps">{t("ep.link.board")}</Link> · <Link href="/eps/activities">{t("ep.link.activities")}</Link> · <Link href="/eps/templates">{t("ep.tp.title")}</Link></span></div>);
+        {" "}<Link href="/eps">{t("ep.link.board")}</Link> · <Link href="/eps/wbs/preview">{t("ep.req.wbsPreview")}</Link> · <Link href="/eps/activities">{t("ep.link.activities")}</Link> · <Link href="/eps/templates">{t("ep.tp.title")}</Link></span></div>);
   if (error) return <div className="page">{head}<p className="err">{error}</p></div>;
   if (!pmsId) return <div className="page">{head}<p className="empty-note">{t("ep.noPlan")}</p></div>;
   if (!data) return <div className="page">{head}<p className="muted">{t("common.loading")}</p></div>;
   const may = data.may.edit;
   const mayPms = may && data.may.fullPms;
+  const canCreateHere = may && reqAllowsCreate;
+  const canEditHere = may && reqAllowsEdit;
+  const canDeleteHere = may && reqAllowsDelete;
+  const mayPmsCreate = mayPms && reqAllowsCreate;
+  const mayPmsEdit = mayPms && reqAllowsEdit;
   const S = data.settings;
   const withActs = data.templates.filter((x) => x.activities.length > 0);
   const findNode = (id) => { const f = (ns) => { for (const n of ns) { if (n.id === id) return n; const c = f(n.children); if (c) return c; } return null; }; return f(data.roots); };
@@ -181,13 +210,22 @@ export default function WbsPage() {
     try { code = (await call(`/api/eps?projectId=${projectId}&pmsId=${pmsId}&suggest=1${parentId ? `&parentId=${parentId}` : ""}`)).code; } catch { /* typed by hand */ }
     setAdding({ parentId, code }); setTab("wbs");
   }
-  const toolbar = may && <>
-    {mayPms && <button type="button" className="btn sm" data-add-top onClick={() => openAdd(null)}>{t("ep.wb.addTop")}</button>}
-    <button type="button" className="btn ghost sm" disabled={!node} data-add-child onClick={() => node && openAdd(node.id)}>+ {t("ep.wb.child")}</button>
-    {mayPms && S.budgetMode !== "manual" && <button className="btn ghost sm" type="button" data-refresh-weights
-      title={t(S.budgetMode === "wf_to_budget" ? "ep.wb.refreshBudgetTip" : "ep.wb.refreshWfTip")}
-      onClick={() => { if (window.confirm(t("ep.wb.refreshAsk"))) post({ kind: "refresh-weights" }, (r) => t("ep.wb.refreshed", { n: r.row.updated })); }}>{t("ep.wb.refresh")}</button>}
-    <span className="sm muted" data-root-wf>{t("ep.wb.rootSum", { code: data.version.pms_code, wf: data.rootWf == null ? "—" : w(data.rootWf) })}</span></>;
+  const toolbar = (
+    <>
+      {may && mayPms && <button type="button" className="btn sm" data-add-top disabled={!reqAllowsCreate}
+        title={!reqAllowsCreate ? t("ep.req.pickForWbs") : undefined}
+        onClick={() => openAdd(null)}>{t("ep.wb.addTop")}</button>}
+      <RequestSelector projectId={projectId} contractId={contractId} formKey="wbs"
+        value={selectedRequest?.id || ""} onChange={setSelectedRequest} />
+      {may && <>
+        <button type="button" className="btn ghost sm" disabled={!node || !reqAllowsCreate} onClick={() => node && openAdd(node.id)} data-add-child>+ {t("ep.wb.child")}</button>
+        {mayPms && S.budgetMode !== "manual" && <button className="btn ghost sm" type="button" data-refresh-weights
+          title={t(S.budgetMode === "wf_to_budget" ? "ep.wb.refreshBudgetTip" : "ep.wb.refreshWfTip")}
+          onClick={() => { if (window.confirm(t("ep.wb.refreshAsk"))) post({ kind: "refresh-weights" }, (r) => t("ep.wb.refreshed", { n: r.row.updated })); }}>{t("ep.wb.refresh")}</button>}
+        <span className="sm muted" data-root-wf>{t("ep.wb.rootSum", { code: data.version.pms_code, wf: data.rootWf == null ? "—" : w(data.rootWf) })}</span>
+      </>}
+    </>
+  );
   const overBtn = (
     <button type="button" className={`btn sm ${data.overflows.length ? "danger" : "ghost"}`} data-over-open aria-expanded={overOpen}
       onClick={() => setOverOpen(!overOpen)}>{t("ep.wb.over", { n: data.overflows.length })}</button>);
@@ -207,14 +245,17 @@ export default function WbsPage() {
       {mayPms && <p className="sm muted" data-drag-hint>{t("ep.wb.dragHint")}</p>}
       <div className="p6-detail">
         <div className="p6-tabs" role="tablist">
-          {TABS.map((k) => <button key={k} type="button" role="tab" data-wbs-tab={k} aria-selected={tab === k} className={tab === k ? "on" : undefined} onClick={() => setTab(k)}>{t(`ep.wb.tab.${k}`)}</button>)}
+          {TABS.map((k) => <button key={k} type="button" role="tab" data-wbs-tab={k} aria-selected={tab === k} className={tab === k ? "on" : undefined} onClick={() => setTab(k)}>
+            {k === "changes" ? t("ep.req.changesWbs") : t(`ep.wb.tab.${k}`)}
+          </button>)}
         </div>
-        {tab === "pms" && <PmsDetail p={data.pms} labels={data.labels} rootWf={data.rootWf} may={mayPms} post={post} contractId={contractId} />}
+        {tab === "pms" && <PmsDetail p={data.pms} labels={data.labels} rootWf={data.rootWf} may={mayPmsEdit} post={post} contractId={contractId} />}
         {tab === "wbs" && (adding ? <NodeForm key={`add-${adding.parentId}`} init={{ mode: "add", ...BLANK_NODE, parentId: adding.parentId, code: adding.code }} mode={S.budgetMode}
-            templates={withActs} post={post} may={may} close={() => setAdding(null)} parent={adding.parentId ? findNode(adding.parentId) : null} />
-          : node ? <NodeForm key={node.id} init={{ mode: "edit", ...toForm(node) }} n={node} mode={S.budgetMode} templates={data.templates} post={post} may={may} />
+            templates={withActs} post={post} may={canCreateHere} canRemove={false} close={() => setAdding(null)} parent={adding.parentId ? findNode(adding.parentId) : null} />
+          : node ? <NodeForm key={node.id} init={{ mode: "edit", ...toForm(node) }} n={node} mode={S.budgetMode} templates={data.templates} post={post} may={canEditHere} canRemove={canDeleteHere} />
           : <p className="empty-note">{t("ep.wb.pickNode")}</p>)}
-        {tab === "acts" && (node ? <Activities n={node} may={may} post={post} templates={withActs} /> : <p className="empty-note">{t("ep.wb.pickNode")}</p>)}
+        {tab === "acts" && (node ? <Activities n={node} may={canCreateHere || canEditHere || canDeleteHere} post={post} templates={withActs} /> : <p className="empty-note">{t("ep.wb.pickNode")}</p>)}
+        {tab === "changes" && <ChangeRequestHistoryTable projectId={projectId} formKey="wbs" entityId={node?.id || null} title={t("ep.req.changesWbs")} refreshKey={changeRefresh} />}
         {tab === "settings" && <Settings S={S} labels={data.labels} may={mayPms} post={post} pmsCode={data.version.pms_code} />}
       </div>
     </div>
@@ -338,7 +379,7 @@ function Settings({ S, labels, may, post, pmsCode }) {
  * out from them beside (W.F and budget under the budget mode, W.V, the
  * children's W.F, durations); or a new node's form, its code suggested.
  */
-function NodeForm({ init, n = null, parent = null, mode, templates, post, may, close = null }) {
+function NodeForm({ init, n = null, parent = null, mode, templates, post, may, canRemove = may, close = null }) {
   const { t } = usePrefs();
   const { fmt, w } = useEpsFmt();
   const [form, setForm] = useState(init);
@@ -386,10 +427,12 @@ function NodeForm({ init, n = null, parent = null, mode, templates, post, may, c
             <div className="kv"><span>{t("ep.wb.budgetPlan")}</span><b dir="ltr">{fmt(n.budgetPlan)}</b></div>
             <div className="kv"><span>{t("ep.dur")}</span><b dir="ltr">{fmt(n.planDays)} / {fmt(n.actualDays)}</b></div></fieldset></div>}
         <p className="sm muted">{t("ep.wb.wvNote")}</p>
-        {may && <p className="row" style={{ gap: 6 }}><button className="btn" type="submit" data-node-save>{t("ep.save")}</button>
-          {close && <button className="btn ghost" type="button" onClick={close}>{t("ep.cancel")}</button>}
-          {n && <button className="btn ghost danger" type="button" data-node-remove onClick={remove}>{t("ep.remove")}</button>}</p>}
       </fieldset>
+      <p className="row" style={{ gap: 6 }}>
+        {may && <button className="btn" type="submit" data-node-save>{t("ep.save")}</button>}
+        {close && <button className="btn ghost" type="button" onClick={close}>{t("ep.cancel")}</button>}
+        {n && canRemove && <button className="btn ghost danger" type="button" data-node-remove onClick={remove}>{t("ep.remove")}</button>}
+      </p>
     </form>
   );
 }

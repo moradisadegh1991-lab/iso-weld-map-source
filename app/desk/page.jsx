@@ -6,13 +6,14 @@ import { usePlatform, useProjectData } from "../../lib/client/platform.mjs";
 import { usePrefs } from "../../lib/client/prefs.mjs";
 import TableKit from "../../components/ui/TableKit";
 import TreeEditor from "../../components/ui/TreeEditor";
+import { WorkflowRequestManager, RequestHorizontalSubforms } from "../../components/desk/RequestSubforms";
 
 const codesOf = (node) => (node.code && String(node.id).startsWith("type:")) ? [node.code] : (node.children || []).flatMap(codesOf);
 
 export default function DeskPage() {
   const { contractId, projectId } = usePlatform();
   const { t, date, dateTime } = usePrefs();
-  const { data, error } = useProjectData((id) => `/api/desk?projectId=${id}&contractId=${contractId || ""}`);
+  const { data, error, reload } = useProjectData((id) => `/api/desk?projectId=${id}&contractId=${contractId || ""}`);
   return <div className="page">
     <div className="pagehead"><h1>{t("dk.title")}</h1>
       {data && <span className="sub">
@@ -22,11 +23,11 @@ export default function DeskPage() {
     </div>
     {error && <p className="err" role="alert">{error}</p>}
     {!data && !error && <p className="muted">{t("common.loading")}</p>}
-    {data && <RequestLists key={`${projectId}:${contractId}`} data={data} t={t} date={date} dateTime={dateTime} />}
+    {data && <RequestLists key={`${projectId}:${contractId}`} data={data} t={t} date={date} dateTime={dateTime} reload={reload} />}
   </div>;
 }
 
-function RequestLists({ data, t, date, dateTime }) {
+function RequestLists({ data, t, date, dateTime, reload }) {
   const router = useRouter();
   const { projectId, contractId, setContract } = usePlatform();
   const [scope, setScope] = useState("mine");
@@ -39,6 +40,7 @@ function RequestLists({ data, t, date, dateTime }) {
   const [dateFilter, setDateFilter] = useState("");
   const [noFilter, setNoFilter] = useState("");
   const [id, setId] = useState("");
+  const [activeWfManagerId, setActiveWfManagerId] = useState(null);
 
   const openRequest = (row) => {
     if (!row?.href) return;
@@ -94,7 +96,38 @@ function RequestLists({ data, t, date, dateTime }) {
   }, [sourceRows, status, codes, workflowFilter, formFilter, stageFilter, dateFilter, noFilter]);
 
   const selected = rows.find((row) => row.id === id);
+  const managedWorkflow = (data.actionableWorkflows || []).find((w) => w.id === activeWfManagerId) || null;
   return <>
+    {(data.actionableWorkflows || []).length > 0 && (
+      <section className="card" data-actionable-workflows>
+        <h2>{t("dk.actionableWf")}</h2>
+        <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+          {data.actionableWorkflows.map((wfItem) => (
+            <button
+              key={wfItem.id}
+              type="button"
+              data-create-wf-request={wfItem.code || wfItem.id}
+              className={`btn sm${activeWfManagerId === wfItem.id ? "" : " ghost"}`}
+              onClick={() => setActiveWfManagerId(activeWfManagerId === wfItem.id ? null : wfItem.id)}
+            >
+              {t("dk.createReq", { name: `${wfItem.name}${wfItem.code ? ` (${wfItem.code})` : ""}` })}
+            </button>
+          ))}
+        </div>
+      </section>
+    )}
+    {managedWorkflow && (
+      <WorkflowRequestManager
+        key={managedWorkflow.id}
+        workflow={managedWorkflow}
+        requests={data.myRequests || []}
+        projectId={projectId}
+        contractId={contractId}
+        onClose={() => setActiveWfManagerId(null)}
+        onRefresh={reload}
+        onSelectRequest={(reqId) => { setScope("mine"); setId(reqId); }}
+      />
+    )}
     <section className="card" data-desk-start>
       <h2>{t("dk.start")}</h2>
       {data.start.length ? <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>{data.start.map((form) =>
@@ -108,17 +141,17 @@ function RequestLists({ data, t, date, dateTime }) {
         <div className="p6-tabs" role="tablist">
           <button type="button" role="tab" data-scope="mine" aria-selected={scope === "mine"} className={scope === "mine" ? "on" : ""}
             onClick={() => { setScope("mine"); setWorkflowFilter(""); setId(""); }}>
-            درخواست‌های من <span className="mono sm">({(data.myRequests || []).length})</span>
+            {t("dk.scopeMine")} <span className="mono sm">({(data.myRequests || []).length})</span>
           </button>
           <button type="button" role="tab" data-scope="all" aria-selected={scope === "all"} className={scope === "all" ? "on" : ""}
             onClick={() => { setScope("all"); setWorkflowFilter(""); setId(""); }}>
-            کارتابل (همه) <span className="mono sm">({data.active.length + data.archive.length})</span>
+            {t("dk.scopeAll")} <span className="mono sm">({data.active.length + data.archive.length})</span>
           </button>
         </div>
         {scope === "mine" && (data.myWorkflows || []).length > 0 && (
           <div className="row" style={{ gap: 4, flexWrap: "wrap", alignItems: "center" }} data-my-workflows>
-            <span className="sm muted">گردش‌کارهای درخواست‌های من:</span>
-            <button type="button" className={`btn ghost sm${!workflowFilter ? " on" : ""}`} onClick={() => setWorkflowFilter("")}>همه</button>
+            <span className="sm muted">{t("dk.myWorkflows")}</span>
+            <button type="button" className={`btn ghost sm${!workflowFilter ? " on" : ""}`} onClick={() => setWorkflowFilter("")}>{t("dk.all")}</button>
             {data.myWorkflows.map((wfItem) => (
               <button key={wfItem.id} type="button" data-my-wf={wfItem.code || wfItem.id}
                 className={`btn ghost sm${workflowFilter === wfItem.id ? " on" : ""}`}
@@ -131,29 +164,29 @@ function RequestLists({ data, t, date, dateTime }) {
       </div>
 
       <div className="row" style={{ gap: 6, flexWrap: "wrap", marginTop: 8, alignItems: "center" }} data-desk-filters>
-        <select aria-label="فیلتر گردش‌کار" value={workflowFilter} onChange={(e) => setWorkflowFilter(e.target.value)}>
-          <option value="">همه گردش‌کارها</option>
+        <select aria-label={t("dk.filterWf")} value={workflowFilter} onChange={(e) => setWorkflowFilter(e.target.value)}>
+          <option value="">{t("dk.allWfs")}</option>
           {workflowOptions.map((wfItem) => (
             <option key={wfItem.id} value={wfItem.id}>{wfItem.name}{wfItem.code ? ` (${wfItem.code})` : ""} ({wfItem.count})</option>
           ))}
         </select>
-        <select aria-label="فیلتر فرم" value={formFilter} onChange={(e) => setFormFilter(e.target.value)}>
-          <option value="">همه فرم‌ها</option>
+        <select aria-label={t("dk.filterForm")} value={formFilter} onChange={(e) => setFormFilter(e.target.value)}>
+          <option value="">{t("dk.allForms")}</option>
           {formOptions.map((f) => <option key={f.code} value={f.code}>{f.code} — {f.name}</option>)}
         </select>
-        <select aria-label="فیلتر وضعیت" value={status} onChange={(e) => setStatus(e.target.value)}>
+        <select aria-label={t("dk.filterStatus")} value={status} onChange={(e) => setStatus(e.target.value)}>
           <option value="">{t("dk.allStates")}</option>
           <option value="open">{t("dk.st.open")}</option>
           <option value="approved">{t("dk.st.approved")}</option>
           <option value="cancelled">{t("dk.rejected")}</option>
         </select>
-        <select aria-label="فیلتر مرحله" value={stageFilter} onChange={(e) => setStageFilter(e.target.value)}>
-          <option value="">همه مراحل</option>
+        <select aria-label={t("dk.filterStage")} value={stageFilter} onChange={(e) => setStageFilter(e.target.value)}>
+          <option value="">{t("dk.allStages")}</option>
           {stageOptions.map((st) => <option key={st} value={st}>{st}</option>)}
         </select>
-        <input type="date" aria-label="فیلتر تاریخ ایجاد" value={dateFilter} onChange={(e) => setDateFilter(e.target.value)} />
-        <input type="search" aria-label="جستجوی شماره درخواست" placeholder="شماره درخواست…" value={noFilter} onChange={(e) => setNoFilter(e.target.value)} style={{ minWidth: 140 }} />
-        {hasFilters && <button type="button" className="btn ghost sm" onClick={resetFilters}>پاک کردن فیلترها</button>}
+        <input type="date" aria-label={t("dk.filterDate")} value={dateFilter} onChange={(e) => setDateFilter(e.target.value)} />
+        <input type="search" aria-label={t("dk.searchNoLabel")} placeholder={t("dk.searchNo")} value={noFilter} onChange={(e) => setNoFilter(e.target.value)} style={{ minWidth: 140 }} />
+        {hasFilters && <button type="button" className="btn ghost sm" onClick={resetFilters}>{t("dk.clearFilters")}</button>}
       </div>
     </section>
 
@@ -182,14 +215,14 @@ function RequestLists({ data, t, date, dateTime }) {
             <thead><tr>
               <th>{t("dk.no")}</th>
               <th>{t("dk.form")}</th>
-              <th>گردش‌کار</th>
+              <th>{t("dk.wfCol")}</th>
               <th>{t("dk.titleCol")}</th>
               <th>{t("dk.date")}</th>
-              <th>آخرین تغییر</th>
+              <th>{t("dk.updatedCol")}</th>
               <th>{t("dk.stage")}</th>
-              <th>مسئول مرحله</th>
+              <th>{t("dk.assigneeCol")}</th>
               <th>{t("dk.status")}</th>
-              <th>عملیات</th>
+              <th>{t("dk.actionsCol")}</th>
             </tr></thead>
             <tbody>{rows.map((row) => <tr key={row.id} data-key={row.id} data-request={row.reportNo} data-current={row.id === id || undefined}
               onClick={() => setId(row.id)}
@@ -217,6 +250,7 @@ function RequestLists({ data, t, date, dateTime }) {
         {selected ? <RequestDetail key={selected.id} request={selected} openRequest={openRequest} /> : <p className="empty-note">{t("dk.pickRequest")}</p>}
       </section>
     </div>
+    {selected && <RequestHorizontalSubforms key={selected.id} request={selected} onParentRefresh={reload} />}
   </>;
 }
 
@@ -252,11 +286,11 @@ function RequestDetail({ request, openRequest }) {
       {data.deletable && <p className="sm muted" role="status">{t("dk.deletable")}</p>}
       {data.status === "open" && (
         <div className="sm" style={{ margin: "6px 0", padding: "6px 8px", borderRadius: 4, background: "var(--surface-2, rgba(128,128,128,0.08))" }} data-stage-summary>
-          <div><span className="muted">مسئولین مرحله فعلی: </span><b>{(data.currentAssignees || []).length ? data.currentAssignees.join("، ") : "—"}</b></div>
-          <div><span className="muted">مراحل باقی‌مانده: </span>
+          <div><span className="muted">{t("dk.currentAssignees")}</span><b>{(data.currentAssignees || []).length ? data.currentAssignees.join(t("c.sep")) : "—"}</b></div>
+          <div><span className="muted">{t("dk.remainingStages")}</span>
             {(data.remainingStages || []).length
-              ? data.remainingStages.map((s) => `${s.stageName}${s.assignees?.length ? ` (${s.assignees.join("، ")})` : ""}`).join(" ← ")
-              : "آخرین مرحله"}
+              ? data.remainingStages.map((s) => `${s.stageName}${s.assignees?.length ? ` (${s.assignees.join(t("c.sep"))})` : ""}`).join(" ← ")
+              : t("dk.lastStage")}
           </div>
         </div>
       )}
@@ -265,7 +299,7 @@ function RequestDetail({ request, openRequest }) {
           : data.status === "cancelled" ? t("dk.st.cancelled") : stage.stageSeq === data.stage ? t("dk.st.open") : t("dk.stagePending");
         return <article key={stage.stageSeq} data-stage-state={stage.current ? "current" : stage.remaining ? "remaining" : "done"}>
           <strong>{stage.stageName}</strong><span className="sm muted">{status}</span>
-          {(stage.assignees || []).length > 0 && <div className="sm muted">مسئولین: {stage.assignees.join("، ")}</div>}
+          {(stage.assignees || []).length > 0 && <div className="sm muted">{t("dk.assignees")}{stage.assignees.join(t("c.sep"))}</div>}
           {stage.groups.map((group) => <div className="desk-group" key={group.groupId}>
             <b>{group.name}</b>
             {group.here && data.status === "open" && <span className="desk-clock" title={t("dk.waitingGroup")} aria-label={t("dk.waitingGroup")}>◷</span>}

@@ -7,6 +7,7 @@ import { assertCan, ACTIONS } from "../../../../lib/authz.mjs";
 import * as plan from "../../../../lib/db/repos/planning.mjs";
 import { transferRights, assertImport, pmsScopeOf, assertPmsTargets } from "../../../../lib/db/repos/duty-pms-scope.mjs";
 import { assertContractAccess } from "../../../../lib/db/repos/users.mjs";
+import { assertRequestWriteAccess, recordChange } from "../../../../lib/db/repos/request-changes.mjs";
 
 /**
  * A version's planning rows (lib/db/repos/planning.mjs), reached through the
@@ -134,7 +135,74 @@ export async function POST(request) {
         },
       }[kind];
       if (!run) return Response.json({ error: `unknown kind: ${kind}` }, { status: 400 });
-      return Response.json({ ok: true, row: (await run()) ?? null });
+
+      const wantsRequest = !!(b.reportId || b.requireRequest === true || b.requireRequest === "true");
+      let reqCtx = null;
+      let beforeRows = [];
+      if (wantsRequest) {
+        const action = ["plan-remove", "req-remove", "comment-remove"].includes(kind) ? "delete"
+          : ["plan-add", "plan-copy", "plan-import"].includes(kind) ? "create" : "update";
+        reqCtx = await assertRequestWriteAccess(db, {
+          projectId,
+          contractId,
+          userId: user.id,
+          reportId: b.reportId || null,
+          formKey: "planning",
+          action,
+        });
+        if (kind === "plan-edit" && b.id) {
+          beforeRows = (await db.query("SELECT * FROM activity_plan WHERE id = $1 AND project_id = $2", [b.id, projectId])).rows;
+        } else if (kind === "plan-remove" && Array.isArray(b.ids) && b.ids.length) {
+          beforeRows = (await db.query("SELECT * FROM activity_plan WHERE id = ANY($1::uuid[]) AND project_id = $2", [b.ids, projectId])).rows;
+        } else if (kind === "plan-identifiers" && b.id) {
+          beforeRows = (await db.query("SELECT * FROM activity_plan WHERE id = $1 AND project_id = $2", [b.id, projectId])).rows;
+        }
+      }
+
+      const result = (await run()) ?? null;
+
+      if (reqCtx) {
+        const logPlan = async (actId, verId, actKind, beforeObj, afterObj) => {
+          if (!actId) return;
+          const nodeRow = (await db.query("SELECT node_id FROM wbs_activity WHERE id = $1", [actId])).rows[0];
+          await recordChange(db, {
+            projectId,
+            contractId: reqCtx.contractId,
+            reportId: reqCtx.reportId,
+            workflowId: reqCtx.workflowId,
+            formKey: "planning",
+            entityId: actId,
+            versionId: verId || b.versionId || null,
+            parentId: nodeRow?.node_id || null,
+            action: actKind,
+            stageSeq: reqCtx.stageSeq,
+            stageName: reqCtx.stageName,
+            stageColor: reqCtx.stageColor,
+            beforeData: beforeObj || null,
+            afterData: afterObj || null,
+            userId: user.id,
+          });
+        };
+        if (kind === "plan-add" && Array.isArray(b.activityIds)) {
+          const skipSet = new Set(result?.skipped || []);
+          for (const aid of b.activityIds) {
+            const pRow = (await db.query("SELECT * FROM activity_plan WHERE version_id = $1 AND activity_id = $2", [b.versionId, aid])).rows[0];
+            if (pRow && !skipSet.has(aid)) await logPlan(aid, b.versionId, "create", null, pRow);
+          }
+        } else if ((kind === "plan-edit" || kind === "plan-identifiers") && (result?.activity_id || beforeRows[0]?.activity_id)) {
+          const aid = result?.activity_id || beforeRows[0]?.activity_id;
+          await logPlan(aid, result?.version_id || b.versionId, "update", beforeRows[0] || null, result);
+        } else if (kind === "plan-remove") {
+          for (const old of beforeRows) await logPlan(old.activity_id, old.version_id, "delete", old, null);
+        } else if (kind === "plan-copy" && b.toVersionId) {
+          const { rows: copied } = await db.query("SELECT * FROM activity_plan WHERE version_id = $1 AND project_id = $2", [b.toVersionId, projectId]);
+          for (const pRow of copied) await logPlan(pRow.activity_id, b.toVersionId, "create", null, pRow);
+        } else if ((kind === "req" || kind === "comment") && b.activityId) {
+          await logPlan(b.activityId, b.versionId, b.id ? "update" : "create", null, result);
+        }
+      }
+
+      return Response.json({ ok: true, row: result });
     });
   } catch (e) { return errorResponse(e); }
 }

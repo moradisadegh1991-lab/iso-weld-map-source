@@ -12,6 +12,7 @@ import { usePrefs } from "../../../lib/client/prefs.mjs";
 import { PLAN_HEAD } from "../../../lib/eps/planning.mjs";
 import TemplateButton from "../../../components/ui/TemplateButton";
 import PlanningActivityHistory from "../../../components/eps/PlanningActivityHistory";
+import { RequestSelector } from "../../../components/eps/RequestSelector";
 
 /**
  * A version's planning (owner's requirements 2026-10-22, «PLANING»): like the
@@ -46,12 +47,16 @@ export default function PlanningPage() {
   const [ok, setOk] = useState(null);
   const [busy, setBusy] = useState(false);
   const [importChoice, setImportChoice] = useState(null);
+  const [selectedRequest, setSelectedRequest] = useState(null);
   const importCalendarId = importChoice?.versionId === versionId ? importChoice.id : tree.data?.version?.calendar?.id || "";
   const { height, grip } = useSplit("p6-planning", 380);
+  const reqAllowsCreate = !!selectedRequest && selectedRequest.canCreate;
+  const reqAllowsEdit = !!selectedRequest && selectedRequest.canEdit;
+  const reqAllowsDelete = !!selectedRequest && selectedRequest.canDelete;
 
   async function post(body, done, url = "/api/eps/planning") {
     setMsg(null); setOk(null); setBusy(true);
-    try { const r = await call(url, { method: "POST", body: JSON.stringify({ projectId, ...body }) }); tree.reload(); rows.reload(); history.reload();
+    try { const r = await call(url, { method: "POST", body: JSON.stringify({ projectId, reportId: selectedRequest?.id || null, requireRequest: true, ...body }) }); tree.reload(); rows.reload(); history.reload();
       if (body.kind !== "plan-edit") reloadBoard();
       if (done) setOk(done(r)); return r; }
     catch (e) { setMsg(e.message); return null; } finally { setBusy(false); }
@@ -63,7 +68,7 @@ export default function PlanningPage() {
     setMsg(null); setOk(null); setBusy(true);
     try {
       const form = new FormData();
-      for (const [k, v] of Object.entries({ projectId, kind: "plan-import", versionId, calendarId: importCalendarId })) form.set(k, v);
+      for (const [k, v] of Object.entries({ projectId, kind: "plan-import", versionId, calendarId: importCalendarId, reportId: selectedRequest?.id || "", requireRequest: "true" })) form.set(k, v);
       form.set("file", file);
       const res = await fetch("/api/eps/planning", { method: "POST", body: form, credentials: "same-origin" });
       const b = await res.json().catch(() => ({}));
@@ -107,7 +112,10 @@ export default function PlanningPage() {
   if (!pmsId) return <div className="page">{head}<p className="empty-note">{t("ep.noPlan")}</p></div>;
   if (!versionId) return <div className="page">{head}<p className="empty-note">{t("ep.pl.pickVersion")}</p></div>;
   if (!tree.data || !rows.data) return <div className="page">{head}<p className="muted">{t("common.loading")}</p></div>;
-  const may = rows.data.may.edit;
+  const baseMay = rows.data.may.edit;
+  const may = baseMay && (reqAllowsCreate || reqAllowsEdit || reqAllowsDelete);
+  const canCreateHere = baseMay && reqAllowsCreate;
+  const canEditHere = baseMay && reqAllowsEdit;
   const others = (pms?.versions || []).filter((v) => v.id !== versionId);
   const field = (k, label, type = "text", extra = {}) => (
     <span className="field" key={k}><label htmlFor={`pl-${k}`} className="sm">{label}</label>
@@ -118,60 +126,64 @@ export default function PlanningPage() {
       {head}
       {msg && <p className="err" role="alert">{msg}</p>}
       {ok && <p className="okmsg toast" role="status">{ok}</p>}
-      {may && <>
-        <div className="toolbar-left" data-plan-bar>
+      <div className="toolbar-left" data-plan-bar>
+        <RequestSelector projectId={projectId} contractId={contractId} formKey="planning"
+          value={selectedRequest?.id || ""} onChange={setSelectedRequest} />
+        {baseMay && <>
           {field("startOn", t("ep.pl.start"), "date")}
           {field("days", t("ep.pl.days"), "text", { inputMode: "numeric", style: { width: 70 } })}
           {field("endOn", t("ep.pl.finish"), "date", { disabled: String(f.days).trim() !== "", title: t("ep.pl.finishTip") })}
           {field("doneBefore", t("ep.pl.doneBefore"), "text", { inputMode: "decimal", style: { width: 100 }, placeholder: t("ep.pl.auto") })}
           {field("volumePlan", t("ep.pl.planned"), "text", { inputMode: "decimal", style: { width: 100 }, placeholder: t("ep.pl.auto") })}
           {field("description", t("ep.description"))}
-          <button className="btn" type="button" disabled={busy || sel?.kind !== "act"} data-add="single" onClick={() => add([sel.id])}>{t("pg.addSingle")}</button>
-          <button className="btn" type="button" disabled={busy || visible.length === 0} data-add="multi"
+          <button className="btn" type="button" disabled={busy || sel?.kind !== "act" || !canCreateHere} data-add="single" onClick={() => add([sel.id])}>{t("pg.addSingle")}</button>
+          <button className="btn" type="button" disabled={busy || visible.length === 0 || !canCreateHere} data-add="multi"
             onClick={() => { if (window.confirm(t("ep.pl.addMultiAsk", { n: visible.length }))) add(visible.map((a) => a.id)); }}>{t("pg.addMulti", { n: visible.length })}</button>
           <button className="btn ghost sm" type="button" onClick={() => setF(BLANK)}>{t("ep.pl.clear")}</button>
-        </div>
+        </>}
+      </div>
+      {baseMay && <>
         <p className="sm muted">{t("ep.pl.defaults")}</p>
         <div className="toolbar-left" data-plan-tools>
           {rows.data.may.fullPms && <><span className="field"><label htmlFor="pl-copy" className="sm">{t("ep.pl.copyFrom")}</label>
             <select id="pl-copy" value={copy.from} onChange={(e) => setCopy({ ...copy, from: e.target.value })}>
               <option value="">—</option>{others.map((v) => <option key={v.id} value={v.id}>{v.code} — {v.title}{v.master ? " (Master)" : ""}</option>)}</select></span>
           <label className="sm"><input type="checkbox" checked={copy.replace} onChange={(e) => setCopy({ ...copy, replace: e.target.checked })} /> {t("ep.pl.replace")}</label>
-          <button className="btn ghost sm" type="button" disabled={busy || !copy.from} data-plan-copy
+          <button className="btn ghost sm" type="button" disabled={busy || !copy.from || !canCreateHere} data-plan-copy
             onClick={() => { if (window.confirm(t("ep.pl.copyAsk", { from: others.find((v) => v.id === copy.from)?.code || "", to: rows.data.version.code })))
               post({ kind: "plan-copy", fromVersionId: copy.from, toVersionId: versionId, replace: copy.replace }, (r) => t("ep.pl.copied", r.row)); }}>{t("ep.pl.copy")}</button></>}
           <TemplateButton kind="planning" />
           {rows.data.may.export !== false && <button className="btn ghost sm" type="button" onClick={exportSheet} data-plan-export>{t("ep.pl.export")}</button>}
           {rows.data.may.fullPms && rows.data.may.import !== false && <><CalendarSelect calendars={tree.data.version.calendars} value={importCalendarId} required
             onChange={(id) => setImportChoice({ versionId, id })} />
-          <label className="btn ghost sm" style={{ cursor: "pointer" }}>{t("ep.pl.import")}
-            <input type="file" accept=".xlsx,.xls" hidden data-plan-import disabled={busy || !importCalendarId} onChange={(e) => { const x = e.target.files?.[0]; e.target.value = ""; if (x && window.confirm(t("ep.pl.importAsk", { name: x.name }))) importFile(x); }} /></label></>}
+          <label className="btn ghost sm" style={{ cursor: canCreateHere ? "pointer" : "not-allowed", opacity: canCreateHere ? 1 : 0.5 }}>{t("ep.pl.import")}
+            <input type="file" accept=".xlsx,.xls" hidden data-plan-import disabled={busy || !importCalendarId || !canCreateHere} onChange={(e) => { const x = e.target.files?.[0]; e.target.value = ""; if (x && window.confirm(t("ep.pl.importAsk", { name: x.name }))) importFile(x); }} /></label></>}
         </div>
       </>}
       <div style={{ height }}>
         <ActivityGrid planningDates data={tree.data} columns={columns} defaultCols={["code", "activityNo", "name", "unit", "volActual", "done", "inPlan", "pStart", "pDays", "pFinish", "pBefore", "pPlanned"]}
           storeKey="p6-planning" selected={sel?.id} onSelect={(r) => setSel(r)} onVisible={setVisible}
-          onEditIdentifiers={may ? (row) => {
+          onEditIdentifiers={canEditHere ? (row) => {
             const p = plan.get(row.id);
             if (p) setIdentifierEdit({ versionId, activity: p, planId: p.id });
           } : undefined}
-          onEditActivityNo={may ? (row, activityNo) => {
+          onEditActivityNo={canEditHere ? (row, activityNo) => {
             const p = plan.get(row.id);
             if (p) return post({ kind: "plan-identifiers", id: p.id, code: p.code, activityNo }, () => t("ep.identifiers.saved"));
           } : undefined}
-          onOpen={may ? (r) => { setSel(r); add([r.id]); } : null} />
+          onOpen={canCreateHere ? (r) => { setSel(r); add([r.id]); } : null} />
       </div>
       {grip}
       <div className="p6-detail" data-plan-rows>
         <div className="p6-tabs" role="tablist"><button type="button" role="tab" aria-selected className="on">{t("ep.historyTitle")}</button></div>
         {selectedActivityId && plan.get(selectedActivityId) && <CalendarSelect calendars={tree.data.version.calendars}
           value={plan.get(selectedActivityId).calendar_id} inherited={tree.data.version.calendar?.name}
-          disabled={!may || busy} onChange={(calendarId) => post({ kind: "plan-edit", id: plan.get(selectedActivityId).id, calendarId }, () => t("ep.cal.saved"))} />}
+          disabled={!canEditHere || busy} onChange={(calendarId) => post({ kind: "plan-edit", id: plan.get(selectedActivityId).id, calendarId }, () => t("ep.cal.saved"))} />}
         <PlanningActivityHistory data={history.data} selected={sel} loading={history.busy} error={history.error}
-          onEditIdentifiers={may && selectedActivityId && plan.has(selectedActivityId) ? () => {
+          onEditIdentifiers={canEditHere && selectedActivityId && plan.has(selectedActivityId) ? () => {
             setIdentifierEdit({ versionId, activity: plan.get(selectedActivityId), planId: plan.get(selectedActivityId).id });
           } : undefined}
-          onEditActivityNo={may && selectedActivityId && plan.has(selectedActivityId) ? (activityNo) =>
+          onEditActivityNo={canEditHere && selectedActivityId && plan.has(selectedActivityId) ? (activityNo) =>
             post({ kind: "plan-identifiers", id: plan.get(selectedActivityId).id, code: plan.get(selectedActivityId).code, activityNo }, () => t("ep.identifiers.saved"))
           : undefined} />
         {identifierEdit?.versionId === versionId && <PlanIdentifiers key={identifierEdit.planId} {...identifierEdit}

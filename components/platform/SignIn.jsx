@@ -112,7 +112,8 @@ export default function SignIn() {
 /** The language, before signing in: a visitor who does not read Persian can still find the way in. */
 function LangPick({ lang, setPref }) {
   return (
-    <div className={styles.languages} role="group" aria-label="Language / زبان / اللغة">   // i18n: the picker's name in all three languages
+    /* i18n: the picker's name in all three languages */
+    <div className={styles.languages} role="group" aria-label="Language / زبان / اللغة">
       {Object.entries(LANGS).map(([k, l]) => (
         <button key={k} type="button" lang={k} aria-pressed={k === lang} onClick={() => setPref("lang", k)}>{l.name}</button>
       ))}
