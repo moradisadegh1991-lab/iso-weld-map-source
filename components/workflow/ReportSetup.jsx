@@ -7,6 +7,7 @@ import { useConfirm } from "../ui/ConfirmDialog";
 import Fold from "../../components/ui/Fold";
 import TreeEditor from "../../components/ui/TreeEditor";
 import TableKit from "../../components/ui/TableKit";
+import TileTabs from "../ui/TileTabs";
 import { usePrefs } from "../../lib/client/prefs.mjs";
 
 /**
@@ -705,8 +706,6 @@ function Workflow({ wf, data, post, perm, tr, contractId = null, mayEditTree = f
   const [memberFoldOpen, setMemberFoldOpen] = useState({});
   const [memberRightsOpen, setMemberRightsOpen] = useState({});
   const dragging = useRef(null);
-  const draggingCard = useRef(null);
-  const [overCard, setOverCard] = useState(null);
   const [cardOrder, setCardOrder] = useState(() => {
     if (Array.isArray(wf.subformOrder) && wf.subformOrder.length === 4) return wf.subformOrder;
     try {
@@ -767,36 +766,18 @@ function Workflow({ wf, data, post, perm, tr, contractId = null, mayEditTree = f
   const groupTarget = (g) => isSharedWf
     ? { ...sharedCtx, ...(g.inherited ? { sourceGroupId: g.id } : { localGroupId: g.id }) }
     : { groupId: g.id, contractId };
-  const wrapSubform = (key, titleText, extraAttr, content) => (
-    <div
-      key={key}
-      className={`card hstrip-card${key === "stages" || key === "headers" ? " wide" : ""}${overCard === key ? " drag-over" : ""}`}
-      {...extraAttr}
-      onDragOver={(e) => { if (draggingCard.current && draggingCard.current !== key) { e.preventDefault(); if (overCard !== key) setOverCard(key); } }}
-      onDragLeave={() => setOverCard((cur) => (cur === key ? null : cur))}
-      onDrop={(e) => {
-        if (!draggingCard.current) return;
-        e.preventDefault();
-        const src = draggingCard.current;
-        draggingCard.current = null;
-        setOverCard(null);
-        reorderCards(src, key);
-      }}>
-      <div
-        className="hstrip-draghead"
-        draggable
-        title="برای تغییر ترتیب زیرفرم‌ها، بکشید و رها کنید"
-        onDragStart={(e) => { draggingCard.current = key; e.dataTransfer.setData("text/plain", key); e.dataTransfer.effectAllowed = "move"; }}
-        onDragEnd={() => { draggingCard.current = null; setOverCard(null); }}>
-        <span className="row" style={{ gap: 6, alignItems: "center" }}>
-          <span aria-hidden="true" className="muted">⠿</span>
-          <b style={{ margin: 0 }}>{titleText}</b>
-        </span>
-        <span className="sm muted">جابه‌جایی افقی</span>
-      </div>
-      {content}
-    </div>
-  );
+  const badgeOf = {
+    stages: wf.stageList.length,
+    pages: wf.pages.length,
+    headers: (Array.isArray(wf.headerFields) ? wf.headerFields : []).length,
+  };
+  const wrapSubform = (key, titleText, extraAttr, content) => ({
+    key,
+    title: SUBFORM_TITLES[key] || titleText,
+    attrs: extraAttr,
+    content,
+    badge: badgeOf[key],
+  });
 
   const subformsByKey = {
     details: wrapSubform(
@@ -1129,8 +1110,16 @@ function Workflow({ wf, data, post, perm, tr, contractId = null, mayEditTree = f
 
   return (
     <>
-      <div className="hstrip" data-wf-subforms>
-        {cardOrder.map((k) => subformsByKey[k]).filter(Boolean)}
+      <div data-wf-subforms>
+        <TileTabs
+          name="wf-subforms"
+          storageKey="epc.wf.activeTile"
+          tiles={cardOrder.map((k) => subformsByKey[k]).filter(Boolean)}
+          reorderable
+          onReorder={reorderCards}
+          ariaLabel="زیرفرم‌های گردش کار"
+          reorderHint="برای تغییر ترتیب، تایل را به چپ یا راست بکشید و رها کنید (یا Alt+Shift+پیکان)"
+        />
       </div>
       <WorkflowRequests wf={wf} tr={tr} />
     </>
