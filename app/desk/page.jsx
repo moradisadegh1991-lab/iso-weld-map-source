@@ -6,7 +6,7 @@ import { usePlatform, useProjectData } from "../../lib/client/platform.mjs";
 import { usePrefs } from "../../lib/client/prefs.mjs";
 import TableKit from "../../components/ui/TableKit";
 import TreeEditor from "../../components/ui/TreeEditor";
-import { WorkflowRequestManager, RequestHorizontalSubforms } from "../../components/desk/RequestSubforms";
+import { RequestHorizontalSubforms } from "../../components/desk/RequestSubforms";
 
 const codesOf = (node) => (node.code && String(node.id).startsWith("type:")) ? [node.code] : (node.children || []).flatMap(codesOf);
 
@@ -40,7 +40,6 @@ function RequestLists({ data, t, date, dateTime, num, reload }) {
   const [dateFilter, setDateFilter] = useState("");
   const [noFilter, setNoFilter] = useState("");
   const [id, setId] = useState("");
-  const [activeWfManagerId, setActiveWfManagerId] = useState(null);
 
   const openRequest = (row) => {
     if (!row?.href) return;
@@ -96,37 +95,23 @@ function RequestLists({ data, t, date, dateTime, num, reload }) {
   }, [sourceRows, status, codes, workflowFilter, formFilter, stageFilter, dateFilter, noFilter]);
 
   const selected = rows.find((row) => row.id === id);
-  const managedWorkflow = (data.actionableWorkflows || []).find((w) => w.id === activeWfManagerId) || null;
   return <>
     {(data.actionableWorkflows || []).length > 0 && (
       <section className="card" data-actionable-workflows>
         <h2>{t("dk.actionableWf")}</h2>
         <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
           {data.actionableWorkflows.map((wfItem) => (
-            <button
+            <Link
               key={wfItem.id}
-              type="button"
+              href={`/desk/workflow/${encodeURIComponent(wfItem.id)}`}
               data-create-wf-request={wfItem.code || wfItem.id}
-              className={`btn sm${activeWfManagerId === wfItem.id ? "" : " ghost"}`}
-              onClick={() => setActiveWfManagerId(activeWfManagerId === wfItem.id ? null : wfItem.id)}
+              className="btn sm ghost"
             >
               {t("dk.createReq", { name: `${wfItem.name}${wfItem.code ? ` (${wfItem.code})` : ""}` })}
-            </button>
+            </Link>
           ))}
         </div>
       </section>
-    )}
-    {managedWorkflow && (
-      <WorkflowRequestManager
-        key={managedWorkflow.id}
-        workflow={managedWorkflow}
-        requests={data.myRequests || []}
-        projectId={projectId}
-        contractId={contractId}
-        onClose={() => setActiveWfManagerId(null)}
-        onRefresh={reload}
-        onSelectRequest={(reqId) => { setScope("mine"); setId(reqId); }}
-      />
     )}
     <section className="card" data-desk-start>
       <h2>{t("dk.start")}</h2>

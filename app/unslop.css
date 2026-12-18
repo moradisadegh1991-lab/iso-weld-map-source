@@ -817,3 +817,19 @@ button.ghost.sm {
   border-radius: 10px;
   border: 1px solid var(--ok);
 }
+
+/* ── Horizontal tiles (components/ui/TileTabs.jsx) ── */
+.tiletabs { margin-block: 12px; }
+.tiletabs-strip { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; scrollbar-width: thin; }
+.tiletab { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 8px; min-height: 40px; min-width: 132px; padding: 8px 12px; border: 1px solid var(--rule); border-radius: var(--r); background: var(--surf); color: var(--ink-2); font: inherit; font-size: 13px; text-align: start; cursor: pointer; transition: border-color 150ms var(--ease), background-color 150ms var(--ease), color 150ms var(--ease); }
+.tiletab:hover { background: var(--hover); color: var(--ink); }
+.tiletab:focus-visible { outline: 2px solid var(--cy); outline-offset: 2px; }
+.tiletab.on { border-color: var(--cy); background: var(--surf2); color: var(--ink-strong); font-weight: 500; box-shadow: inset 0 -2px 0 var(--cy); }
+.tiletab[draggable="true"] { cursor: grab; }
+.tiletab[draggable="true"]:active { cursor: grabbing; }
+.tiletab.drag-over { border-style: dashed; border-color: var(--cy); }
+.tiletab-grip { width: 6px; height: 12px; flex: none; opacity: .55; background-image: radial-gradient(currentColor 1px, transparent 1.2px); background-size: 3px 4px; }
+.tiletab-badge { min-width: 20px; padding: 0 6px; border-radius: 999px; background: var(--hover-strong); color: var(--ink-2); font-size: 11px; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
+.tiletab.on .tiletab-badge { color: var(--ink-strong); }
+.tiletabs-panel { margin-top: 8px; border: 1px solid var(--rule); border-radius: var(--r-lg); background: var(--surf); }
+.tiletabs-panel[hidden] { display: none !important; }
