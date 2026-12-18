@@ -307,4 +307,119 @@ test("copyPms dependency guards and full deep copy (WBS + activities + daily rep
   });
 });
 
+test("deferred row deletion: unanimous multi-stage final approver confirmation executes on last stage approval & records history", async () => {
+  await as(async () => {
+    const { rows: [engRow] } = await db.query("SELECT company_id FROM app_user WHERE id = $1", [U.eng.id]);
+    await users.updateProfile(db, { userId: U.pm.id, companyId: engRow.company_id });
+    await users.setContractMember(db, { projectId: P, contractId, userId: U.pm.id, position: "مدیر", access: "manage", status: "active", decree: "WFR-PM" });
+
+    // Build 3-stage workflow with explicit final approvers per stage
+    const delWf = await wfs.saveWorkflow(db, { projectId: P, code: "WF-DEL", name: "Three-Stage Delete Flow", contractId });
+    const st1 = await rp.upsertStage(db, { projectId: P, workflowId: delWf.id, seq: 1, name: "مهندسی", approverUserId: U.eng.id });
+    const st2 = await rp.upsertStage(db, { projectId: P, workflowId: delWf.id, seq: 2, name: "کنترل پروژه", approverUserId: U.rev.id });
+    const st3 = await rp.upsertStage(db, { projectId: P, workflowId: delWf.id, seq: 3, name: "مدیریت طرح", approverUserId: U.pm.id });
+    const g1 = await rp.upsertGroup(db, { projectId: P, stageId: st1.id, seq: 1, name: "G1" });
+    const g2 = await rp.upsertGroup(db, { projectId: P, stageId: st2.id, seq: 1, name: "G2" });
+    const g3 = await rp.upsertGroup(db, { projectId: P, stageId: st3.id, seq: 1, name: "G3" });
+    await rp.setGroupMember(db, { projectId: P, groupId: g1.id, userId: U.eng.id, permissions: ["view", "create", "edit", "delete", "delete_content", "sign", "approve"] });
+    await rp.setGroupMember(db, { projectId: P, groupId: g1.id, userId: U.rev.id, permissions: ["view", "edit"] });
+    await rp.setGroupMember(db, { projectId: P, groupId: g2.id, userId: U.rev.id, permissions: ["view", "edit", "sign", "approve"] });
+    await rp.setGroupMember(db, { projectId: P, groupId: g3.id, userId: U.pm.id, permissions: ["view", "sign", "approve"] });
+
+    const delType = await rp.upsertReportType(db, { projectId: P, code: "WF-DEL-R", name: "درخواست حذف سه مرحله‌ای" });
+    await wfs.attachWorkflow(db, { projectId: P, reportTypeId: delType.id, workflowId: delWf.id });
+
+    // Create two leaf WBS nodes to test unanimous approval (delNodeA) vs rejection (delNodeB) and cancel (delNodeC)
+    const delNodeA = await eps.saveNode(db, { projectId: P, pmsId, parentId: parentNodeId, code: "01.98", name: "Node A to delete", wf: 0, userId: U.eng.id });
+    const delNodeB = await eps.saveNode(db, { projectId: P, pmsId, parentId: parentNodeId, code: "01.99", name: "Node B to preserve", wf: 0, userId: U.eng.id });
+    const delNodeC = await eps.saveNode(db, { projectId: P, pmsId, parentId: parentNodeId, code: "01.97", name: "Node C cancel test", wf: 0, userId: U.eng.id });
+
+    // Case A & B in same multi-stage request
+    const reqDel = await rp.createReport(db, {
+      projectId: P, reportTypeId: delType.id, contractId, reportDate: "2026-10-15", title: "درخواست حذف ردیف‌ها",
+      content: { schema: "wf1", header: {} }, userId: U.eng.id,
+    });
+
+    const stagedA = await reqChanges.stageDeferredDelete(db, {
+      projectId: P, contractId, reportId: reqDel.id, workflowId: delWf.id, formKey: "wbs",
+      entityId: delNodeA.id, pmsId, parentId: parentNodeId, stageSeq: 1, stageName: "مهندسی",
+      beforeData: delNodeA, deletePayload: { route: "eps", kind: "node-remove", pmsId, id: delNodeA.id }, userId: U.eng.id,
+    });
+    const stagedB = await reqChanges.stageDeferredDelete(db, {
+      projectId: P, contractId, reportId: reqDel.id, workflowId: delWf.id, formKey: "wbs",
+      entityId: delNodeB.id, pmsId, parentId: parentNodeId, stageSeq: 1, stageName: "مهندسی",
+      beforeData: delNodeB, deletePayload: { route: "eps", kind: "node-remove", pmsId, id: delNodeB.id }, userId: U.eng.id,
+    });
+    equal(stagedA.row.delete_status, "pending");
+
+    // Non-approver (U.rev is in g1 without final approver role at stage 1) cannot decide delete
+    await throws(
+      () => reqChanges.decidePendingDelete(db, { projectId: P, reportId: reqDel.id, changeId: stagedA.row.id, decision: "approve", userId: U.rev.id }),
+      "تأییدکنندهٔ نهایی مرحلهٔ فعلی"
+    );
+
+    // Stage 1 final approver approves delete for both A and B, and approves stage 1 -> rows STILL exist in DB
+    await reqChanges.decidePendingDelete(db, { projectId: P, reportId: reqDel.id, changeId: stagedA.row.id, decision: "approve", userId: U.eng.id });
+    await reqChanges.decidePendingDelete(db, { projectId: P, reportId: reqDel.id, changeId: stagedB.row.id, decision: "approve", userId: U.eng.id });
+    await rp.signReport(db, { projectId: P, reportId: reqDel.id, userId: U.eng.id });
+    await rp.approveStage(db, { projectId: P, reportId: reqDel.id, userId: U.eng.id });
+    assert((await db.query("SELECT 1 FROM wbs_node WHERE id = $1", [delNodeA.id])).rows.length === 1, "Node A not deleted after stage 1");
+
+    // Stage 2 final approver approves A, REJECTS B -> still neither deleted yet before last stage approval
+    await reqChanges.decidePendingDelete(db, { projectId: P, reportId: reqDel.id, changeId: stagedA.row.id, decision: "approve", userId: U.rev.id });
+    await reqChanges.decidePendingDelete(db, { projectId: P, reportId: reqDel.id, changeId: stagedB.row.id, decision: "reject", comment: "نیاز به حفظ ردیف B", userId: U.rev.id });
+    await rp.signReport(db, { projectId: P, reportId: reqDel.id, userId: U.rev.id });
+    await rp.approveStage(db, { projectId: P, reportId: reqDel.id, userId: U.rev.id });
+    assert((await db.query("SELECT 1 FROM wbs_node WHERE id = $1", [delNodeA.id])).rows.length === 1, "Node A not deleted before final stage");
+
+    // Stage 3 (LAST) final approver confirms delete of A (and even approves B, which was rejected at stage 2)
+    await reqChanges.decidePendingDelete(db, { projectId: P, reportId: reqDel.id, changeId: stagedA.row.id, decision: "approve", userId: U.pm.id });
+    await reqChanges.decidePendingDelete(db, { projectId: P, reportId: reqDel.id, changeId: stagedB.row.id, decision: "approve", userId: U.pm.id });
+
+    // Still exists right BEFORE approveStage(last)!
+    assert((await db.query("SELECT 1 FROM wbs_node WHERE id = $1", [delNodeA.id])).rows.length === 1, "Node A still exists before final stage approval");
+
+    // Check canDecideDelete flag before final approval
+    const snapBeforeFinal = (await rp.snapshotOf(db, { projectId: P, reportId: reqDel.id })).snapshot;
+    const fcBefore = await reqChanges.requestFormChanges(db, { projectId: P, reportId: reqDel.id, userId: U.pm.id, snapshot: snapBeforeFinal });
+    equal(fcBefore.wbs.items.find((x) => x.entityId === delNodeA.id).canDecideDelete, true);
+
+    // Final stage approval triggers deferred delete execution!
+    await rp.signReport(db, { projectId: P, reportId: reqDel.id, userId: U.pm.id });
+    await rp.approveStage(db, { projectId: P, reportId: reqDel.id, userId: U.pm.id });
+
+    // Verify Node A is NOW deleted from wbs_node, while Node B (rejected at stage 2) is preserved!
+    equal((await db.query("SELECT 1 FROM wbs_node WHERE id = $1", [delNodeA.id])).rows.length, 0, "Node A deleted after unanimous + last stage approval");
+    equal((await db.query("SELECT 1 FROM wbs_node WHERE id = $1", [delNodeB.id])).rows.length, 1, "Node B preserved because stage 2 rejected delete");
+
+    const { rows: finalLogs } = await db.query(
+      "SELECT entity_id, delete_status, executed_at FROM request_change_log WHERE report_id = $1 AND action = 'delete'",
+      [reqDel.id]);
+    const logA = finalLogs.find((x) => x.entity_id === delNodeA.id);
+    const logB = finalLogs.find((x) => x.entity_id === delNodeB.id);
+    equal(logA.delete_status, "executed");
+    assert(logA.executed_at, "executed_at timestamp recorded on executed delete");
+    equal(logB.delete_status, "rejected");
+
+    const histA = await reqChanges.entityChangeHistory(db, { projectId: P, formKey: "wbs", entityId: delNodeA.id });
+    equal(histA[0].deleteStatus, "executed");
+    equal(histA[0].stages.length, 3);
+
+    // Case C: Cancelling an open request marks pending deletes rejected and preserves row
+    const reqCancel = await rp.createReport(db, {
+      projectId: P, reportTypeId: delType.id, contractId, reportDate: "2026-10-16", title: "لغو حذف",
+      content: { schema: "wf1", header: {} }, userId: U.eng.id,
+    });
+    await reqChanges.stageDeferredDelete(db, {
+      projectId: P, contractId, reportId: reqCancel.id, workflowId: delWf.id, formKey: "wbs",
+      entityId: delNodeC.id, pmsId, parentId: parentNodeId, stageSeq: 1, stageName: "مهندسی",
+      beforeData: delNodeC, deletePayload: { route: "eps", kind: "node-remove", pmsId, id: delNodeC.id }, userId: U.eng.id,
+    });
+    await rp.cancelReport(db, { projectId: P, reportId: reqCancel.id, comment: "انصراف از حذف", userId: U.eng.id });
+    equal((await db.query("SELECT 1 FROM wbs_node WHERE id = $1", [delNodeC.id])).rows.length, 1, "Node C kept on cancel");
+    const { rows: [cLog] } = await db.query("SELECT delete_status FROM request_change_log WHERE report_id = $1 AND entity_id = $2", [reqCancel.id, delNodeC.id]);
+    equal(cLog.delete_status, "rejected");
+  });
+});
+
 await run();

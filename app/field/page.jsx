@@ -10,6 +10,7 @@ import { savePack, loadPack, enqueue, listOps, updateOp, removeOp } from "../../
 import { compressPhoto, blobToBase64 } from "../../lib/client/photo.mjs";
 import Scanner from "../../components/field/Scanner";
 import PhotoStrip from "../../components/quality/PhotoStrip";
+import { Icon } from "../../components/ui/Icon";
 
 /**
  * The field page: scan or type, see the item, record what was done —
@@ -456,7 +457,7 @@ function InspectionCard({ ir, myParty, may, capture, queued }) {
 /** The camera, one tap: on a phone it opens straight to the back camera. */
 function PhotoButton({ label, onFile }) {
   return (
-    <label className="btn ghost photo-btn">📷 {label}
+    <label className="btn ghost photo-btn"><Icon name="camera" size={16} /> {label}
       <input type="file" accept="image/*" capture="environment" aria-label={label}
              onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; onFile(f); }} />
     </label>

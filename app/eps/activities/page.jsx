@@ -62,7 +62,7 @@ export default function ActivitiesPage() {
       : { reportId: selectedRequest?.id || null, requireRequest: true };
     try {
       const r = await call(url, { method: "POST", body: JSON.stringify({ projectId, pmsId, versionId, ...reqFields, ...body }) });
-      reload(); detail.reload(); setChangeRefresh((n) => n + 1); if (done) setOk(done(r)); return r;
+      reload(); detail.reload(); setChangeRefresh((n) => n + 1); if (done) setOk(r?.deferredDelete ? r.message : done(r)); return r;
     }
     catch (e) { setMsg(e.message); return null; }
   }
@@ -75,7 +75,14 @@ export default function ActivitiesPage() {
     });
     const batch = async (list, done) => {
       setMsg(null); setOk(null);
-      try { for (const b of list) await send(b); live.current.reload(); live.current.detail.reload(); setChangeRefresh((n) => n + 1); if (done) setOk(done); return true; }
+      try {
+        let lastRes = null;
+        for (const b of list) lastRes = await send(b);
+        live.current.reload(); live.current.detail.reload(); setChangeRefresh((n) => n + 1);
+        if (lastRes?.deferredDelete) setOk(lastRes.message);
+        else if (done) setOk(done);
+        return true;
+      }
       catch (e) { setMsg(e.message); live.current.reload(); return false; }
     };
     const own = (v) => ({ name: v.name, unit: v.unit, wf: wOut(v.wf), volumeActual: v.volActual === "" ? null : v.volActual,

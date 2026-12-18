@@ -12,22 +12,22 @@ const codesOf = (node) => (node.code && String(node.id).startsWith("type:")) ? [
 
 export default function DeskPage() {
   const { contractId, projectId } = usePlatform();
-  const { t, date, dateTime } = usePrefs();
+  const { t, date, dateTime, num } = usePrefs();
   const { data, error, reload } = useProjectData((id) => `/api/desk?projectId=${id}&contractId=${contractId || ""}`);
   return <div className="page">
     <div className="pagehead"><h1>{t("dk.title")}</h1>
       {data && <span className="sub">
-        {t("dk.sub", { n: data.active.length, w: data.active.filter((row) => row.waits.length).length })} ·{" "}
-        <Link href="/notifications" data-desk-notes>{t("dk.notes", { u: data.notifications.unread, r: data.notifications.awaitingReply })}</Link>
+        {t("dk.sub", { n: num(data.active.length), w: num(data.active.filter((row) => row.waits.length).length) })} ·{" "}
+        <Link href="/notifications" data-desk-notes>{t("dk.notes", { u: num(data.notifications.unread), r: num(data.notifications.awaitingReply) })}</Link>
       </span>}
     </div>
     {error && <p className="err" role="alert">{error}</p>}
     {!data && !error && <p className="muted">{t("common.loading")}</p>}
-    {data && <RequestLists key={`${projectId}:${contractId}`} data={data} t={t} date={date} dateTime={dateTime} reload={reload} />}
+    {data && <RequestLists key={`${projectId}:${contractId}`} data={data} t={t} date={date} dateTime={dateTime} num={num} reload={reload} />}
   </div>;
 }
 
-function RequestLists({ data, t, date, dateTime, reload }) {
+function RequestLists({ data, t, date, dateTime, num, reload }) {
   const router = useRouter();
   const { projectId, contractId, setContract } = usePlatform();
   const [scope, setScope] = useState("mine");
@@ -141,11 +141,11 @@ function RequestLists({ data, t, date, dateTime, reload }) {
         <div className="p6-tabs" role="tablist">
           <button type="button" role="tab" data-scope="mine" aria-selected={scope === "mine"} className={scope === "mine" ? "on" : ""}
             onClick={() => { setScope("mine"); setWorkflowFilter(""); setId(""); }}>
-            {t("dk.scopeMine")} <span className="mono sm">({(data.myRequests || []).length})</span>
+            {t("dk.scopeMine")} <span className="mono sm">({num((data.myRequests || []).length)})</span>
           </button>
           <button type="button" role="tab" data-scope="all" aria-selected={scope === "all"} className={scope === "all" ? "on" : ""}
             onClick={() => { setScope("all"); setWorkflowFilter(""); setId(""); }}>
-            {t("dk.scopeAll")} <span className="mono sm">({data.active.length + data.archive.length})</span>
+            {t("dk.scopeAll")} <span className="mono sm">({num(data.active.length + data.archive.length)})</span>
           </button>
         </div>
         {scope === "mine" && (data.myWorkflows || []).length > 0 && (
@@ -156,7 +156,7 @@ function RequestLists({ data, t, date, dateTime, reload }) {
               <button key={wfItem.id} type="button" data-my-wf={wfItem.code || wfItem.id}
                 className={`btn ghost sm${workflowFilter === wfItem.id ? " on" : ""}`}
                 onClick={() => setWorkflowFilter(workflowFilter === wfItem.id ? "" : wfItem.id)}>
-                {wfItem.name}{wfItem.code ? ` (${wfItem.code})` : ""} · <span className="mono">{wfItem.count}</span>
+                {wfItem.name}{wfItem.code ? ` (${wfItem.code})` : ""} · <span className="mono">{num(wfItem.count)}</span>
               </button>
             ))}
           </div>

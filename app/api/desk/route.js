@@ -12,7 +12,7 @@ import * as wf from "../../../lib/reports/workflow.mjs";
 import { groupsOf } from "../../../lib/reports/workflow.mjs";
 import { deskOf, assigneesOf } from "../../../lib/db/repos/desk.mjs";
 import { notificationsOf } from "../../../lib/db/repos/notifications.mjs";
-import { requestFormChanges } from "../../../lib/db/repos/request-changes.mjs";
+import { requestFormChanges, decidePendingDelete } from "../../../lib/db/repos/request-changes.mjs";
 import { getStore } from "../../../lib/storage/index.mjs";
 import { sniffImage } from "../../../lib/quality/photo.mjs";
 import { logEvent } from "../../../lib/db/repos/log.mjs";
@@ -106,7 +106,10 @@ export async function GET(request) {
             ORDER BY n.created_at DESC`,
           [reportId, projectId]);
 
-        const formChanges = await requestFormChanges(db, { projectId, reportId });
+        const formChanges = await requestFormChanges(db, { projectId, reportId, userId: user.id, snapshot: state.snapshot });
+        const deleteHistory = Object.values(formChanges).flatMap((f) =>
+          (f.items || []).filter((it) => it.action === "delete").map((it) => ({ ...it, formLabel: f.label, formKey: f.formKey }))
+        );
         const rawHeader = state.content?.header;
         const headerValues = rawHeader && typeof rawHeader === "object"
           ? (rawHeader.base && typeof rawHeader.base === "object" ? rawHeader.base : rawHeader)
@@ -177,6 +180,8 @@ export async function GET(request) {
           notes,
           accessibleForms,
           formChanges,
+          deleteHistory,
+          isCurrentStageApprover: state.report.status === "open" && wf.isStageFinalApprover(state.snapshot, stage, user.id),
           signatureBoxes: view.signatureBoxes,
           workflowView: {
             stages: (state.snapshot.stages || []).map((st) => ({
@@ -436,6 +441,17 @@ export async function POST(request) {
         return Response.json({ ok: true });
       }
 
+      if (kind === "delete-decision") {
+        const res = await decidePendingDelete(db, {
+          projectId,
+          reportId,
+          changeId: body.changeId,
+          decision: body.decision,
+          comment: body.comment || null,
+          userId: user.id,
+        });
+        return Response.json({ ok: true, ...res });
+      }
       if (kind === "sign") {
         await reports.signReport(db, { projectId, reportId, groupId: body.groupId || null, acceptChanges: !!body.acceptChanges, userId: user.id });
         return Response.json({ ok: true });

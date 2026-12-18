@@ -11,6 +11,7 @@ import { usePrefs } from "../../lib/client/prefs.mjs";
 import { localizeNav } from "../../lib/i18n/nav.mjs";
 import SignIn from "./SignIn";
 import ErrorBoundary from "./ErrorBoundary";
+import { Icon, SectionIcon } from "../ui/Icon";
 
 /**
  * The frame every page sits in.
@@ -135,8 +136,13 @@ function Frame({ p, pathname, children }) {
   return (
     <div className={`shell ${rail ? "rail" : ""} ${drawer ? "drawer" : ""}`}>
       <header className="topbar">
-        <button className="hamb" aria-label={t("shell.menu")} onClick={() => setDrawer(!drawer)}>☰</button>
-        <span className="brand"><span className="logo">EPC</span><span className="t">EPC&nbsp;PLATFORM</span></span>
+        <button className="hamb" aria-label={t("shell.menu")} onClick={() => setDrawer(!drawer)}>
+          <Icon name="menu" size={16} />
+        </button>
+        <span className="brand">
+          <span className="logo" aria-hidden="true">E</span>
+          <span className="t" dir="ltr">EPC Platform</span>
+        </span>
         {planningHeader && <div className="pms-languages" dir="ltr">
           {["fa", "en", "ar"].map((code) => <button type="button" key={code} lang={code}
             aria-pressed={lang === code} onClick={() => setPref("lang", code)}>{code}</button>)}
@@ -146,14 +152,14 @@ function Frame({ p, pathname, children }) {
         {section && !planningHeader && <span className="crumb">{groupOf ? `${groupOf.label} ›` : ""} {section.tabs.length > 1 ? `${section.title} ›` : ""} <b style={{ color: "var(--ink)", fontWeight: 500 }}>{here.title}</b></span>}
         <span className="grow" />
         <button className="iconbtn" onClick={toggleTheme} title={theme === "light" ? t("shell.themeDark") : t("shell.themeLight")} aria-label={t("shell.toggleTheme")}>
-          {theme === "light" ? "☾" : "☀"}
+          <Icon name={theme === "light" ? "moon" : "sun"} size={16} />
         </button>
         <div className="usermenu">
           <button onClick={() => setMenu(!menu)} aria-haspopup="menu" aria-expanded={menu}>
             <span className="avatar">{initials}</span>
             <span className="t" style={{ maxWidth: 160, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{name}</span>
             {p.role && <span className={`role-pill role-${p.role}`}>{roleName(p.role)}</span>}
-            <span aria-hidden style={{ fontSize: 9, color: "var(--dim)" }}>▾</span>
+            <Icon name="chevronDown" size={13} style={{ color: "var(--dim)" }} />
           </button>
           {menu && (
             <div className="menu" role="menu">
@@ -162,12 +168,29 @@ function Frame({ p, pathname, children }) {
                 <span className="e">{p.user?.email}</span>
                 <span className="sm muted">{roleName(p.role)} · {areas.length ? areas.map((a) => AREAS[a]).join(t("c.sep")) : t("shell.allAreas")}</span>
               </div>
-              <button role="menuitem" onClick={toggleTheme}>{theme === "light" ? `☾ ${t("shell.themeDark")}` : `☀ ${t("shell.themeLight")}`}</button>
-              {can(membership, "project:members") && <Link role="menuitem" href="/admin">⚿ {t("shell.users")}</Link>}
-              <Link role="menuitem" href="/account">⚙ {t("shell.settings")}</Link>
-              <button role="menuitem" onClick={() => p.signOut()}>⏻ {t("shell.signOut")}</button>
+              <button role="menuitem" onClick={toggleTheme}>
+                <Icon name={theme === "light" ? "moon" : "sun"} size={15} />
+                <span>{theme === "light" ? t("shell.themeDark") : t("shell.themeLight")}</span>
+              </button>
+              {can(membership, "project:members") && (
+                <Link role="menuitem" href="/admin">
+                  <Icon name="users" size={15} />
+                  <span>{t("shell.users")}</span>
+                </Link>
+              )}
+              <Link role="menuitem" href="/account">
+                <Icon name="settings" size={15} />
+                <span>{t("shell.settings")}</span>
+              </Link>
+              <button role="menuitem" onClick={() => p.signOut()}>
+                <Icon name="logout" size={15} />
+                <span>{t("shell.signOut")}</span>
+              </button>
               <button role="menuitem" className="danger" title={t("shell.signOutAllTitle")}
-                      onClick={() => { if (confirm(t("shell.signOutAllConfirm"))) p.signOut({ everywhere: true }); }}>⏻ {t("shell.signOutAll")}</button>
+                      onClick={() => { if (confirm(t("shell.signOutAllConfirm"))) p.signOut({ everywhere: true }); }}>
+                <Icon name="logout" size={15} />
+                <span>{t("shell.signOutAll")}</span>
+              </button>
             </div>
           )}
         </div>
@@ -199,7 +222,8 @@ function Frame({ p, pathname, children }) {
             return (
               <div key={g.group} className={`nav-grp ${isClosed ? "closed" : ""}`}>
                 <button className="grp" onClick={() => { setOpenGroup(isClosed ? g.group : null); setOpenSection(null); }} aria-expanded={!isClosed}>
-                  <span>{g.label}</span><span className="chev" aria-hidden>▾</span>
+                  <span>{g.label}</span>
+                  <Icon name="chevronDown" size={14} className="chev" />
                 </button>
                 <div className="items">
                   {g.items.map((i) => {
@@ -209,11 +233,12 @@ function Frame({ p, pathname, children }) {
                       {rail ? <NavLink i={i} on={on} /> : <>
                         <button type="button" className={on ? "on" : ""} aria-expanded={expanded}
                           onClick={() => setOpenSection(expanded ? null : i.key)}>
-                          <span className="ic" aria-hidden>{i.icon}</span><span>{i.title}</span>
-                          <span className="nav-section-arrow" aria-hidden>{expanded ? "▾" : "▸"}</span>
+                          <span className="ic" aria-hidden="true"><SectionIcon sectionKey={i.key} isForm={!!i.form} size={16} /></span>
+                          <span className="t">{i.title}</span>
+                          <Icon name={expanded ? "chevronDown" : (lang === "en" ? "chevronEnd" : "chevronStart")} size={14} className="nav-section-arrow" />
                         </button>
                         {expanded && <div className="nav-section-tiles">
-                          {i.tabs.map((x) => <NavLink key={x.href} i={{ ...x, status: "live" }} on={x.href === here?.href} />)}
+                          {i.tabs.map((x) => <NavLink key={x.href} i={{ ...x, parentKey: i.key, status: "live" }} on={x.href === here?.href} />)}
                         </div>}
                       </>}
                     </div>;
@@ -225,7 +250,8 @@ function Frame({ p, pathname, children }) {
         </div>
         <div className="nav-foot">
           <button onClick={toggleRail} title={rail ? t("shell.expand") : t("shell.collapse")} aria-label={rail ? t("shell.expand") : t("shell.collapse")}>
-            {(lang === "en") !== rail ? "«" : "»"} <span className="t">{rail ? "" : t("shell.collapse")}</span>
+            <Icon name={rail ? "panelExpand" : "panelCollapse"} size={16} className="icon-directional" />
+            <span className="t">{rail ? "" : t("shell.collapse")}</span>
           </button>
         </div>
       </nav>
@@ -307,7 +333,7 @@ function ContractPicker({ p, projects }) {
 function SectionTabs({ section, here }) {
   return (
     <nav className="section-tabs no-print" aria-label={section.title}>
-      <span className="st-title"><span aria-hidden>{section.icon}</span> {section.title}</span>
+      <span className="st-title"><SectionIcon sectionKey={section.key} size={16} /> {section.title}</span>
       {/* Links to pages, not ARIA tabs: each is its own address. */}
       <div className="st-list">
         {section.tabs.map((t) => (
@@ -323,14 +349,15 @@ function NavLink({ i, on, onClick }) {
   const { t } = usePrefs();
   const soon = i.status !== "live";
   const cls = `${on ? "on" : ""} ${soon ? "soon" : ""}`.trim();
+  const ic = <span className="ic" aria-hidden="true"><SectionIcon sectionKey={i.parentKey || i.key} isForm={!!i.form} size={16} /></span>;
   // A planned section is a span, not a dead link: a link that goes nowhere
   // is worse than one that is visibly not ready.
   if (soon) {
-    return <a className={cls} aria-disabled="true" title={i.title}><span className="ic">{i.icon}</span><span className="t">{i.title}</span><span className="tail">{t("shell.soon")}</span></a>;
+    return <a className={cls} aria-disabled="true" title={i.title}>{ic}<span className="t">{i.title}</span><span className="tail">{t("shell.soon")}</span></a>;
   }
   return (
     <Link href={i.href} className={cls} aria-current={on ? "page" : undefined} title={i.desc ? `${i.title} — ${i.desc}` : i.title} onClick={onClick}>
-      <span className="ic">{i.icon}</span><span className="t">{i.title}</span>
+      {ic}<span className="t">{i.title}</span>
     </Link>
   );
 }

@@ -2,6 +2,7 @@
 import { useMemo, useState } from "react";
 import { diffPayload } from "../lib/review/payload-diff.mjs";
 import TableKit from "./ui/TableKit";
+import { Icon } from "./ui/Icon";
 
 /**
  * Correcting a persisted run.
@@ -57,7 +58,7 @@ export default function EditPanel({ session, run, edited, onApplied, onReload })
     <div className="editpanel">
       {locked && (
         <div className="locked">
-          <b>🔒 تأییدشده و قفل</b>
+          <b><Icon name="lock" size={14} style={{ marginInlineEnd: 6, verticalAlign: "-2px" }} />تأییدشده و قفل</b>
           <span className="mono sm">
             {run.run.approvedBy || "—"} · {String(run.run.approvedAt).slice(0, 10)}
             {run.run.approvedSha256 ? ` · ${run.run.approvedSha256.slice(0, 12)}` : ""}
