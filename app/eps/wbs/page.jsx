@@ -90,7 +90,7 @@ export default function WbsPage() {
       });
       reload(); reloadBoard();
       if (!isSettings) setChangeRefresh((n) => n + 1);
-      if (done) setOk(done(r)); return r;
+      if (done) setOk(r?.deferredDelete ? r.message : done(r)); return r;
     }
     catch (e) { setMsg(e.message); return null; }
   }
@@ -104,7 +104,14 @@ export default function WbsPage() {
     });
     const batch = async (list, done) => {
       setMsg(null); setOk(null);
-      try { for (const b of list) await send(b); live.current.reload(); live.current.reloadBoard(); setChangeRefresh((n) => n + 1); if (done) setOk(done); return true; }
+      try {
+        let lastRes = null;
+        for (const b of list) lastRes = await send(b);
+        live.current.reload(); live.current.reloadBoard(); setChangeRefresh((n) => n + 1);
+        if (lastRes?.deferredDelete) setOk(lastRes.message);
+        else if (done) setOk(done);
+        return true;
+      }
       catch (e) { setMsg(e.message); live.current.reload(); return false; }
     };
     const num = (v) => (v === "" || v === undefined ? null : v);

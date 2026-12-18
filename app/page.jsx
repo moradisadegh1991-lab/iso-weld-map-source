@@ -5,6 +5,7 @@ import { navigationFor, narrowed, formsForContract } from "../lib/platform/navig
 import { can } from "../lib/authz.mjs";
 import { usePrefs } from "../lib/client/prefs.mjs";
 import { localizeNav } from "../lib/i18n/nav.mjs";
+import { SectionIcon } from "../components/ui/Icon";
 
 /**
  * The launchpad.
@@ -24,7 +25,7 @@ export default function Home() {
     tiles: Array.isArray(project?.tiles) ? project.tiles : [],
     party: project?.inspection_party || null,
   };
-  const { lang } = usePrefs();
+  const { lang, num } = usePrefs();
   const nav = localizeNav(navigationFor(membership, can, { forms: formsForContract(project?.forms, contractId) }), lang);
   // a member narrowed to tiles sees their tiles, not the project's numbers
   const mine = narrowed(membership);
@@ -40,7 +41,7 @@ export default function Home() {
   return (
     <div className="page">
       <div className="pagehead">
-        <h1>{project ? `${project.code} — ${project.name}` : "میز کار"}</h1>
+        <h1>{project ? <><bdi dir="ltr" className="mono">{project.code}</bdi> — <bdi>{project.name}</bdi></> : "میز کار"}</h1>
         {project && <span className="sub">نمای کلی پروژه</span>}
       </div>
 
@@ -55,49 +56,49 @@ export default function Home() {
 
       {o && (
         <div className="tiles">
-          <Stat href="/subsystems" icon="◈" title="ساب‌سیستم‌ها"
+          <Stat href="/subsystems" title="ساب‌سیستم‌ها"
                 total={subsystems.total}
                 empty="هنوز شکست سیستم وارد نشده"
-                desc={`${subsystems.ready} از ${subsystems.total} آمادهٔ تحویل`}
-                value={subsystems.total}
+                desc={`${num(subsystems.ready)} از ${num(subsystems.total)} آمادهٔ تحویل`}
+                value={num(subsystems.total)}
                 tone={subsystems.ready === subsystems.total ? "ok" : "warn"} />
 
-          <Stat href="/contractors" icon="⚑" title="پیمانکاران"
+          <Stat href="/contractors" title="پیمانکاران"
                 total={contractors.total}
                 empty="هنوز پیمانکاری ثبت نشده"
                 desc={contractors.lapsed > 0
-                  ? `${contractors.lapsed} مورد صلاحیت منقضی با کار باز`
+                  ? `${num(contractors.lapsed)} مورد صلاحیت منقضی با کار باز`
                   : "همه با صلاحیت معتبر"}
-                value={contractors.total}
+                value={num(contractors.total)}
                 tone={contractors.lapsed > 0 ? "bad" : "ok"} />
 
-          <Stat href="/equipment" icon="⚙" title="تجهیزات"
+          <Stat href="/equipment" title="تجهیزات"
                 total={tags.total}
                 empty="هنوز لیست تجهیزات وارد نشده"
                 desc={tags.unclassified > 0
-                  ? `${tags.unclassified} تگ در انتظار تعیین نوع`
+                  ? `${num(tags.unclassified)} تگ در انتظار تعیین نوع`
                   : "همهٔ تگ‌ها زنجیره دارند"}
-                value={tags.total}
+                value={num(tags.total)}
                 tone={tags.unclassified > 0 ? "warn" : "ok"} />
 
-          <Stat href="/piping" icon="⟜" title="جوش‌ها"
+          <Stat href="/piping" title="جوش‌ها"
                 total={welds.total}
                 empty="هنوز رجیستری ساخته نشده"
-                desc={`${welds.tested} بازرسی‌شده از ${welds.total}`}
-                value={welds.total}
+                desc={`${num(welds.tested)} بازرسی‌شده از ${num(welds.total)}`}
+                value={num(welds.total)}
                 tone={welds.awaitingNdt > 0 ? "warn" : "ok"} />
 
-          <Stat href="/piping" icon="❏" title="مدارک"
+          <Stat href="/piping" title="مدارک"
                 total={documents.total}
                 empty="هنوز مدرکی بارگذاری نشده"
-                desc={`${documents.approved} رجیستر تأییدشده`}
-                value={documents.total} tone={null} />
+                desc={`${num(documents.approved)} رجیستر تأییدشده`}
+                value={num(documents.total)} tone={null} />
 
-          <Stat href="/qc" icon="✓" title="در انتظار NDT"
+          <Stat href="/qc" title="در انتظار NDT"
                 total={welds.total}
                 empty="جوشی ثبت نشده که بازرسی بخواهد"
                 desc="جوشِ زده‌شده که هنوز بازرسی نشده"
-                value={welds.awaitingNdt}
+                value={num(welds.awaitingNdt)}
                 tone={welds.awaitingNdt > 0 ? "warn" : "ok"} />
         </div>
       )}
@@ -112,9 +113,11 @@ export default function Home() {
             <div className="lp-tiles">
               {tiles.map((t) => (
                 <Link key={t.href} href={t.href} className="lp-tile" data-tile={t.href}>
-                  <span className="lp-head">{t.title}</span>
+                  <span className="lp-head">
+                    <SectionIcon sectionKey={t.sec.key} isForm={!!t.form} size={16} />
+                    <span>{t.title}</span>
+                  </span>
                   <span className="lp-sub">{t.sec.tabs.filter((x) => !x.log).length > 1 ? t.sec.title : t.sec.desc}</span>
-                  <span className="lp-foot"><span className="lp-ic" aria-hidden="true">{t.form ? "⇄" : t.sec.icon}</span></span>
                 </Link>))}
             </div>
           </section>
@@ -136,14 +139,13 @@ export default function Home() {
  *
  * Same rule as the engine's: a check fed no input must not return a verdict.
  */
-function Stat({ href, icon, title, desc, value, tone, total, empty }) {
+function Stat({ href, title, desc, value, tone, total, empty }) {
   const nothing = total === 0;
   return (
     <Link href={href} className="tile">
-      <span className="ic">{icon}</span>
       <span className="t">{title}</span>
-      <span className="d">{nothing ? empty : desc}</span>
       <span className={`big ${nothing ? "" : tone || ""}`}>{value}</span>
+      <span className="d">{nothing ? empty : desc}</span>
     </Link>
   );
 }

@@ -13,7 +13,7 @@ import { BUDGET_MODES, SEPARATORS } from "../../../lib/eps/wbs.mjs";
 import { PMS_TYPES } from "../../../lib/db/repos/eps.mjs";
 import { importPlan, convertLegacy, legacyImports } from "../../../lib/db/repos/eps-import.mjs";
 import { logEvent } from "../../../lib/db/repos/log.mjs";
-import { assertRequestWriteAccess, recordChange } from "../../../lib/db/repos/request-changes.mjs";
+import { assertRequestWriteAccess, recordChange, stageDeferredDelete } from "../../../lib/db/repos/request-changes.mjs";
 
 /**
  * EPS, PMS versions, WBS and activity templates (lib/db/repos/eps.mjs).
@@ -272,6 +272,47 @@ export async function POST(request) {
             beforeData = (await db.query("SELECT * FROM wbs_activity WHERE id = $1 AND project_id = $2", [b.id, projectId])).rows[0] || null;
           }
         }
+      }
+
+      if (reqCtx && metaTrack?.action === "delete") {
+        if (!beforeData) return Response.json({ error: "ردیف مورد نظر برای حذف یافت نشد." }, { status: 404 });
+        const pmsId = metaTrack.formKey === "pms"
+          ? (b.id || null)
+          : (beforeData.pms_id || b.pmsId || null);
+        const versionId = metaTrack.formKey === "version" ? (b.id || b.versionId || null) : (b.versionId || null);
+        const parentId = beforeData.parent_id ?? beforeData.node_id ?? b.parentId ?? b.nodeId ?? null;
+        const staged = await stageDeferredDelete(db, {
+          projectId,
+          contractId: reqCtx.contractId,
+          reportId: reqCtx.reportId,
+          workflowId: reqCtx.workflowId,
+          formKey: metaTrack.formKey,
+          entityId: beforeData.id || b.id,
+          pmsId,
+          versionId,
+          parentId,
+          stageSeq: reqCtx.stageSeq,
+          stageName: reqCtx.stageName,
+          stageColor: reqCtx.stageColor,
+          beforeData,
+          deletePayload: {
+            route: "eps",
+            kind,
+            epsKind: b.epsKind || null,
+            id: beforeData.id || b.id,
+            all: b.all === true || b.all === "true",
+            pmsId,
+            versionId,
+          },
+          userId: user.id,
+        });
+        return Response.json({
+          ok: true,
+          deferredDelete: true,
+          changeId: staged.row.id,
+          duplicate: staged.duplicate,
+          message: "درخواست حذف ردیف ثبت شد و پس از تأیید حذف توسط تأییدکنندگان نهایی همهٔ مراحل و تأیید نهایی مرحلهٔ آخر اجرا خواهد شد.",
+        });
       }
 
       const result = (await run()) ?? null;

@@ -9,6 +9,7 @@ import {
   eligibleRequestsForForm,
   entityChangeHistory,
   changedEntitiesForRequests,
+  decidePendingDelete,
 } from "../../../../lib/db/repos/request-changes.mjs";
 
 /**
@@ -62,8 +63,44 @@ export async function GET(request) {
         entityId,
         pmsId,
         includePmsChildren,
+        userId: user.id,
       });
       return Response.json({ history });
+    });
+  } catch (e) { return errorResponse(e); }
+}
+
+export async function POST(request) {
+  try {
+    const body = await request.json().catch(() => ({}));
+    const { projectId, kind, reportId, changeId, decision, comment } = body;
+    if (!projectId) return Response.json({ error: "projectId is required" }, { status: 400 });
+    const { db, user, membership } = await authenticate(request, { projectId });
+    if (!membership) return Response.json({ error: "not found" }, { status: 404 });
+    assertCan(membership, ACTIONS.VIEW_PROJECT);
+
+    return await withProject(db, projectId, async () => {
+      if (kind === "delete-decision") {
+        if (!reportId || !changeId) return Response.json({ error: "reportId and changeId are required" }, { status: 400 });
+        const { rows: [rep] } = await db.query(
+          `SELECT COALESCE(r.contract_id, t.form_contract_id) AS contract_id
+             FROM report r JOIN report_type t ON t.id = r.report_type_id
+            WHERE r.id = $1 AND r.project_id = $2`,
+          [reportId, projectId]);
+        if (rep?.contract_id) {
+          await assertContractAccess(db, { projectId, contractId: rep.contract_id, userId: user.id, role: membership.role });
+        }
+        const res = await decidePendingDelete(db, {
+          projectId,
+          reportId,
+          changeId,
+          decision,
+          comment: comment || null,
+          userId: user.id,
+        });
+        return Response.json({ ok: true, ...res });
+      }
+      return Response.json({ error: `unknown kind: ${kind}` }, { status: 400 });
     });
   } catch (e) { return errorResponse(e); }
 }

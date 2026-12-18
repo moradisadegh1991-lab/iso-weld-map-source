@@ -58,7 +58,7 @@ export default function PlanningPage() {
     setMsg(null); setOk(null); setBusy(true);
     try { const r = await call(url, { method: "POST", body: JSON.stringify({ projectId, reportId: selectedRequest?.id || null, requireRequest: true, ...body }) }); tree.reload(); rows.reload(); history.reload();
       if (body.kind !== "plan-edit") reloadBoard();
-      if (done) setOk(done(r)); return r; }
+      if (done) setOk(r?.deferredDelete ? r.message : done(r)); return r; }
     catch (e) { setMsg(e.message); return null; } finally { setBusy(false); }
   }
   const add = (ids) => post({ kind: "plan-add", versionId, activityIds: ids, ...f },

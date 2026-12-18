@@ -82,7 +82,7 @@ export default function EpsPage() {
       const updated = reload();
       if (isCal) await updated;
       else setChangeRefresh((n) => n + 1);
-      if (done) setOk(done(r));
+      if (done) setOk(r?.deferredDelete ? r.message : done(r));
       return r;
     }
     catch (e) { setMsg(e.message); return null; }
@@ -106,8 +106,11 @@ export default function EpsPage() {
   const removeNow = async (rows, all) => {
     setMsg(null); setOk(null);
     try {
-      for (const r of rows) await call("/api/eps", { method: "POST", body: JSON.stringify({ projectId, contractId, kind: "eps-remove", epsKind: r.kind, id: r.item.id, all, reportId: selectedRequest?.id || null, requireRequest: true }) });
-      setOk(t("ep.removed")); setChangeRefresh((n) => n + 1); reload(); return true;
+      let lastRes = null;
+      for (const r of rows) {
+        lastRes = await call("/api/eps", { method: "POST", body: JSON.stringify({ projectId, contractId, kind: "eps-remove", epsKind: r.kind, id: r.item.id, all, reportId: selectedRequest?.id || null, requireRequest: true }) });
+      }
+      setOk(lastRes?.deferredDelete ? lastRes.message : t("ep.removed")); setChangeRefresh((n) => n + 1); reload(); return true;
     } catch (e) { setMsg(e.message); reload(); return false; }
   };
   async function askRemovePms(p) {
@@ -131,7 +134,14 @@ export default function EpsPage() {
     });
     const batch = async (list, done) => {
       setMsg(null); setOk(null);
-      try { for (const b of list) await send(b); live.current.reload(); setChangeRefresh((n) => n + 1); if (done) setOk(done); return true; }
+      try {
+        let lastRes = null;
+        for (const b of list) lastRes = await send(b);
+        live.current.reload(); setChangeRefresh((n) => n + 1);
+        if (lastRes?.deferredDelete) setOk(lastRes.message);
+        else if (done) setOk(done);
+        return true;
+      }
       catch (e) { setMsg(e.message); live.current.reload(); return false; }
     };
     const n = (v) => (v === "" || v === undefined ? null : v);
@@ -174,7 +184,7 @@ export default function EpsPage() {
           [dir < 0 ? "beforeId" : "afterId"]: to.id }], t(row.kind === "node" ? "ep.bd.pmsOrder" : "ep.bd.versionOrder"));
       },
     };
-  }, [data, projectId, contractId, call]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [data, projectId, contractId, call, selectedRequest, reqAllowsCreate, reqAllowsEdit, reqAllowsDelete]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!sel || !tree) return;
     const it = tree.roots.find((p) => p.id === sel.id) || tree.roots.flatMap((p) => p.activities).find((v) => v.id === sel.id);

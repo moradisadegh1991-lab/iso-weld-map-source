@@ -7,7 +7,7 @@ import { assertCan, ACTIONS } from "../../../../lib/authz.mjs";
 import * as plan from "../../../../lib/db/repos/planning.mjs";
 import { transferRights, assertImport, pmsScopeOf, assertPmsTargets } from "../../../../lib/db/repos/duty-pms-scope.mjs";
 import { assertContractAccess } from "../../../../lib/db/repos/users.mjs";
-import { assertRequestWriteAccess, recordChange } from "../../../../lib/db/repos/request-changes.mjs";
+import { assertRequestWriteAccess, recordChange, stageDeferredDelete } from "../../../../lib/db/repos/request-changes.mjs";
 
 /**
  * A version's planning rows (lib/db/repos/planning.mjs), reached through the
@@ -156,7 +156,44 @@ export async function POST(request) {
           beforeRows = (await db.query("SELECT * FROM activity_plan WHERE id = ANY($1::uuid[]) AND project_id = $2", [b.ids, projectId])).rows;
         } else if (kind === "plan-identifiers" && b.id) {
           beforeRows = (await db.query("SELECT * FROM activity_plan WHERE id = $1 AND project_id = $2", [b.id, projectId])).rows;
+        } else if (kind === "req-remove" && b.id) {
+          beforeRows = (await db.query("SELECT * FROM activity_requirement WHERE id = $1 AND project_id = $2", [b.id, projectId])).rows;
+        } else if (kind === "comment-remove" && b.id) {
+          beforeRows = (await db.query("SELECT * FROM activity_comment WHERE id = $1 AND project_id = $2", [b.id, projectId])).rows;
         }
+      }
+
+      if (reqCtx && ["plan-remove", "req-remove", "comment-remove"].includes(kind)) {
+        const stagedIds = [];
+        for (const old of beforeRows) {
+          const aid = old.activity_id || b.activityId || old.id;
+          const nodeRow = aid ? (await db.query("SELECT node_id, code, name FROM wbs_activity WHERE id = $1", [aid])).rows[0] : null;
+          const staged = await stageDeferredDelete(db, {
+            projectId,
+            contractId: reqCtx.contractId,
+            reportId: reqCtx.reportId,
+            workflowId: reqCtx.workflowId,
+            formKey: "planning",
+            entityId: aid,
+            versionId: old.version_id || b.versionId || null,
+            parentId: nodeRow?.node_id || null,
+            stageSeq: reqCtx.stageSeq,
+            stageName: reqCtx.stageName,
+            stageColor: reqCtx.stageColor,
+            beforeData: { ...old, code: nodeRow?.code || old.code, name: nodeRow?.name || old.title || old.body },
+            deletePayload: kind === "plan-remove"
+              ? { route: "planning", kind: "plan-remove", ids: [old.id] }
+              : { route: "planning", kind, id: old.id },
+            userId: user.id,
+          });
+          stagedIds.push(staged.row.id);
+        }
+        return Response.json({
+          ok: true,
+          deferredDelete: true,
+          changeIds: stagedIds,
+          message: "درخواست حذف ردیف ثبت شد و پس از تأیید حذف توسط تأییدکنندگان نهایی همهٔ مراحل و تأیید نهایی مرحلهٔ آخر اجرا خواهد شد.",
+        });
       }
 
       const result = (await run()) ?? null;

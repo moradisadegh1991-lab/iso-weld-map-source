@@ -11,7 +11,7 @@ import { transferRights, assertImport, pmsScopeOf, assertPmsTargets, assertPmsCo
 import { assertContractAccess } from "../../../../lib/db/repos/users.mjs";
 import { REL_TYPES, BUDGET_UNITS, ROLE_STATUS, QTY_MODES } from "../../../../lib/eps/activities.mjs";
 import { fromDailySheet } from "../../../../lib/eps/daily-sheet.mjs";
-import { assertRequestWriteAccess, recordChange } from "../../../../lib/db/repos/request-changes.mjs";
+import { assertRequestWriteAccess, recordChange, stageDeferredDelete } from "../../../../lib/db/repos/request-changes.mjs";
 import * as XLSX from "xlsx";
 
 /**
@@ -249,6 +249,37 @@ export async function POST(request) {
           action,
         });
       }
+      if (reqCtx && kind.endsWith("-remove")) {
+        const entityId = b.activityId || b.predId || b.id || null;
+        if (entityId) {
+          const actMeta = (await db.query("SELECT id, node_id, code, name FROM wbs_activity WHERE id = $1 AND project_id = $2", [entityId, projectId])).rows[0] || null;
+          const staged = await stageDeferredDelete(db, {
+            projectId,
+            contractId: reqCtx.contractId,
+            reportId: reqCtx.reportId,
+            workflowId: reqCtx.workflowId,
+            formKey: kind.startsWith("progress-") ? "progress" : "activity",
+            entityId,
+            pmsId: b.pmsId || null,
+            versionId: b.versionId || null,
+            parentId: actMeta?.node_id || null,
+            stageSeq: reqCtx.stageSeq,
+            stageName: reqCtx.stageName,
+            stageColor: reqCtx.stageColor,
+            beforeData: { ...(actMeta || {}), ...b, id: b.id || entityId },
+            deletePayload: { route: "activities", kind, id: b.id || entityId },
+            userId: user.id,
+          });
+          return Response.json({
+            ok: true,
+            deferredDelete: true,
+            changeId: staged.row.id,
+            duplicate: staged.duplicate,
+            message: "درخواست حذف ردیف ثبت شد و پس از تأیید حذف توسط تأییدکنندگان نهایی همهٔ مراحل و تأیید نهایی مرحلهٔ آخر اجرا خواهد شد.",
+          });
+        }
+      }
+
       const result = (await run()) ?? null;
       if (reqCtx) {
         const actId = b.activityId || b.predId || result?.activity_id || result?.id || null;

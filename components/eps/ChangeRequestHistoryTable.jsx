@@ -1,5 +1,6 @@
 "use client";
-import { useProjectData } from "../../lib/client/platform.mjs";
+import { useState } from "react";
+import { usePlatform, useProjectData } from "../../lib/client/platform.mjs";
 import { usePrefs } from "../../lib/client/prefs.mjs";
 import TableKit from "../ui/TableKit";
 
@@ -8,7 +9,8 @@ const STATUS_FA = { open: "در جریان", approved: "تأیید نهایی", 
 /**
  * Subform «درخواست تغییرات» showing every request that created, updated, or
  * deleted the selected entity (or PMS + its versions), ordered newest-first,
- * with per-stage decision dates, values colored by workflow stage rules, and comments.
+ * with per-stage decision dates, values colored by workflow stage rules, comments,
+ * and Final Approver row-deletion confirmation buttons beside pending deletions.
  */
 export default function ChangeRequestHistoryTable({
   projectId,
@@ -20,7 +22,10 @@ export default function ChangeRequestHistoryTable({
   emptyText = "برای این ردیف هنوز درخواست تغییری ثبت نشده است.",
   refreshKey = 0,
 }) {
+  const { call } = usePlatform();
   const { date, dateTime } = usePrefs();
+  const [busyId, setBusyId] = useState(null);
+  const [errMsg, setErrMsg] = useState(null);
   const targetUrl = (id) => {
     if (!entityId && !pmsId) return null;
     const params = new URLSearchParams({ projectId: id, formKey });
@@ -29,7 +34,23 @@ export default function ChangeRequestHistoryTable({
     if (includePmsChildren) params.set("includePmsChildren", "1");
     return `/api/eps/request-changes?${params.toString()}`;
   };
-  const { data, error } = useProjectData(targetUrl, [formKey, entityId, pmsId, includePmsChildren, refreshKey]);
+  const { data, error, reload } = useProjectData(targetUrl, [formKey, entityId, pmsId, includePmsChildren, refreshKey]);
+
+  const sendDeleteDecision = async (reportId, changeId, decision) => {
+    setErrMsg(null);
+    setBusyId(`${changeId}:${decision}`);
+    try {
+      await call("/api/eps/request-changes", {
+        method: "POST",
+        body: JSON.stringify({ projectId, kind: "delete-decision", reportId, changeId, decision }),
+      });
+      reload();
+    } catch (e) {
+      setErrMsg(e.message);
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   if (!entityId && !pmsId) {
     return <p className="empty-note">ابتدا یک ردیف را انتخاب کنید تا سابقهٔ درخواست تغییرات آن نمایش داده شود.</p>;
@@ -51,10 +72,16 @@ export default function ChangeRequestHistoryTable({
     const stages = req.stages?.length ? req.stages : [{ stageSeq: 1, stageName: "—", color: null, approvedAt: null, rejectedAt: null, value: "—", comments: null }];
     return stages.map((st, idx) => ({
       key: `${req.reportId}-${st.stageSeq}-${idx}`,
+      reportId: req.reportId,
       reportNo: req.reportNo,
       reportTitle: req.reportTitle,
       reportDate: req.reportDate,
       status: req.status,
+      action: req.action,
+      changeId: req.changeId,
+      deleteStatus: req.deleteStatus,
+      canDecideDelete: req.canDecideDelete && idx === 0,
+      myStageDeleteDecision: req.myStageDeleteDecision,
       stageName: st.stageName,
       color: st.color,
       approvedAt: st.approvedAt,
@@ -64,9 +91,12 @@ export default function ChangeRequestHistoryTable({
     }));
   });
 
+  const hasDeleteCols = history.some((h) => h.action === "delete" && (h.canDecideDelete || h.deleteStatus));
+
   return (
     <section data-change-history={formKey}>
       <h3>{title} <span className="sm muted">({history.length} درخواست)</span></h3>
+      {errMsg && <p className="err sm" role="alert">{errMsg}</p>}
       <div className="tablewrap">
         <TableKit name={`change-history-${formKey}`} min={1}>
           <table className="dtable sm">
@@ -79,6 +109,7 @@ export default function ChangeRequestHistoryTable({
                 <th>تاریخ تأیید نهایی یا رد درخواست در مرحله</th>
                 <th>مقدار تأیید شده در مرحله</th>
                 <th>توضیحات / کامنت‌ها در مرحله</th>
+                {hasDeleteCols && <th>تأیید حذف ردیف</th>}
               </tr>
             </thead>
             <tbody>
@@ -106,6 +137,35 @@ export default function ChangeRequestHistoryTable({
                       {r.value || "—"}
                     </td>
                     <td>{r.comments || "—"}</td>
+                    {hasDeleteCols && (
+                      <td>
+                        {r.canDecideDelete && r.changeId ? (
+                          <div className="row" style={{ gap: 4, flexWrap: "wrap" }}>
+                            <button
+                              type="button"
+                              disabled={!!busyId}
+                              className={`btn sm${r.myStageDeleteDecision === "approve" ? "" : " ghost"}`}
+                              onClick={() => sendDeleteDecision(r.reportId, r.changeId, "approve")}
+                            >
+                              تأیید حذف
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!!busyId}
+                              className={`btn sm${r.myStageDeleteDecision === "reject" ? " danger" : " ghost"}`}
+                              onClick={() => sendDeleteDecision(r.reportId, r.changeId, "reject")}
+                            >
+                              عدم تأیید حذف
+                            </button>
+                          </div>
+                        ) : (
+                          r.deleteStatus === "executed" ? <span className="pill bad">حذف نهایی شد</span>
+                            : r.deleteStatus === "rejected" ? <span className="pill ok">حفظ شد</span>
+                              : r.deleteStatus === "pending" ? <span className="pill warn">در انتظار تأیید</span>
+                                : "—"
+                        )}
+                      </td>
+                    )}
                   </tr>
                 );
               })}

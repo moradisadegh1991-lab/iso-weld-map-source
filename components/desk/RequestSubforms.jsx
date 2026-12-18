@@ -414,7 +414,7 @@ export function RequestHorizontalSubforms({ request, onParentRefresh }) {
                         <th>مسیر والد / ردیف</th>
                         <th>مقدار تغییر</th>
                         <th>مرحله</th>
-                        {data.editable && <th />}
+                        {(data.editable || data.isCurrentStageApprover || items.some((x) => x.action === "delete")) && <th>تأیید / عملیات</th>}
                       </tr>
                     </thead>
                     <tbody>
@@ -422,10 +422,25 @@ export function RequestHorizontalSubforms({ request, onParentRefresh }) {
                         const label = it.afterData?.code || it.beforeData?.code || it.afterData?.name || it.beforeData?.name || it.afterData?.title || it.beforeData?.title || it.entityId.slice(0, 8);
                         const titleVal = it.afterData?.name || it.afterData?.title || it.beforeData?.name || it.beforeData?.title || "";
                         const isEditingThis = inlineEdit?.id === it.id;
+                        const delStatusLabel = it.deleteStatus === "executed"
+                          ? "حذف نهایی شد"
+                          : it.deleteStatus === "rejected"
+                            ? "عدم تأیید حذف (حفظ شد)"
+                            : it.deleteStatus === "pending"
+                              ? "در انتظار تأیید مراحل"
+                              : null;
+                        const delPillTone = it.deleteStatus === "executed" ? "bad" : it.deleteStatus === "rejected" ? "ok" : "warn";
                         return (
                           <tr key={it.id} className={pickedEntityId === it.entityId ? "sel" : ""}
                             onClick={() => setSelectedEntityByForm((prev) => ({ ...prev, [fm.formKey]: it.entityId }))}>
-                            <td><span className="pill">{ACTION_FA[it.action] || it.action}</span></td>
+                            <td>
+                              <span className="pill">{ACTION_FA[it.action] || it.action}</span>
+                              {it.action === "delete" && delStatusLabel && (
+                                <div style={{ marginTop: 4 }}>
+                                  <span className={`pill ${delPillTone}`} data-delete-status={it.deleteStatus}>{delStatusLabel}</span>
+                                </div>
+                              )}
+                            </td>
                             <td>
                               {it.parentChain?.length > 0 && (
                                 <div className="sm muted">
@@ -433,12 +448,42 @@ export function RequestHorizontalSubforms({ request, onParentRefresh }) {
                                 </div>
                               )}
                               <b>{label}</b> {titleVal && titleVal !== label ? `— ${titleVal}` : ""}
+                              {it.action === "delete" && (it.stageDeleteVotes || []).length > 0 && (
+                                <div className="row" style={{ gap: 4, flexWrap: "wrap", marginTop: 4 }}>
+                                  {it.stageDeleteVotes.map((sv) => (
+                                    <span key={sv.stageSeq} className={`pill ${sv.decision === "approve" ? "ok" : sv.decision === "reject" ? "bad" : ""}`}>
+                                      {sv.stageName}: {sv.decision === "approve" ? "تأیید حذف" : sv.decision === "reject" ? "عدم تأیید" : "در انتظار"}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
                             </td>
                             <td style={it.stageColor ? { color: it.stageColor } : undefined}>{it.summaryValue || "—"}</td>
                             <td className="sm">{it.stageName || `#${it.stageSeq}`}</td>
-                            {data.editable && (
-                              <td>
-                                {["pms", "wbs", "activity"].includes(fm.formKey) && it.action !== "delete" && !isEditingThis && (
+                            {(data.editable || data.isCurrentStageApprover || items.some((x) => x.action === "delete")) && (
+                              <td onClick={(e) => e.stopPropagation()}>
+                                {it.action === "delete" && it.canDecideDelete && (
+                                  <div className="row" style={{ gap: 4, flexWrap: "wrap" }} data-delete-decision-row={it.changeId || it.id}>
+                                    <button
+                                      type="button"
+                                      data-delete-approve={it.changeId || it.id}
+                                      className={`btn sm${it.myStageDeleteDecision === "approve" ? "" : " ghost"}`}
+                                      style={it.myStageDeleteDecision === "approve" ? { borderColor: "var(--ok)" } : undefined}
+                                      onClick={() => postDesk({ kind: "delete-decision", changeId: it.changeId || it.id, decision: "approve" }, "تأیید حذف ردیف برای این مرحله ثبت شد.")}
+                                    >
+                                      تأیید حذف
+                                    </button>
+                                    <button
+                                      type="button"
+                                      data-delete-reject={it.changeId || it.id}
+                                      className={`btn sm${it.myStageDeleteDecision === "reject" ? " danger" : " ghost"}`}
+                                      onClick={() => postDesk({ kind: "delete-decision", changeId: it.changeId || it.id, decision: "reject" }, "عدم تأیید حذف ردیف برای این مرحله ثبت شد.")}
+                                    >
+                                      عدم تأیید حذف
+                                    </button>
+                                  </div>
+                                )}
+                                {data.editable && ["pms", "wbs", "activity"].includes(fm.formKey) && it.action !== "delete" && !isEditingThis && (
                                   <button type="button" className="btn ghost sm" onClick={(e) => {
                                     e.stopPropagation();
                                     const src = it.afterData || it.beforeData || {};
@@ -453,7 +498,7 @@ export function RequestHorizontalSubforms({ request, onParentRefresh }) {
                                   }}>ویرایش</button>
                                 )}
                                 {isEditingThis && (
-                                  <div className="row" style={{ gap: 4, flexWrap: "wrap" }} onClick={(e) => e.stopPropagation()}>
+                                  <div className="row" style={{ gap: 4, flexWrap: "wrap" }}>
                                     <input style={{ width: 90 }} value={inlineEdit.title} onChange={(e) => setInlineEdit({ ...inlineEdit, title: e.target.value })} />
                                     <button type="button" className="btn sm" onClick={() => saveInlineItem(fm.formKey, it)}>ذخیره</button>
                                     <button type="button" className="btn ghost sm" onClick={() => setInlineEdit(null)}>لغو</button>
@@ -585,6 +630,44 @@ export function RequestHorizontalSubforms({ request, onParentRefresh }) {
         {/* History subform */}
         <div className="card hstrip-card wide" data-desk-subform-history>
           <History v={data.workflowView || data} />
+          {(data.deleteHistory || []).length > 0 && (
+            <div style={{ marginTop: 12, paddingTop: 10, borderTop: "1px solid var(--rule)" }} data-delete-history>
+              <h3>تاریخچهٔ درخواست‌های حذف ردیف‌ها ({data.deleteHistory.length})</h3>
+              <div className="tablewrap">
+                <table className="dtable sm">
+                  <thead>
+                    <tr>
+                      <th>فرم</th>
+                      <th>ردیف</th>
+                      <th>تأییدهای مراحل</th>
+                      <th>وضعیت نهایی حذف</th>
+                      <th>زمان اجرای حذف</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.deleteHistory.map((d) => {
+                      const lbl = d.beforeData?.code || d.beforeData?.name || d.beforeData?.title || d.entityId?.slice(0, 8);
+                      return (
+                        <tr key={d.id}>
+                          <td className="sm">{d.formLabel}</td>
+                          <td><b>{lbl}</b></td>
+                          <td className="sm">
+                            {(d.stageDeleteVotes || []).map((sv) => `${sv.stageName}: ${sv.decision === "approve" ? "تأیید حذف" : sv.decision === "reject" ? "عدم تأیید" : "در انتظار"}`).join(" | ") || "—"}
+                          </td>
+                          <td>
+                            <span className={`pill ${d.deleteStatus === "executed" ? "bad" : d.deleteStatus === "rejected" ? "ok" : "warn"}`}>
+                              {d.deleteStatus === "executed" ? "حذف نهایی شد" : d.deleteStatus === "rejected" ? "حفظ شد" : "در انتظار تأیید مراحل"}
+                            </span>
+                          </td>
+                          <td className="mono sm">{d.executedAt ? dateTime(d.executedAt) : "—"}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Cover subform (if enabled on workflow) */}
