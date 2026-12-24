@@ -25,6 +25,8 @@ export default function DeskWorkflowPage() {
     const match = (w) => w.id === wfId || w.code === wfId;
     const actionable = (data.actionableWorkflows || []).find(match);
     if (actionable) return actionable;
+    const accessible = (data.accessibleWorkflows || []).find(match);
+    if (accessible) return accessible;
     const mine = (data.myWorkflows || []).find(match);
     return mine ? { ...mine, canCreate: false, canDelete: false, headerFields: [] } : null;
   }, [data, wfId]);

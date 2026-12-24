@@ -4,6 +4,7 @@ import { usePlatform, useProjectData } from "../../lib/client/platform.mjs";
 import { localToday } from "../../components/ui/WorkDate";
 import { flatten } from "../../components/ui/TreeEditor";
 import { Workflow, Actions, History } from "../../components/reports/WorkflowPanel";
+import { FileAttachmentsList } from "../../components/ui/FileAttachments";
 
 import TableKit from "../../components/ui/TableKit";
 import { filterBoard } from "../../lib/reports/contract-daily.mjs";
@@ -223,18 +224,12 @@ function ReportView({ projectId, id, call, labels, users, close }) {
           <Section kind={tab} v={v} labels={labels} editable={editable} first={first} ops={ops} />
         </div>)}
       {tab === "activities" && (
-        <div className="card">
+        <div className="card" data-cr-activities-tree>
           <h2>{t("dr.activities")}</h2>
           <p className="sm muted">{(() => { const [a, b] = t("dr.activitiesNote").split("{link}"); return <>{a}<a href="/eps/progress">{t("dr.dailyEntry")}</a>{b}</>; })()}</p>
           {(v.lines.activities || []).length === 0 ? <p className="empty-note">{t("dr.noRows")}</p> : (
-            <TableKit name="contract-reports-2"><table className="dtable"><thead><tr><th>#</th><th>{t("dr.h.activity")}</th><th>{t("dr.h.area")}</th><th>Mark</th><th>{t("dr.f.qty")}</th><th>{t("dr.f.unit")}</th><th>{t("dr.h.note")}</th><th>{t("dr.h.stageChanges")}</th></tr></thead>
-              <tbody>{v.lines.activities.map((l, i) => {
-                const e = l.effective || {}, a = v.activityInfo?.[e.activityId] || {};
-                return (
-                  <tr key={l.id} style={{ textDecoration: e.removed ? "line-through" : undefined }}><td>{i + 1}</td><td><span className="mono" dir="ltr">{a.code || "—"}</span> {a.name || ""}</td>
-                    <td>{e.areaText || v.companies?.find((c) => c.id === e.areaId)?.name || "—"}</td><td>{e.mark || "—"}</td><td className="mono">{e.qty ?? "—"}</td><td>{a.unit || "—"}</td><td className="sm">{e.notes || ""}</td>
-                    <td className="sm">{l.lines.map((x) => <div key={x.seq} style={{ color: x.color || undefined }}>{x.stage}: {x.removed ? t("dr.removedWord") : x.values.qty}</div>)}</td></tr>);
-              })}</tbody></table></TableKit>)}
+            <ActivitiesTreeTable lines={v.lines.activities} activityInfo={v.activityInfo} companies={v.companies} t={t} />
+          )}
         </div>)}
       {tab === "resources" && <Resources v={v} projectId={projectId} call={call} labels={labels} editable={editable} first={first} ops={ops} />}
       {v.may.fullRows && (tab === "photos" || tab === "files") && <Files kind={tab === "photos" ? "photo" : "file"} v={v} projectId={projectId} editable={v.may.upload} post={post} setMsg={setMsg} reload={load} />}
@@ -459,51 +454,161 @@ function ResourceSummary({ v, projectId, call, labels }) {
   );
 }
 
+function ActivitiesTreeTable({ lines = [], activityInfo = {}, companies = [], t }) {
+  const [collapsed, setCollapsed] = useState({});
+  const treeRows = useMemo(() => {
+    const rootNodes = new Map();
+    const ensureNode = (map, key, label, code, kind) => {
+      if (!map.has(key)) map.set(key, { key, label, code, kind, children: new Map(), items: [] });
+      return map.get(key);
+    };
+    for (const l of lines) {
+      const e = l.effective || {};
+      const a = activityInfo?.[e.activityId] || {};
+      const pmsKey = a.pmsId ? `pms:${a.pmsId}` : "pms:other";
+      const pmsNode = ensureNode(rootNodes, pmsKey, a.pmsTitle || "—", a.pmsCode || "", "pms");
+      let cur = pmsNode;
+      for (const anc of a.parentChain || []) {
+        cur = ensureNode(cur.children, `wbs:${anc.id}`, anc.name || "—", anc.code || "", "wbs");
+      }
+      cur.items.push({ l, e, a });
+    }
+    const flat = [];
+    const walk = (node, depth) => {
+      const hasChildren = node.children.size > 0 || node.items.length > 0;
+      flat.push({ type: "group", key: node.key, code: node.code, label: node.label, kind: node.kind, depth, hasChildren });
+      if (collapsed[node.key]) return;
+      for (const ch of node.children.values()) walk(ch, depth + 1);
+      for (const item of node.items) flat.push({ type: "item", depth: depth + 1, ...item });
+    };
+    for (const root of rootNodes.values()) walk(root, 0);
+    return flat;
+  }, [lines, activityInfo, collapsed]);
+
+  let itemIdx = 0;
+  return (
+    <TableKit name="contract-reports-2">
+      <table className="dtable" data-activities-tree-table>
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>{t("dr.h.activity")}</th>
+            <th>{t("dr.h.area")}</th>
+            <th>Mark</th>
+            <th>{t("dr.f.qty")}</th>
+            <th>{t("dr.f.unit")}</th>
+            <th>{t("dr.h.note")}</th>
+            <th>{t("dr.h.stageChanges")}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {treeRows.map((row) => {
+            if (row.type === "group") {
+              const isCol = !!collapsed[row.key];
+              return (
+                <tr key={row.key} data-tree-group={row.kind} style={{ background: "var(--hover)" }}>
+                  <td />
+                  <td colSpan={7} style={{ paddingInlineStart: 8 + row.depth * 18, fontWeight: 600 }}>
+                    <button
+                      type="button"
+                      onClick={() => setCollapsed((prev) => ({ ...prev, [row.key]: !prev[row.key] }))}
+                      style={{ border: "none", background: "none", color: "inherit", cursor: "pointer", padding: "0 4px", marginInlineEnd: 4 }}
+                    >
+                      {isCol ? "▸" : "▾"}
+                    </button>
+                    {row.code ? <span className="mono" dir="ltr" style={{ marginInlineEnd: 6 }}>{row.code}</span> : null}
+                    {row.label}
+                  </td>
+                </tr>
+              );
+            }
+            itemIdx += 1;
+            const { l, e, a } = row;
+            return (
+              <tr key={l.id} data-tree-activity={l.id} style={{ textDecoration: e.removed ? "line-through" : undefined }}>
+                <td className="mono">{itemIdx}</td>
+                <td style={{ paddingInlineStart: 12 + row.depth * 18 }}>
+                  <span className="mono" dir="ltr">{a.code || "—"}</span> {a.name || ""}
+                </td>
+                <td>{e.areaText || companies?.find((c) => c.id === e.areaId)?.name || "—"}</td>
+                <td>{e.mark || "—"}</td>
+                <td className="mono">{e.qty ?? "—"}</td>
+                <td>{a.unit || "—"}</td>
+                <td className="sm">{e.notes || ""}</td>
+                <td className="sm">{l.lines.map((x) => <div key={x.seq} style={{ color: x.color || undefined }}>{x.stage}: {x.removed ? t("dr.removedWord") : x.values.qty}</div>)}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </TableKit>
+  );
+}
+
 function Files({ kind, v, projectId, editable, post, setMsg, reload }) {
   const [f, setF] = useState({ name: "", caption: "", tags: "", file: null });
   const list = v.files.filter((x) => x.kind === kind);
   const url = (id) => `/api/contract-reports?projectId=${projectId}&file=${id}`;
   const { t, dateTime } = usePrefs();
-  async function upload(e) {
-    e.preventDefault();
-    if (!f.file) { setMsg(t("dr.pickFile")); return; }
+  async function uploadFileObj(fileObj, meta = {}) {
+    if (!fileObj) { setMsg(t("dr.pickFile")); return false; }
     const form = new FormData();
-    for (const [k, x] of Object.entries({ projectId, reportId: v.report.id, kind, name: f.name || f.file.name, caption: f.caption, tags: f.tags })) form.set(k, x);
-    form.set("file", f.file);
+    for (const [k, x] of Object.entries({ projectId, reportId: v.report.id, kind, name: meta.name || fileObj.name, caption: meta.caption || "", tags: meta.tags || "" })) form.set(k, x);
+    form.set("file", fileObj);
     const res = await fetch("/api/contract-reports", { method: "POST", body: form, credentials: "same-origin" });
     const b = await res.json().catch(() => ({}));
-    if (!res.ok) { setMsg(b.error || t("dr.reply", { n: res.status })); return; }
-    setF({ name: "", caption: "", tags: "", file: null }); e.target.reset(); reload();
+    if (!res.ok) { setMsg(b.error || t("dr.reply", { n: res.status })); return false; }
+    reload();
+    return true;
+  }
+  async function upload(e) {
+    e.preventDefault();
+    if (await uploadFileObj(f.file, { name: f.name, caption: f.caption, tags: f.tags })) {
+      setF({ name: "", caption: "", tags: "", file: null });
+      e.target.reset();
+    }
+  }
+  if (kind === "file") {
+    return (
+      <div className="card">
+        <h2>{t("dr.files")}</h2>
+        <FileAttachmentsList
+          files={list}
+          fileUrl={url}
+          editable={editable}
+          dateTime={dateTime}
+          emptyText={t("dr.nothing")}
+          onUpload={(fileObj, meta) => uploadFileObj(fileObj, meta)}
+          onRemove={(fileId) => post({ kind: "file-remove", fileId })}
+          onUpdateTags={(fileId, tags) => post({ kind: "file-tags", fileId, tags })}
+        />
+      </div>
+    );
   }
   return (
     <div className="card">
-      <h2>{kind === "photo" ? t("dr.photos") : t("dr.files")}</h2>
+      <h2>{t("dr.photos")}</h2>
       {editable && (
         <form className="row" style={{ gap: 6, alignItems: "end", flexWrap: "wrap" }} onSubmit={upload}>
-          <div className="field"><label htmlFor={`fu-${kind}`}>{kind === "photo" ? t("dr.photoFile") : t("dr.file")}</label>
-            <input id={`fu-${kind}`} type="file" accept={kind === "photo" ? "image/png,image/jpeg,image/webp" : undefined} onChange={(e) => setF({ ...f, file: e.target.files?.[0] || null })} /></div>
+          <div className="field"><label htmlFor={`fu-${kind}`}>{t("dr.photoFile")}</label>
+            <input id={`fu-${kind}`} type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => setF({ ...f, file: e.target.files?.[0] || null })} /></div>
           <div className="field"><label htmlFor={`fn-${kind}`}>{t("dr.h.name")}</label><input id={`fn-${kind}`} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></div>
-          {kind === "photo" && <>
-            <div className="field"><label htmlFor="fc">{t("dr.caption")}</label><input id="fc" value={f.caption} onChange={(e) => setF({ ...f, caption: e.target.value })} /></div>
-            <div className="field"><label htmlFor="ft">{t("dr.tags")}</label><input id="ft" value={f.tags} onChange={(e) => setF({ ...f, tags: e.target.value })} /></div></>}
+          <div className="field"><label htmlFor="fc">{t("dr.caption")}</label><input id="fc" value={f.caption} onChange={(e) => setF({ ...f, caption: e.target.value })} /></div>
+          <div className="field"><label htmlFor="ft">{t("dr.tags")}</label><input id="ft" value={f.tags} onChange={(e) => setF({ ...f, tags: e.target.value })} /></div>
           <button className="btn" type="submit">{t("dr.add")}</button>
         </form>)}
-      {list.length === 0 ? <p className="empty-note">{t("dr.nothing")}</p> : kind === "photo" ? (
+      {list.length === 0 ? <p className="empty-note">{t("dr.nothing")}</p> : (
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(200px,1fr))", gap: 10 }}>
           {list.map((x) => (
             <figure key={x.id} style={{ margin: 0, opacity: x.removed_at ? 0.4 : 1 }}>
               <img src={url(x.id)} alt={x.caption || x.name} style={{ width: "100%", height: 150, objectFit: "cover", borderRadius: 6 }} />
               <figcaption className="sm">{x.caption || x.name}{x.removed_at && t("dr.removedFile")}
-                <div>{x.tags.map((t) => <span key={t} className="pill" style={{ marginInlineEnd: 4 }}>{t}</span>)}</div>
+                <div>{x.tags.map((tg) => <span key={tg} className="pill" style={{ marginInlineEnd: 4 }}>{tg}</span>)}</div>
                 <div className="muted">{x.uploaded_name} · {dateTime(x.uploaded_at)}</div>
                 {editable && !x.removed_at && <button className="btn ghost sm" type="button" onClick={() => post({ kind: "file-remove", fileId: x.id })}>{t("dr.remove")}</button>}</figcaption>
             </figure>))}
         </div>
-      ) : (
-        <TableKit name="contract-reports-6"><table className="dtable"><thead><tr><th>{t("dr.file")}</th><th>{t("dr.h.size")}</th><th>{t("dr.h.upload")}</th><th /></tr></thead>
-          <tbody>{list.map((x) => <tr key={x.id} style={{ opacity: x.removed_at ? 0.4 : 1 }}><td><a href={url(x.id)}>{x.name}</a>{x.removed_at && t("dr.removedFile")}</td>
-            <td className="mono">{Math.ceil(x.byte_size / 1024)} KB</td><td className="sm">{x.uploaded_name} · {dateTime(x.uploaded_at)}</td>
-            <td>{editable && !x.removed_at && <button className="btn ghost sm" type="button" onClick={() => post({ kind: "file-remove", fileId: x.id })}>{t("dr.remove")}</button>}</td></tr>)}</tbody></table></TableKit>)}
+      )}
     </div>
   );
 }

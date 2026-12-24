@@ -9,6 +9,10 @@ import TreeEditor from "../../components/ui/TreeEditor";
 import { RequestHorizontalSubforms } from "../../components/desk/RequestSubforms";
 
 const codesOf = (node) => (node.code && String(node.id).startsWith("type:")) ? [node.code] : (node.children || []).flatMap(codesOf);
+const wfIdsOf = (node) => {
+  const own = node.workflowId && !String(node.id).startsWith("type:") ? [node.workflowId] : [];
+  return [...new Set([...own, ...(node.children || []).flatMap(wfIdsOf)])];
+};
 
 export default function DeskPage() {
   const { contractId, projectId } = usePlatform();
@@ -34,6 +38,7 @@ function RequestLists({ data, t, date, dateTime, num, reload }) {
   const [filter, setFilter] = useState("types");
   const [status, setStatus] = useState("");
   const [codes, setCodes] = useState([]);
+  const [treeWfIds, setTreeWfIds] = useState([]);
   const [workflowFilter, setWorkflowFilter] = useState("");
   const [formFilter, setFormFilter] = useState("");
   const [stageFilter, setStageFilter] = useState("");
@@ -74,9 +79,9 @@ function RequestLists({ data, t, date, dateTime, num, reload }) {
     return [...new Set(sourceRows.map((r) => r.stageName).filter(Boolean))];
   }, [sourceRows]);
 
-  const hasFilters = !!(status || codes.length || workflowFilter || formFilter || stageFilter || dateFilter || noFilter.trim());
+  const hasFilters = !!(status || codes.length || treeWfIds.length || workflowFilter || formFilter || stageFilter || dateFilter || noFilter.trim());
   const resetFilters = () => {
-    setStatus(""); setCodes([]); setWorkflowFilter(""); setFormFilter(""); setStageFilter(""); setDateFilter(""); setNoFilter("");
+    setStatus(""); setCodes([]); setTreeWfIds([]); setWorkflowFilter(""); setFormFilter(""); setStageFilter(""); setDateFilter(""); setNoFilter("");
   };
 
   const rows = useMemo(() => {
@@ -84,7 +89,7 @@ function RequestLists({ data, t, date, dateTime, num, reload }) {
     return sourceRows
       .filter((request) => (
         (!status || request.status === status) &&
-        (!codes.length || codes.includes(request.typeCode)) &&
+        ((!codes.length && !treeWfIds.length) || codes.includes(request.typeCode) || treeWfIds.includes(request.workflowId)) &&
         (!workflowFilter || request.workflowId === workflowFilter) &&
         (!formFilter || request.typeCode === formFilter) &&
         (!stageFilter || request.stageName === stageFilter) &&
@@ -92,7 +97,7 @@ function RequestLists({ data, t, date, dateTime, num, reload }) {
         (!qNo || String(request.reportNo || "").toLowerCase().includes(qNo))
       ))
       .sort((a, b) => Date.parse(b.updatedAt || b.createdAt) - Date.parse(a.updatedAt || a.createdAt) || String(b.reportDate).localeCompare(String(a.reportDate)));
-  }, [sourceRows, status, codes, workflowFilter, formFilter, stageFilter, dateFilter, noFilter]);
+  }, [sourceRows, status, codes, treeWfIds, workflowFilter, formFilter, stageFilter, dateFilter, noFilter]);
 
   const selected = rows.find((row) => row.id === id);
   return <>
@@ -183,10 +188,15 @@ function RequestLists({ data, t, date, dateTime, num, reload }) {
         </div>
         {filter === "types" ? <TreeEditor nodes={data.types || []} editable={false} searchable render={(node) => {
           const choices = codesOf(node);
-          const count = choices.filter((code) => codes.includes(code)).length;
-          return <label><input type="checkbox" checked={choices.length > 0 && count === choices.length}
-            ref={(el) => { if (el) el.indeterminate = count > 0 && count < choices.length; }}
-            onChange={(event) => setCodes(event.target.checked ? [...new Set([...codes, ...choices])] : codes.filter((code) => !choices.includes(code)))} /> {node.name}
+          const wfChoices = choices.length ? [] : wfIdsOf(node);
+          const total = choices.length + wfChoices.length;
+          const count = choices.filter((code) => codes.includes(code)).length + wfChoices.filter((wid) => treeWfIds.includes(wid)).length;
+          return <label><input type="checkbox" checked={total > 0 && count === total}
+            ref={(el) => { if (el) el.indeterminate = count > 0 && count < total; }}
+            onChange={(event) => {
+              if (choices.length) setCodes(event.target.checked ? [...new Set([...codes, ...choices])] : codes.filter((code) => !choices.includes(code)));
+              if (wfChoices.length) setTreeWfIds(event.target.checked ? [...new Set([...treeWfIds, ...wfChoices])] : treeWfIds.filter((wid) => !wfChoices.includes(wid)));
+            }} /> {node.name}
             {typeof node.count === "number" && <span className="sm muted mono"> ({node.count})</span>}</label>;
         }} /> : <div className="desk-states">
           {[["", "dk.allStates"], ["open", "dk.st.open"], ["approved", "dk.st.approved"], ["cancelled", "dk.rejected"]].map(([value, label]) =>

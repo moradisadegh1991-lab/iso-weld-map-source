@@ -113,6 +113,7 @@ export async function POST(request) {
       const f = form.get("file");
       bytes = f && typeof f === "object" && f.size ? Buffer.from(await f.arrayBuffer()) : Buffer.alloc(0);
       body.contentType = f && typeof f === "object" ? f.type : null;
+      body.originalName = f && typeof f === "object" ? f.name : null;
       body.fileKind = body.kind; body.kind = "upload";
       if (!body.name && f && typeof f === "object") body.name = f.name;
     } else body = await request.json().catch(() => ({}));
@@ -125,7 +126,7 @@ export async function POST(request) {
     return await withProject(db, projectId, async () => {
       if (kind !== "setup-type") {
         const contractId = kind === "create" ? body.contractId
-          : await contractOfReport(db, projectId, kind === "file-remove" ? { fileId: body.fileId } : { reportId: body.reportId });
+          : await contractOfReport(db, projectId, (kind === "file-remove" || kind === "file-tags") ? { fileId: body.fileId } : { reportId: body.reportId });
         await assertContractAccess(db, { projectId, contractId, userId: user.id, role: membership.role, need: "view" });
       }
       const a = { projectId, userId: user.id, reportId: body.reportId };
@@ -139,8 +140,9 @@ export async function POST(request) {
         return: () => rp.returnReport(db, { ...a, comment: body.comment }),
         cancel: () => rp.cancelReport(db, { ...a, comment: body.comment }),
         send: () => rp.sendReport(db, { ...a, userIds: body.userIds || [], note: body.note }),
-        upload: () => cr.addReportFile(db, { ...a, kind: body.fileKind, name: body.name, caption: body.caption, tags: body.tags, bytes, contentType: body.contentType, store }),
+        upload: () => cr.addReportFile(db, { ...a, kind: body.fileKind, name: body.name, originalName: body.originalName, caption: body.caption, tags: body.tags, bytes, contentType: body.contentType, store }),
         "file-remove": () => cr.removeReportFile(db, { projectId, fileId: body.fileId, userId: user.id }),
+        "file-tags": () => cr.updateReportFileTags(db, { projectId, fileId: body.fileId, tags: body.tags, userId: user.id }),
       }[kind];
       if (!run) return Response.json({ error: `unknown kind: ${kind}` }, { status: 400 });
       return Response.json({ ok: true, row: (await run()) ?? null });

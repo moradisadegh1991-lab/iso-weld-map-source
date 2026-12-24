@@ -27,6 +27,54 @@ import { usePrefs } from "../../lib/client/prefs.mjs";
  */
 const blankDuty = { id: null, code: "", name: "", description: "", permissions: ["view"], roleId: null, active: true, formRules: [], pmsScope: [], planningForms: {}, tiles: [] };
 
+function diffArr(prev = [], next = []) {
+  const p = new Set(prev || []);
+  const n = new Set(next || []);
+  const added = [...n].filter((x) => !p.has(x));
+  const removed = [...p].filter((x) => !n.has(x));
+  return added.length || removed.length ? { added, removed } : null;
+}
+
+function computeDutyDelta(prev, next) {
+  if (!prev || !next) return null;
+  const delta = {};
+  const perms = diffArr(prev.permissions, next.permissions);
+  if (perms) delta.permissions = perms;
+  const tiles = diffArr(prev.tiles, next.tiles);
+  if (tiles) delta.tiles = tiles;
+  const pmsScope = diffArr(prev.pmsScope, next.pmsScope);
+  if (pmsScope) delta.pmsScope = pmsScope;
+
+  const prevPf = prev.planningForms || {};
+  const nextPf = next.planningForms || {};
+  const prevKeys = new Set(Object.keys(prevPf));
+  const nextKeys = new Set(Object.keys(nextPf));
+  const addedKeys = [...nextKeys].filter((k) => !prevKeys.has(k));
+  const removedKeys = [...prevKeys].filter((k) => !nextKeys.has(k));
+  const perKey = {};
+  for (const k of nextKeys) {
+    const d = diffArr(prevPf[k] || [], nextPf[k] || []);
+    if (d) perKey[k] = d;
+  }
+  if (addedKeys.length || removedKeys.length || Object.keys(perKey).length) {
+    delta.planningForms = { addedKeys, removedKeys, perKey };
+  }
+
+  const prevRules = prev.formRules || [];
+  const nextRules = next.formRules || [];
+  const prevByForm = new Map(prevRules.map((r) => [r.formId, r]));
+  const nextByForm = new Map(nextRules.map((r) => [r.formId, r]));
+  const addedRules = nextRules.filter((r) => {
+    const old = prevByForm.get(r.formId);
+    return !old || JSON.stringify(old.rows || []) !== JSON.stringify(r.rows || []);
+  });
+  const removedRules = prevRules.filter((r) => !nextByForm.has(r.formId)).map((r) => r.formId);
+  if (addedRules.length || removedRules.length) {
+    delta.formRules = { added: addedRules, removed: removedRules };
+  }
+  return Object.keys(delta).length ? delta : null;
+}
+
 export default function ReportSetup({ rolesOnly = false }) {
   const { projectId, contractId, call, reload: reloadShell, registerDirtyGuard } = usePlatform();
   const { t: tr, L } = usePrefs();
@@ -335,7 +383,17 @@ export default function ReportSetup({ rolesOnly = false }) {
         />
         <div className="row" style={{ marginTop: 8 }}>
           <button type="button" className="btn" disabled={!nd.name.trim()} onClick={async () => {
-            if (await post({ kind: "duty", ...nd }, tr("rs.dutySaved"))) await shared.reload();
+            const delta = computeDutyDelta(currentDuty, nd);
+            const saved = await post({ kind: "duty", ...nd }, tr("rs.dutySaved"));
+            if (saved) {
+              if (delta && (currentDuty.usedIn || []).length > 0) {
+                const syncConfirmed = await ask("تغییرات سطح دسترسی این وظیفه ثبت شد. آیا فقط تغییرات اعمال‌شده بر این وظیفه به گردش کارهایی که این وظیفه به آن‌ها الصاق شده نیز اعمال گردد؟");
+                if (syncConfirmed) {
+                  await post({ kind: "duty-sync-workflows", dutyId: currentDuty.id, delta }, "تغییرات سطح دسترسی وظیفه بر روی گردش کارهای متصل اعمال شد.");
+                }
+              }
+              await shared.reload();
+            }
           }}>{tr("common.save")}</button>
           <button type="button" className="btn ghost" onClick={async () => {
             if (await ask(tr("tk.deleteMany", { n: 1 }))) {
@@ -580,7 +638,7 @@ function Rights({ value, on, data, perm, tr, label }) {
 
 function AccessSubform({
   data, catalog, perm, tr, roleId = null, fallbackContractId = null,
-  value, onChange, formKey = "new", disabled = false, label = null, children = null,
+  value, onChange, formKey = "new", disabled = false, label = null, hideDutyForms = false, children = null,
 }) {
   const v = value || {};
   const perms = v.permissions || ["view"];
@@ -592,8 +650,10 @@ function AccessSubform({
     <>
       <Rights value={perms} on={(permissions) => onChange({ permissions })} data={data} perm={perm} tr={tr} label={label || tr("rs.dutyRights")} />
       <DutyTiles catalog={catalog} value={tiles} onChange={(nextTiles) => onChange({ tiles: nextTiles })} tr={tr} />
-      <DutyForms key={formKey} data={data} roleId={roleId} fallbackContractId={fallbackContractId}
-        value={formRules} onChange={(nextRules) => onChange({ formRules: nextRules })} tr={tr} />
+      {!hideDutyForms && (
+        <DutyForms key={formKey} data={data} roleId={roleId} fallbackContractId={fallbackContractId}
+          value={formRules} onChange={(nextRules) => onChange({ formRules: nextRules })} tr={tr} />
+      )}
       <DutyPlanningForms data={data} roleId={roleId} fallbackContractId={fallbackContractId}
         value={planningForms} onChange={(nextPlan) => onChange({ planningForms: nextPlan })} tr={tr} />
       {Object.keys(planningForms).length === 0 && (
@@ -694,6 +754,7 @@ const FIELD_TYPE_LABELS = {
   listbox: "لیست‌باکس",
   combobox: "کمبوباکس",
   check: "بله / خیر",
+  attachment: "پیوست‌ها",
 };
 
 function Workflow({ wf, data, post, perm, tr, contractId = null, mayEditTree = false, onEditNode = null }) {
@@ -1003,6 +1064,7 @@ function Workflow({ wf, data, post, perm, tr, contractId = null, mayEditTree = f
                             onChange={(patch) => setNm({ ...nm, [g.id]: { ...mf, ...patch, ...(Object.keys(patch).some((k) => k !== "permissions") ? { accessTouched: true } : {}) } })}
                             formKey={`m-${g.id}-${mf.userId || "new"}`}
                             label={tr("rs.h.rights")}
+                            hideDutyForms
                           />
                         </div>
                         <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
@@ -1127,6 +1189,7 @@ function Workflow({ wf, data, post, perm, tr, contractId = null, mayEditTree = f
 }
 
 const BLANK_WF_FIELD = { label: "", key: "", type: "text", required: false, options: "" };
+const BLANK_WF_SUBFORM = { title: "", key: "", fields: [] };
 
 function WorkflowHeadersSubform({ wf, fieldTypes, canEdit, post }) {
   const [fields, setFields] = useState(() =>
@@ -1136,7 +1199,19 @@ function WorkflowHeadersSubform({ wf, fieldTypes, canEdit, post }) {
       options: Array.isArray(f.options) ? f.options.join("، ") : (f.options || ""),
     }))
   );
+  const [subforms, setSubforms] = useState(() =>
+    (Array.isArray(wf.subforms) ? wf.subforms : []).map((sf) => ({
+      title: sf.title || "",
+      key: sf.key || "",
+      fields: (Array.isArray(sf.fields) ? sf.fields : []).map((f) => ({
+        ...BLANK_WF_FIELD,
+        ...f,
+        options: Array.isArray(f.options) ? f.options.join("، ") : (f.options || ""),
+      })),
+    }))
+  );
   const [coverEnabled, setCoverEnabled] = useState(!!wf.coverEnabled);
+  const mergedFieldTypes = { ...FIELD_TYPE_LABELS, ...(fieldTypes || {}) };
   const put = (i, k, v) => setFields((prev) => prev.map((x, j) => (j === i ? { ...x, [k]: v } : x)));
   const move = (i, d) => setFields((prev) => {
     const next = [...prev];
@@ -1145,10 +1220,27 @@ function WorkflowHeadersSubform({ wf, fieldTypes, canEdit, post }) {
     return next;
   });
 
+  const putSf = (si, patch) => setSubforms((prev) => prev.map((s, j) => (j === si ? { ...s, ...patch } : s)));
+  const moveSf = (si, d) => setSubforms((prev) => {
+    const next = [...prev];
+    const [item] = next.splice(si, 1);
+    next.splice(si + d, 0, item);
+    return next;
+  });
+  const putSfField = (si, fi, k, v) => setSubforms((prev) => prev.map((s, j) => (
+    j === si ? { ...s, fields: s.fields.map((f, idx) => (idx === fi ? { ...f, [k]: v } : f)) } : s
+  )));
+  const addSfField = (si) => setSubforms((prev) => prev.map((s, j) => (
+    j === si ? { ...s, fields: [...s.fields, { ...BLANK_WF_FIELD }] } : s
+  )));
+  const removeSfField = (si, fi) => setSubforms((prev) => prev.map((s, j) => (
+    j === si ? { ...s, fields: s.fields.filter((_, idx) => idx !== fi) } : s
+  )));
+
   return (
     <form onSubmit={async (e) => {
       e.preventDefault();
-      await post({ kind: "workflow-headers", workflowId: wf.id, headerFields: fields, coverEnabled }, "سربرگ‌های گردش کار ذخیره شد.");
+      await post({ kind: "workflow-headers", workflowId: wf.id, headerFields: fields, subforms, coverEnabled }, "سربرگ‌ها و زیرفرم‌های گردش کار ذخیره شد.");
     }}>
       <h2>تعریف سربرگ‌های گردش کار</h2>
       <p className="sm muted">
@@ -1182,7 +1274,7 @@ function WorkflowHeadersSubform({ wf, fieldTypes, canEdit, post }) {
                 <td><input aria-label={`کلید سربرگ ${i + 1}`} dir="ltr" disabled={!canEdit} value={x.key} placeholder={`h${i + 1}`} onChange={(e) => put(i, "key", e.target.value)} style={{ width: 90 }} /></td>
                 <td>
                   <select aria-label={`نوع سربرگ ${i + 1}`} disabled={!canEdit} value={x.type} onChange={(e) => put(i, "type", e.target.value)}>
-                    {Object.entries(fieldTypes).map(([k, lbl]) => <option key={k} value={k}>{lbl}</option>)}
+                    {Object.entries(mergedFieldTypes).map(([k, lbl]) => <option key={k} value={k}>{lbl}</option>)}
                   </select>
                 </td>
                 <td>
@@ -1208,7 +1300,95 @@ function WorkflowHeadersSubform({ wf, fieldTypes, canEdit, post }) {
       {canEdit && (
         <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
           <button className="btn ghost sm" type="button" onClick={() => setFields([...fields, { ...BLANK_WF_FIELD }])}>+ فیلد سربرگ</button>
-          <button className="btn sm" type="submit">ذخیرهٔ سربرگ‌ها</button>
+        </div>
+      )}
+
+      <hr style={{ margin: "14px 0", borderColor: "var(--rule)" }} />
+      <div data-wf-custom-subforms>
+        <div className="row" style={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+          <div>
+            <h3 style={{ margin: 0 }}>زیرفرم‌های سفارشی گردش کار ({subforms.length})</h3>
+            <p className="sm muted" style={{ margin: "2px 0 8px" }}>
+              هر زیرفرم به صورت یک تایل افقی مجزا در صفحهٔ لیست درخواست‌ها نمایش داده می‌شود و می‌تواند چندین فیلد (از جمله پیوست‌ها) داشته باشد.
+            </p>
+          </div>
+          {canEdit && (
+            <button
+              className="btn ghost sm"
+              type="button"
+              data-add-wf-subform
+              onClick={() => setSubforms([...subforms, { ...BLANK_WF_SUBFORM, key: `sf${subforms.length + 1}`, fields: [{ ...BLANK_WF_FIELD }] }])}
+            >
+              + افزودن زیرفرم
+            </button>
+          )}
+        </div>
+        {subforms.length === 0 ? (
+          <p className="sm muted">هنوز زیرفرم سفارشی تعریف نشده است.</p>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            {subforms.map((sf, si) => (
+              <div key={si} className="card" style={{ padding: 10, background: "var(--panel)" }} data-wf-subform-def={si}>
+                <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "end", marginBottom: 8 }}>
+                  <div className="field" style={{ flex: 1, minWidth: 160 }}>
+                    <label>عنوان زیرفرم {si + 1}</label>
+                    <input required disabled={!canEdit} value={sf.title} placeholder="مثلاً: مشخصات فنی یا چک‌لیست" onChange={(e) => putSf(si, { title: e.target.value })} />
+                  </div>
+                  <div className="field" style={{ width: 120 }}>
+                    <label>کلید (لاتین)</label>
+                    <input dir="ltr" disabled={!canEdit} value={sf.key} placeholder={`sf${si + 1}`} onChange={(e) => putSf(si, { key: e.target.value })} />
+                  </div>
+                  {canEdit && (
+                    <div className="row" style={{ gap: 4 }}>
+                      <button className="btn ghost sm" type="button" disabled={si === 0} onClick={() => moveSf(si, -1)} aria-label="بالا">▲</button>
+                      <button className="btn ghost sm" type="button" disabled={si === subforms.length - 1} onClick={() => moveSf(si, 1)} aria-label="پایین">▼</button>
+                      <button className="btn ghost sm" type="button" onClick={() => setSubforms(subforms.filter((_, j) => j !== si))}>حذف زیرفرم</button>
+                    </div>
+                  )}
+                </div>
+                <div className="tablewrap">
+                  <table className="dtable sm">
+                    <thead>
+                      <tr><th>#</th><th>عنوان فیلد</th><th>کلید</th><th>نوع</th><th>گزینه‌ها</th><th>لازم</th><th /></tr>
+                    </thead>
+                    <tbody>
+                      {sf.fields.length === 0 && <tr><td colSpan={7} className="muted sm">فیلدی تعریف نشده است.</td></tr>}
+                      {sf.fields.map((fld, fi) => (
+                        <tr key={fi}>
+                          <td className="mono">{fi + 1}</td>
+                          <td><input required disabled={!canEdit} value={fld.label} onChange={(e) => putSfField(si, fi, "label", e.target.value)} /></td>
+                          <td><input dir="ltr" disabled={!canEdit} value={fld.key} placeholder={`f${fi + 1}`} style={{ width: 84 }} onChange={(e) => putSfField(si, fi, "key", e.target.value)} /></td>
+                          <td>
+                            <select disabled={!canEdit} value={fld.type} onChange={(e) => putSfField(si, fi, "type", e.target.value)}>
+                              {Object.entries(mergedFieldTypes).map(([k, lbl]) => <option key={k} value={k}>{lbl}</option>)}
+                            </select>
+                          </td>
+                          <td>
+                            {["select", "listbox", "combobox"].includes(fld.type)
+                              ? <input disabled={!canEdit} value={fld.options} placeholder="با ، جدا کنید" onChange={(e) => putSfField(si, fi, "options", e.target.value)} />
+                              : <span className="muted">—</span>}
+                          </td>
+                          <td><input type="checkbox" disabled={!canEdit} checked={!!fld.required} onChange={(e) => putSfField(si, fi, "required", e.target.checked)} /></td>
+                          <td>
+                            {canEdit && <button className="btn ghost sm" type="button" onClick={() => removeSfField(si, fi)}>حذف</button>}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                {canEdit && (
+                  <button className="btn ghost sm" type="button" style={{ marginTop: 6 }} onClick={() => addSfField(si)}>+ فیلد زیرفرم</button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {canEdit && (
+        <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
+          <button className="btn sm" type="submit">ذخیرهٔ سربرگ‌ها و زیرفرم‌ها</button>
         </div>
       )}
     </form>
@@ -1417,6 +1597,7 @@ function GroupDuties({ g, wf, data, post, perm, tr, secName, canAddItems = true,
                 onChange={(patch) => setF({ ...f, ...patch, ...(Object.keys(patch).some((k) => k !== "permissions") ? { accessTouched: true } : {}) })}
                 formKey={f.dutyId || "new"}
                 label={tr("rs.dutyRights")}
+                hideDutyForms
               >
                 <div className="permgrid" role="group" aria-label={tr("rs.pages")} style={{ marginTop: 6 }}>
                   <span className="sm muted">{tr("rs.pages")}:</span>
@@ -1516,35 +1697,138 @@ function DutyForms({ data, roleId, fallbackContractId = null, value, onChange, t
 /**
  * The tree rows a duty may change: the contracts' narrative branches,
  * resource categories and resources, work groups and the master plans' WBS.
- * Ticking a row takes everything under it; none ticked → every row.
+ * Searchable, collapsible/expandable per node, and ticking a parent node
+ * automatically selects/deselects all of its descendant nodes.
  */
 function ScopePicker({ value, on, trees, tr }) {
   const [q, setQ] = useState("");
+  const [collapsed, setCollapsed] = useState({});
   if (!trees) return null;
   const kinds = [["narrative", "rs.tree.narrative"], ["resource", "rs.tree.resource"], ["work_group", "rs.tree.workGroup"], ["wbs", "rs.tree.wbs"]];
-  const rowsOf = (list) => {
+  const selectedSet = new Set(value || []);
+  const normQ = q.trim().toLowerCase();
+
+  const buildTreeMeta = (list) => {
+    const byId = new Map(list.map((n) => [n.id, n]));
     const kids = new Map();
-    for (const n of list) (kids.get(n.parentId || null) || kids.set(n.parentId || null, []).get(n.parentId || null)).push(n);
-    const out = [];
-    const walk = (pid, depth) => { for (const n of kids.get(pid) || []) { out.push({ ...n, depth }); walk(n.id, depth + 1); } };
+    for (const n of list) {
+      const pid = n.parentId && byId.has(n.parentId) ? n.parentId : null;
+      if (!kids.has(pid)) kids.set(pid, []);
+      kids.get(pid).push(n);
+    }
+    const descendantsOf = (id) => {
+      const out = [];
+      const stack = [...(kids.get(id) || [])];
+      while (stack.length) {
+        const cur = stack.pop();
+        out.push(cur.id);
+        for (const ch of kids.get(cur.id) || []) stack.push(ch);
+      }
+      return out;
+    };
+    const matchIds = new Set();
+    if (normQ) {
+      for (const n of list) {
+        const hay = `${n.name || ""} ${n.group || ""}`.toLowerCase();
+        if (hay.includes(normQ)) {
+          let cur = n;
+          while (cur && !matchIds.has(cur.id)) {
+            matchIds.add(cur.id);
+            cur = cur.parentId ? byId.get(cur.parentId) : null;
+          }
+          for (const dId of descendantsOf(n.id)) matchIds.add(dId);
+        }
+      }
+    }
+    const visible = [];
+    const walk = (pid, depth) => {
+      for (const n of kids.get(pid) || []) {
+        if (normQ && !matchIds.has(n.id)) continue;
+        const ch = kids.get(n.id) || [];
+        const hasChildren = ch.length > 0;
+        visible.push({ ...n, depth, hasChildren });
+        if (hasChildren && (normQ || !collapsed[n.id])) walk(n.id, depth + 1);
+      }
+    };
     walk(null, 0);
-    return out;
+    return { visible, descendantsOf, allParentIds: list.filter((n) => (kids.get(n.id) || []).length > 0).map((n) => n.id) };
   };
-  const toggle = (id, on2) => on(on2 ? [...new Set([...value, id])] : value.filter((x) => x !== id));
+
+  const toggleNode = (id, checked, descendantsOf) => {
+    const branch = [id, ...descendantsOf(id)];
+    if (checked) {
+      on([...new Set([...(value || []), ...branch])]);
+    } else {
+      const drop = new Set(branch);
+      on((value || []).filter((x) => !drop.has(x)));
+    }
+  };
+
+  const allParentIds = kinds.flatMap(([k]) => buildTreeMeta(trees[k] || []).allParentIds);
+
   return (
-    <details className="inlinefold" style={{ marginTop: 6 }}><summary>{tr("rs.rows")}: {value.length ? tr("rs.rowsN", { n: value.length }) : tr("rs.allRows")}</summary>
-      <input type="search" aria-label={tr("rs.rowsFind")} placeholder={tr("rs.rowsFind")} value={q} onChange={(e) => setQ(e.target.value)} style={{ width: "100%", marginBottom: 6 }} />
+    <details className="inlinefold" style={{ marginTop: 6 }} data-scope-picker>
+      <summary>{tr("rs.rows")}: {value.length ? tr("rs.rowsN", { n: value.length }) : tr("rs.allRows")}</summary>
+      <div className="row" style={{ gap: 6, marginBottom: 6, alignItems: "center" }}>
+        <input
+          type="search"
+          aria-label={tr("rs.rowsFind")}
+          placeholder={tr("rs.rowsFind")}
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          style={{ flex: 1 }}
+        />
+        {allParentIds.length > 0 && (
+          <>
+            <button type="button" className="btn ghost sm" onClick={() => setCollapsed({})}>باز کردن همه</button>
+            <button type="button" className="btn ghost sm" onClick={() => setCollapsed(Object.fromEntries(allParentIds.map((id) => [id, true])))}>بستن همه</button>
+          </>
+        )}
+      </div>
       <div style={{ maxHeight: 280, overflow: "auto" }}>
         {kinds.map(([k, label]) => {
-          const rows = rowsOf(trees[k] || []).filter((n) => !q || n.name.includes(q) || (n.group || "").includes(q));
-          if (!rows.length) return null;
+          const list = trees[k] || [];
+          if (!list.length) return null;
+          const { visible, descendantsOf } = buildTreeMeta(list);
+          if (!visible.length) return null;
           return (
-            <div key={k} data-scope-tree={k}><b className="sm">{tr(label)}</b>
-              {rows.map((n) => (
-                <label key={n.id} style={{ display: "block", paddingInlineStart: 8 + n.depth * 16 }} className="sm">
-                  <input type="checkbox" checked={value.includes(n.id)} onChange={(e) => toggle(n.id, e.target.checked)} /> {n.name}
-                  {n.depth === 0 && n.group && <span className="muted mono"> {n.group}</span>}</label>))}
-            </div>);
+            <div key={k} data-scope-tree={k}>
+              <b className="sm">{tr(label)}</b>
+              {visible.map((n) => {
+                const desc = n.hasChildren ? descendantsOf(n.id) : [];
+                const checked = selectedSet.has(n.id);
+                const someDescSelected = !checked && desc.some((d) => selectedSet.has(d));
+                const isCollapsed = !normQ && !!collapsed[n.id];
+                return (
+                  <div key={n.id} style={{ display: "flex", alignItems: "center", gap: 4, paddingInlineStart: 8 + n.depth * 16 }} className="sm">
+                    {n.hasChildren ? (
+                      <button
+                        type="button"
+                        aria-label={isCollapsed ? "باز کردن زیرمجموعه" : "بستن زیرمجموعه"}
+                        data-scope-toggle={n.id}
+                        onClick={() => setCollapsed((prev) => ({ ...prev, [n.id]: !prev[n.id] }))}
+                        style={{ border: "none", background: "none", color: "var(--ink-2)", cursor: "pointer", padding: "0 4px", lineHeight: 1 }}
+                      >
+                        {isCollapsed ? "▸" : "▾"}
+                      </button>
+                    ) : (
+                      <span style={{ width: 16, display: "inline-block" }} />
+                    )}
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        ref={(el) => { if (el) el.indeterminate = someDescSelected; }}
+                        onChange={(e) => toggleNode(n.id, e.target.checked, descendantsOf)}
+                      />
+                      <span>{n.name}</span>
+                      {n.depth === 0 && n.group && <span className="muted mono"> {n.group}</span>}
+                    </label>
+                  </div>
+                );
+              })}
+            </div>
+          );
         })}
       </div>
     </details>

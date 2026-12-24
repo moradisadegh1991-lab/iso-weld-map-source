@@ -14,7 +14,8 @@ import { usePlatform, useProjectData } from "../../lib/client/platform.mjs";
  * layout. Each form is a tile of its own, given to people one by one.
  */
 const BLANK_FIELD = { label: "", key: "", type: "text", required: false, options: "", bind: "" };
-const BLANK = { id: null, code: "", name: "", description: "", section: "", source: "", visibility: "project", navigation: "handover", header: [], columns: [] };
+const BLANK_SUBFORM = { title: "", key: "", fields: [] };
+const BLANK = { id: null, code: "", name: "", description: "", section: "", source: "", visibility: "project", navigation: "handover", header: [], columns: [], subforms: [] };
 // a starting point for a form whose rows are the day's accepted work: every column bound to what that work carries
 const WORK_COLUMNS = [
   { label: "آیتم", type: "text", bind: "item" }, { label: "مرحلهٔ کار", type: "text", bind: "step" },
@@ -29,10 +30,20 @@ const scopeOf = (form) => form.published ? "global" : form.form_company_id ? "co
 
 const toForm = (t) => ({ id: t.id, companyId: t.form_company_id || "", visibility: scopeOf(t), navigation: t.form_navigation || "handover", code: t.code, name: t.name, description: t.description || "", section: t.section, source: t.form.source || "",
   header: t.form.header.map((f) => ({ ...BLANK_FIELD, ...f, options: (f.options || []).join("، ") })),
-  columns: t.form.columns.map((f) => ({ ...BLANK_FIELD, ...f, options: (f.options || []).join("، "), bind: f.bind || "" })) });
+  columns: t.form.columns.map((f) => ({ ...BLANK_FIELD, ...f, options: (f.options || []).join("، "), bind: f.bind || "" })),
+  subforms: (t.form.subforms || []).map((sf) => ({
+    title: sf.title || "",
+    key: sf.key || "",
+    fields: (sf.fields || []).map((f) => ({ ...BLANK_FIELD, ...f, options: (f.options || []).join("، ") })),
+  })) });
 const toDefinition = (f) => ({ source: f.source || null,
   header: f.header.map(({ bind, ...x }) => ({ ...x, options: x.options })),
-  columns: f.columns.map((x) => ({ ...x, bind: f.source ? x.bind || null : null })) });
+  columns: f.columns.map((x) => ({ ...x, bind: f.source ? x.bind || null : null })),
+  subforms: (f.subforms || []).map((sf) => ({
+    key: sf.key,
+    title: sf.title,
+    fields: (sf.fields || []).map(({ bind, ...x }) => ({ ...x, options: x.options })),
+  })) });
 
 export default function FormsPage() {
   const { projectId, contractId, role, call, reload: reloadShell } = usePlatform();
@@ -126,7 +137,7 @@ function FieldRows({ list, set, L, kind, source }) {
           <td><input aria-label={`کلید ${i + 1}`} dir="ltr" value={x.key} placeholder={`${kind === "header" ? "h" : "c"}${i + 1}`} onChange={(e) => put(i, "key", e.target.value)} style={{ width: 110 }} /></td>
           <td><select aria-label={`نوع ${i + 1}`} value={x.type} onChange={(e) => put(i, "type", e.target.value)}>
             {Object.entries(L.fieldTypes).map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></td>
-          <td>{x.type === "select" ? <input aria-label={`گزینه‌ها ${i + 1}`} value={x.options} placeholder="با ، جدا کنید" onChange={(e) => put(i, "options", e.target.value)} /> : <span className="muted">—</span>}</td>
+          <td>{["select", "listbox", "combobox"].includes(x.type) ? <input aria-label={`گزینه‌ها ${i + 1}`} value={x.options} placeholder="با ، جدا کنید" onChange={(e) => put(i, "options", e.target.value)} /> : <span className="muted">—</span>}</td>
           <td><input type="checkbox" aria-label={`لازم ${i + 1}`} checked={!!x.required} onChange={(e) => put(i, "required", e.target.checked)} /></td>
           {kind === "column" && source && <td><select aria-label={`منبع ${i + 1}`} value={x.bind} onChange={(e) => put(i, "bind", e.target.value)}>
             <option value="">— دستی —</option>{Object.entries(L.claimFields).map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></td>}
@@ -174,6 +185,37 @@ function Designer({ companies, f, setF, L, sections, save, busy, admin, contract
       <FieldRows list={f.header} set={(header) => setF({ ...f, header })} L={L} kind="header" />
       <h3 style={{ marginTop: 12 }}>ستون‌های جدول <span className="sm muted">(هر ردیف یک کار تحویل‌شده)</span></h3>
       <FieldRows list={f.columns} set={(columns) => setF({ ...f, columns })} L={L} kind="column" source={f.source === "claims"} />
+      <h3 style={{ marginTop: 14 }}>زیرفرم‌های سفارشی فرم <span className="sm muted">(نمایش به صورت تایل‌های افقی در فرم و لیست درخواست‌ها)</span></h3>
+      {(f.subforms || []).map((sf, si) => (
+        <div key={si} className="card" style={{ padding: 10, marginTop: 8, background: "var(--panel)" }} data-form-subform-def={si}>
+          <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "end", marginBottom: 8 }}>
+            <div className="field" style={{ flex: 1, minWidth: 160 }}>
+              <label>عنوان زیرفرم {si + 1}</label>
+              <input required value={sf.title} onChange={(e) => setF({ ...f, subforms: f.subforms.map((x, j) => (j === si ? { ...x, title: e.target.value } : x)) })} />
+            </div>
+            <div className="field" style={{ width: 120 }}>
+              <label>کلید (لاتین)</label>
+              <input dir="ltr" value={sf.key} placeholder={`sf${si + 1}`} onChange={(e) => setF({ ...f, subforms: f.subforms.map((x, j) => (j === si ? { ...x, key: e.target.value } : x)) })} />
+            </div>
+            <button type="button" className="btn ghost sm" onClick={() => setF({ ...f, subforms: f.subforms.filter((_, j) => j !== si) })}>حذف زیرفرم</button>
+          </div>
+          <FieldRows
+            list={sf.fields || []}
+            set={(fields) => setF({ ...f, subforms: f.subforms.map((x, j) => (j === si ? { ...x, fields } : x)) })}
+            L={L}
+            kind="header"
+          />
+        </div>
+      ))}
+      <p style={{ marginTop: 8 }}>
+        <button
+          type="button"
+          className="btn ghost sm"
+          onClick={() => setF({ ...f, subforms: [...(f.subforms || []), { ...BLANK_SUBFORM, key: `sf${(f.subforms || []).length + 1}`, fields: [{ ...BLANK_FIELD }] }] })}
+        >
+          + افزودن زیرفرم
+        </button>
+      </p>
       <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
         <button className="btn" type="submit" disabled={busy}>{f.id ? "ذخیرهٔ طراحی" : "ساخت فرم"}</button>
         <button className="btn ghost" type="button" onClick={() => setF(null)}>انصراف</button>

@@ -422,4 +422,105 @@ test("deferred row deletion: unanimous multi-stage final approver confirmation e
   });
 });
 
+test("stage change aggregation, custom subforms + attachment field, duty delta sync, accessibleForms daily report, and exact scope error", async () => {
+  const { buildAccessibleForms } = await import("../../lib/db/repos/desk.mjs");
+  const { assertPmsTargets } = await import("../../lib/db/repos/duty-pms-scope.mjs");
+  const { checkDefinition, FIELD_TYPES } = await import("../../lib/reports/forms.mjs");
+
+  equal(FIELD_TYPES.attachment, "پیوست‌ها");
+  const defCheck = checkDefinition({
+    header: [{ key: "doc", label: "مستند", type: "attachment", required: false }],
+    columns: [{ key: "c1", label: "شرح", type: "text", required: true }],
+    subforms: [
+      { key: "tech", title: "مشخصات فنی", fields: [{ key: "f1", label: "فایل", type: "attachment" }, { key: "f2", label: "یادداشت", type: "text" }] },
+    ],
+  });
+  equal(defCheck.problems, []);
+  equal(defCheck.def.subforms.length, 1);
+  equal(defCheck.def.subforms[0].fields[0].type, "attachment");
+
+  // accessibleForms includes contract-reports when granted in tiles
+  const formsList = buildAccessibleForms({
+    tileSet: new Set(["/eps", "/contract-reports"]),
+    pFormKeys: new Set(),
+    hasExplicitTiles: true,
+  });
+  assert(formsList.some((x) => x.href === "/contract-reports"), "contract-reports tile included in accessibleForms");
+
+  await withProject(db, P, async () => {
+    // 1. Exact scope error message
+    let errMsg = "";
+    try {
+      await assertPmsTargets(db, P, { pmsIds: new Set(), whole: new Set(), nodes: new Set(), activities: new Set() }, [["pms", pmsId]]);
+    } catch (e) { errMsg = e.message; }
+    equal(errMsg, "دسترسی مجاز به ردیف های جاری را ندارید");
+
+    // 2. Workflow custom subforms persistence
+    const sfWf = await wfs.saveWorkflow(db, { projectId: P, code: "WF-SF", name: "گردش کار زیرفرم", contractId });
+    const savedWf = await wfs.saveWorkflowHeaders(db, {
+      projectId: P,
+      workflowId: sfWf.id,
+      headerFields: [{ key: "att", label: "پیوست", type: "attachment" }],
+      subforms: [
+        { key: "sub1", title: "زیرفرم اول", fields: [{ key: "n1", label: "عنوان", type: "text" }, { key: "f1", label: "پیوست", type: "attachment" }] },
+        { key: "sub2", title: "زیرفرم دوم", fields: [{ key: "d1", label: "تاریخ", type: "date" }] },
+      ],
+      coverEnabled: true,
+    });
+    equal(savedWf.subforms.length, 2);
+
+    // 3. Stage change aggregation: 2 edits on same entity in same stage -> 1 merged row with both changed fields
+    const st1 = await rp.upsertStage(db, { projectId: P, workflowId: sfWf.id, seq: 1, name: "مرحله اول" });
+    const g1 = await rp.upsertGroup(db, { projectId: P, stageId: st1.id, seq: 1, name: "گروه ۱" });
+    await rp.setGroupMember(db, { projectId: P, groupId: g1.id, userId: U.eng.id, permissions: ["view", "create", "edit", "sign"] });
+    await rp.setGroupMember(db, { projectId: P, groupId: g1.id, userId: U.rev.id, permissions: ["view", "edit", "sign"] });
+    const rt = await rp.upsertReportType(db, { projectId: P, code: "WF-SF-R", name: "درخواست ادغام" });
+    await wfs.attachWorkflow(db, { projectId: P, reportTypeId: rt.id, workflowId: sfWf.id });
+    const rep = await rp.createReport(db, {
+      projectId: P, reportTypeId: rt.id, contractId, reportDate: "2026-10-18", title: "تست ادغام",
+      content: { schema: "wf1", header: {} }, userId: U.eng.id,
+    });
+    const aggNode = await eps.saveNode(db, { projectId: P, pmsId, parentId: parentNodeId, code: "01.88", name: "نام قدیم", wf: 10, unit: "m", userId: U.pm.id });
+    await reqChanges.recordChange(db, {
+      projectId: P, contractId, reportId: rep.id, workflowId: sfWf.id, formKey: "wbs",
+      entityId: aggNode.id, pmsId, parentId: parentNodeId, action: "update", stageSeq: 1, stageName: "مرحله اول",
+      beforeData: { name: "نام قدیم", unit: "m" }, afterData: { name: "نام جدید", unit: "m" }, userId: U.eng.id,
+    });
+    await reqChanges.recordChange(db, {
+      projectId: P, contractId, reportId: rep.id, workflowId: sfWf.id, formKey: "wbs",
+      entityId: aggNode.id, pmsId, parentId: parentNodeId, action: "update", stageSeq: 1, stageName: "مرحله اول",
+      beforeData: { name: "نام جدید", unit: "m" }, afterData: { name: "نام جدید", unit: "kg" }, userId: U.rev.id,
+    });
+    const fcAgg = await reqChanges.requestFormChanges(db, { projectId: P, reportId: rep.id, userId: U.eng.id });
+    equal(fcAgg.wbs.items.length, 1, "Two edits in same stage merged into one row");
+    equal(fcAgg.wbs.items[0].changedFields.name.before, "نام قدیم");
+    equal(fcAgg.wbs.items[0].changedFields.name.after, "نام جدید");
+    equal(fcAgg.wbs.items[0].changedFields.unit.before, "m");
+    equal(fcAgg.wbs.items[0].changedFields.unit.after, "kg");
+    assert(fcAgg.wbs.items[0].summaryValue.includes("نام جدید") && fcAgg.wbs.items[0].summaryValue.includes("kg"), "Summary contains both changed fields");
+
+    // 4. Duty delta sync to attached workflows preserves workflow-specific overrides
+    const duty = await wfs.saveDuty(db, {
+      projectId: P, contractId, name: "وظیفه همگام‌سازی", permissions: ["view", "edit"], tiles: ["/eps", "/eps/wbs"],
+    });
+    await wfs.setGroupDuty(db, {
+      projectId: P, groupId: g1.id, dutyId: duty.id,
+      permissions: ["view", "edit", "sign"], // workflow-specific extra: sign
+      tiles: ["/eps", "/eps/wbs", "/hse"],   // workflow-specific extra: /hse
+    });
+    const syncRes = await wfs.syncDutyDeltaToWorkflows(db, {
+      projectId: P,
+      dutyId: duty.id,
+      delta: {
+        permissions: { added: ["create"], removed: ["edit"] },
+        tiles: { added: ["/contract-reports"], removed: ["/eps/wbs"] },
+      },
+    });
+    equal(syncRes.updatedCount, 1);
+    const { rows: [gdAfter] } = await db.query("SELECT permissions, tiles FROM group_duty WHERE group_id = $1 AND duty_id = $2", [g1.id, duty.id]);
+    assert(gdAfter.permissions.includes("sign") && gdAfter.permissions.includes("create") && !gdAfter.permissions.includes("edit"), "Delta permissions applied while keeping sign");
+    assert(gdAfter.tiles.includes("/hse") && gdAfter.tiles.includes("/contract-reports") && !gdAfter.tiles.includes("/eps/wbs"), "Delta tiles applied while keeping /hse");
+  });
+});
+
 await run();
