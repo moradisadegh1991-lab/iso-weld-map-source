@@ -155,9 +155,10 @@ const LABEL = {
   "stage-order": () => "ترتیب مراحل گردش کار",
   "workflow-headers": () => "فیلدهای سربرگ گردش کار",
   "workflow-subform-order": () => "ترتیب زیرفرم‌های گردش کار",
+  "duty-sync-workflows": () => "اعمال تغییرات وظیفه به گردش کارهای متصل",
 };
 // what only the project's manager decides: the duties, the tree, and which workflow a form follows
-const ADMIN_ONLY = ["type", "template", "duty", "duty-remove", "duty-members", "duty-member", "duty-member-remove", "role", "role-remove", "workflow", "workflow-remove", "attach", "workflow-headers", "workflow-subform-order"];
+const ADMIN_ONLY = ["type", "template", "duty", "duty-remove", "duty-members", "duty-member", "duty-member-remove", "duty-sync-workflows", "role", "role-remove", "workflow", "workflow-remove", "attach", "workflow-headers", "workflow-subform-order"];
 
 export async function POST(request) {
   try {
@@ -245,6 +246,7 @@ export async function POST(request) {
         duty: () => wfs.saveDuty(db, a),
         "duty-remove": () => wfs.removeDuty(db, a),
         "duty-members": () => wfs.setDutyMembers(db, a).then(() => null),
+        "duty-sync-workflows": () => wfs.syncDutyDeltaToWorkflows(db, { projectId, dutyId: body.dutyId, delta: body.delta || {} }),
         workflow: () => wfs.saveWorkflow(db, a),
         "workflow-remove": () => wfs.removeWorkflow(db, a),
         "workflow-headers": () => wfs.saveWorkflowHeaders(db, a),

@@ -10,7 +10,7 @@ import { formAllowed } from "../../../lib/platform/tiles.mjs";
 import * as reports from "../../../lib/db/repos/reports.mjs";
 import * as wf from "../../../lib/reports/workflow.mjs";
 import { groupsOf } from "../../../lib/reports/workflow.mjs";
-import { deskOf, assigneesOf } from "../../../lib/db/repos/desk.mjs";
+import { deskOf, assigneesOf, buildAccessibleForms } from "../../../lib/db/repos/desk.mjs";
 import { notificationsOf } from "../../../lib/db/repos/notifications.mjs";
 import { requestFormChanges, decidePendingDelete } from "../../../lib/db/repos/request-changes.mjs";
 import { getStore } from "../../../lib/storage/index.mjs";
@@ -24,6 +24,13 @@ const notFound = () => Object.assign(new Error("not found"), { status: 404 });
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const MAX_PHOTO_BYTES = 8 * 1024 * 1024;
 const EXT = { "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp" };
+const ensureFileExt = (displayName, origName, contentType) => {
+  const clean = String(displayName || "").trim();
+  const base = clean || String(origName || "").trim() || "پیوست";
+  if (/\.[A-Za-z0-9]{1,8}$/.test(base)) return base;
+  const origExt = String(origName || "").match(/\.[A-Za-z0-9]{1,8}$/)?.[0] || EXT[contentType] || "";
+  return origExt ? `${base}${origExt}` : base;
+};
 
 /**
  * The signed-in member's desk (lib/db/repos/desk.mjs): their active and
@@ -85,11 +92,15 @@ export async function GET(request) {
         const candidates = await recipientOptions(db, context, contractId);
 
         const { rows: [wfMeta] } = await db.query(
-          `SELECT w.id, w.code, w.name, w.header_fields, w.cover_enabled, t.code AS type_code, t.name AS type_name
+          `SELECT w.id, w.code, w.name, w.header_fields, w.subforms, w.cover_enabled, t.code AS type_code, t.name AS type_name, t.form AS type_form
              FROM report r JOIN report_type t ON t.id = r.report_type_id
              LEFT JOIN workflow w ON w.id = t.workflow_id
             WHERE r.id = $1 AND r.project_id = $2`,
           [reportId, projectId]);
+
+        const { rows: customFormTypes } = await db.query(
+          "SELECT code, name FROM report_type WHERE project_id = $1 AND active AND form IS NOT NULL",
+          [projectId]);
 
         const { rows: files } = await db.query(
           `SELECT f.id, f.kind, f.name, f.caption, f.tags, f.content_type, f.byte_size, f.stage_seq, f.uploaded_at, f.removed_at,
@@ -130,12 +141,18 @@ export async function GET(request) {
             }
           }
         }
-        const accessibleForms = [];
-        if (!hasExplicitTiles || tileSet.has("/eps") || formChanges.pms || formChanges.version) accessibleForms.push({ formKey: "pms", label: "PMS و EPS", href: "/eps" });
-        if (!hasExplicitTiles || tileSet.has("/eps/wbs") || pFormKeys.has("wbs") || formChanges.wbs) accessibleForms.push({ formKey: "wbs", label: "ساختار شکست کار (WBS)", href: "/eps/wbs" });
-        if (!hasExplicitTiles || tileSet.has("/eps/activities") || pFormKeys.has("activity") || formChanges.activity) accessibleForms.push({ formKey: "activity", label: "فعالیت‌ها (P6)", href: "/eps/activities" });
-        if (!hasExplicitTiles || tileSet.has("/eps/planning") || pFormKeys.has("planning") || formChanges.planning) accessibleForms.push({ formKey: "planning", label: "Planning — برنامهٔ نسخه", href: "/eps/planning" });
-        if (tileSet.has("/eps/progress") || pFormKeys.has("progress") || formChanges.progress) accessibleForms.push({ formKey: "progress", label: "ثبت کار روزانه", href: "/eps/progress" });
+        const accessibleForms = buildAccessibleForms({
+          tileSet,
+          pFormKeys,
+          hasExplicitTiles,
+          formChanges,
+          customFormTypes,
+          reportTypeCode: wfMeta?.type_code || null,
+        });
+        const wfSubforms = Array.isArray(wfMeta?.subforms) ? wfMeta.subforms : [];
+        const formSubforms = Array.isArray(wfMeta?.type_form?.subforms) ? wfMeta.type_form.subforms : [];
+        const subforms = [...wfSubforms, ...formSubforms.filter((fs) => !wfSubforms.some((ws) => ws.key === fs.key))];
+        const subformValues = state.content?.subforms && typeof state.content.subforms === "object" ? state.content.subforms : {};
 
         return Response.json({
           stage,
@@ -175,6 +192,8 @@ export async function GET(request) {
           },
           headerFields: Array.isArray(wfMeta?.header_fields) ? wfMeta.header_fields : [],
           headerValues,
+          subforms,
+          subformValues,
           coverEnabled: !!wfMeta?.cover_enabled,
           files,
           notes,
@@ -215,13 +234,18 @@ export async function GET(request) {
 }
 
 async function allowedRequest(db, context, id) {
-  const { projectId, membership } = context;
+  const { projectId, userId, membership } = context;
   const { rows: [row] } = await db.query(
-    `SELECT COALESCE(r.contract_id, t.form_contract_id) AS contract_id, t.form_company_id, t.code, t.form IS NOT NULL AS designed
+    `SELECT r.created_by, COALESCE(r.contract_id, t.form_contract_id) AS contract_id, t.id AS report_type_id, t.form_company_id, t.code, t.form IS NOT NULL AS designed
        FROM report r JOIN report_type t ON t.id = r.report_type_id WHERE r.project_id = $1 AND r.id = $2`, [projectId, id]);
-  if (!row || !companyFormAllowed(membership, row.form_company_id) || (row.designed && !formAllowed(membership, row.code))
-    || (row.contract_id && !(await contractAccess(db, { ...context, contractId: row.contract_id })))) {
+  if (!row) throw notFound();
+  if (row.contract_id && !(await contractAccess(db, { ...context, contractId: row.contract_id }))) {
     throw notFound();
+  }
+  if (!companyFormAllowed(membership, row.form_company_id)) throw notFound();
+  if (row.designed && !formAllowed(membership, row.code) && row.created_by !== userId) {
+    const stages = await reports.workflowOf(db, { projectId, reportTypeId: row.report_type_id, contractId: row.contract_id || null });
+    if (!wf.canView(stages, userId)) throw notFound();
   }
   return row.contract_id;
 }
@@ -261,6 +285,12 @@ function validateHeader(headerFields = [], input = {}) {
   const out = {};
   for (const f of headerFields || []) {
     const raw = input?.[f.key];
+    if (f.type === "attachment") {
+      const arr = Array.isArray(raw) ? raw.filter((x) => x && (x.fileId || x.id || x.name)) : [];
+      if (f.required && !arr.length) throw bad(`فیلد سربرگ «${f.label}» دست‌کم یک پیوست لازم دارد.`);
+      out[f.key] = arr;
+      continue;
+    }
     const empty = raw === undefined || raw === null || String(raw).trim() === "";
     if (empty || (f.type === "check" && raw === false)) {
       if (f.required && f.type !== "check") throw bad(`فیلد سربرگ «${f.label}» الزامی است.`);
@@ -322,7 +352,8 @@ export async function POST(request) {
           contentType = sniffImage(bytes);
           if (!contentType) throw bad("تصویر باید PNG، JPEG یا WebP باشد.");
         }
-        const name = String(form.get("name") || f.name || (kind === "cover" ? "cover" : kind === "photo" ? "عکس" : "پیوست")).trim();
+        const rawName = String(form.get("name") || "").trim();
+        const name = ensureFileExt(rawName || f.name || (kind === "cover" ? "cover" : kind === "photo" ? "عکس" : "پیوست"), f.name, contentType);
         const caption = String(form.get("caption") || "").trim() || null;
         const tagsRaw = String(form.get("tags") || "");
         const cleanTags = [...new Set(tagsRaw.split(/[،,]/).map((t) => t.trim()).filter(Boolean))].slice(0, 20);
@@ -439,6 +470,49 @@ export async function POST(request) {
         if (!v.ok) throw forbidden(v.reason);
         await db.query("UPDATE report_file SET removed_at = clock_timestamp(), removed_by = $2 WHERE id = $1", [fileId, user.id]);
         return Response.json({ ok: true });
+      }
+
+      if (kind === "file-tags") {
+        const { fileId, tags = [] } = body;
+        const { rows: [f] } = await db.query("SELECT * FROM report_file WHERE id = $1 AND project_id = $2", [fileId, projectId]);
+        if (!f || f.removed_at) throw notFound();
+        const s = await reports.snapshotOf(db, { projectId, reportId: f.report_id });
+        const v = wf.checkEdit(s.snapshot, user.id, {});
+        if (!v.ok && f.uploaded_by !== user.id) throw forbidden(v.reason);
+        const cleanTags = [...new Set((Array.isArray(tags) ? tags : String(tags || "").split(/[،,]/)).map((t) => String(t).trim()).filter(Boolean))].slice(0, 20);
+        const { rows: [updated] } = await db.query(
+          "UPDATE report_file SET tags = $2 WHERE id = $1 AND project_id = $3 RETURNING id, tags",
+          [fileId, cleanTags, projectId]);
+        return Response.json({ ok: true, row: updated });
+      }
+
+      if (kind === "save-subform") {
+        const { subformKey, rows: sfRows = [] } = body;
+        if (!subformKey) throw bad("کلید زیرفرم مشخص نشده است.");
+        const s = await reports.snapshotOf(db, { projectId, reportId });
+        const { rows: [w] } = await db.query(
+          `SELECT w.subforms, t.form AS type_form
+             FROM report r JOIN report_type t ON t.id = r.report_type_id
+             LEFT JOIN workflow w ON w.id = t.workflow_id
+            WHERE r.id = $1 AND r.project_id = $2`,
+          [reportId, projectId]);
+        const allSf = [
+          ...(Array.isArray(w?.subforms) ? w.subforms : []),
+          ...(Array.isArray(w?.type_form?.subforms) ? w.type_form.subforms : []),
+        ];
+        const sfDef = allSf.find((x) => x.key === subformKey);
+        if (!sfDef) throw bad("زیرفرم مورد نظر یافت نشد.");
+        const cleanedRows = (Array.isArray(sfRows) ? sfRows : []).slice(0, 200).map((row) => ({
+          id: row?.id || `sr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+          ...validateHeader(sfDef.fields || [], row || {}),
+        }));
+        const nextSubforms = {
+          ...(s.content?.subforms && typeof s.content.subforms === "object" ? s.content.subforms : {}),
+          [subformKey]: cleanedRows,
+        };
+        const nextContent = { ...(s.content || {}), schema: s.content?.schema || "wf1", subforms: nextSubforms };
+        await reports.editReport(db, { projectId, reportId, content: nextContent, userId: user.id });
+        return Response.json({ ok: true, rows: cleanedRows });
       }
 
       if (kind === "delete-decision") {

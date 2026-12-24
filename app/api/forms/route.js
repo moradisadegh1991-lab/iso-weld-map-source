@@ -157,7 +157,7 @@ export async function POST(request) {
       const run = {
         create: () => forms.createFormReport(db, { projectId, code, reportDate: body.reportDate, title: body.title, header: body.header || {},
           rows: body.rows || null, fromWork: !!body.fromWork, userId: user.id, contractId: selectedContract || contractForForm || null }),
-        edit: () => forms.editFormReport(db, { ...a, header: body.header || {}, rows: body.rows || [] }),
+        edit: () => forms.editFormReport(db, { ...a, header: body.header || {}, rows: body.rows || [], subforms: body.subforms || {} }),
         sign: () => rp.signReport(db, { ...a, groupId: body.groupId || null, acceptChanges: body.acceptChanges === true }),
         withdraw: () => rp.withdrawSignature(db, { ...a, groupId: body.groupId || null }),
         approve: () => rp.approveStage(db, { ...a, comment: body.comment }),

@@ -5,6 +5,8 @@ import { useParams } from "next/navigation";
 import { usePlatform, useProjectData } from "../../../lib/client/platform.mjs";
 import { localToday } from "../../../components/ui/WorkDate";
 import { Workflow, Actions, History } from "../../../components/reports/WorkflowPanel";
+import TileTabs from "../../../components/ui/TileTabs";
+import { AttachmentFieldInput, FileTypeIcon, fullFileName } from "../../../components/ui/FileAttachments";
 
 import TableKit from "../../../components/ui/TableKit";
 /**
@@ -13,12 +15,37 @@ import TableKit from "../../../components/ui/TableKit";
  * — and a report through its workflow: edited while its stage allows,
  * signed, approved, printed. What each person may do is the workflow's.
  */
-const shown = (f, v) => (v === null || v === undefined || v === "" ? "—" : f.type === "check" ? (v ? "✓" : "—")
-  : f.type === "number" ? Number(v).toLocaleString("fa-IR") : String(v));
+const shown = (f, v, fileUrl) => {
+  if (f.type === "attachment") {
+    const list = Array.isArray(v) ? v : [];
+    if (!list.length) return "—";
+    return (
+      <span style={{ display: "inline-flex", gap: 6, flexWrap: "wrap" }}>
+        {list.map((item, idx) => {
+          const dn = fullFileName(item.name, item.contentType);
+          const href = item.fileId && fileUrl ? fileUrl(item.fileId) : null;
+          return (
+            <span key={idx} className="row" style={{ gap: 4, alignItems: "center" }}>
+              <FileTypeIcon name={dn} contentType={item.contentType} size={14} />
+              {href ? <a href={href} className="sm"><bdi dir="ltr">{dn}</bdi></a> : <span className="sm"><bdi dir="ltr">{dn}</bdi></span>}
+            </span>
+          );
+        })}
+      </span>
+    );
+  }
+  return v === null || v === undefined || v === "" ? "—" : f.type === "check" ? (v ? "✓" : "—")
+    : f.type === "number" ? Number(v).toLocaleString("fa-IR") : String(v);
+};
 
-function Input({ f, value, on, id }) {
-  if (f.type === "select") return <select id={id} aria-label={f.label} value={value ?? ""} onChange={(e) => on(e.target.value)}>
-    <option value="">—</option>{f.options.map((o) => <option key={o} value={o}>{o}</option>)}</select>;
+function Input({ f, value, on, id, onUploadFile, fileUrl }) {
+  if (f.type === "attachment") return <AttachmentFieldInput value={Array.isArray(value) ? value : []} onChange={on} onUploadFile={onUploadFile} fileUrl={fileUrl} />;
+  if (f.type === "select" || f.type === "listbox") return <select id={id} aria-label={f.label} value={value ?? ""} onChange={(e) => on(e.target.value)}>
+    <option value="">—</option>{(f.options || []).map((o) => <option key={o} value={o}>{o}</option>)}</select>;
+  if (f.type === "combobox") {
+    const dlId = `${id || f.key}-list`;
+    return <><input id={id} aria-label={f.label} list={dlId} value={value ?? ""} onChange={(e) => on(e.target.value)} /><datalist id={dlId}>{(f.options || []).map((o) => <option key={o} value={o} />)}</datalist></>;
+  }
   if (f.type === "check") return <input id={id} aria-label={f.label} type="checkbox" checked={!!value} onChange={(e) => on(e.target.checked)} />;
   return <input id={id} aria-label={f.label} type={f.type === "date" ? "date" : "text"} dir={f.type === "number" || f.type === "date" ? "ltr" : undefined}
     inputMode={f.type === "number" ? "decimal" : undefined} value={value ?? ""} onChange={(e) => on(e.target.value)} />;
@@ -148,6 +175,19 @@ function ReportView({ projectId, contractId, id, call, users, readOnly = false, 
   const canDeleteRow = canEdit && v.may.deleteContent !== false;
   const canCancel = !readOnly && !!v.may.cancel;
   const setRow = (i, k, val) => setDraft({ ...c, rows: c.rows.map((r, j) => (j === i ? { ...r, [k]: val } : r)) });
+  const fileUrl = (fid) => `/api/desk?projectId=${projectId}&file=${fid}`;
+  const uploadFormFile = async (fileObj) => {
+    const fd = new FormData();
+    fd.set("projectId", projectId);
+    fd.set("reportId", id);
+    fd.set("kind", "file");
+    fd.set("name", fileObj.name);
+    fd.set("file", fileObj);
+    const res = await fetch("/api/desk", { method: "POST", body: fd, credentials: "same-origin" });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json.error || `خطای سرور (${res.status})`);
+    return { fileId: json.row?.id, name: json.row?.name || fileObj.name, contentType: fileObj.type || null, byteSize: fileObj.size || null, tags: [] };
+  };
   const nums = def.columns.filter((x) => x.type === "number");
   const sum = (k) => c.rows.reduce((s, r) => s + (Number(r[k]) || 0), 0);
   return (
@@ -195,15 +235,15 @@ function ReportView({ projectId, contractId, id, call, users, readOnly = false, 
             <div className={editing && canEditContent ? "grid2" : "sm"} style={editing && canEditContent ? undefined : { display: "flex", gap: 16, flexWrap: "wrap", marginBottom: 8 }}>
               {def.header.map((h) => editing && canEditContent
                 ? <div className="field" key={h.key}><label htmlFor={`eh-${h.key}`}>{h.label}</label>
-                  <Input id={`eh-${h.key}`} f={h} value={c.header[h.key]} on={(val) => setDraft({ ...c, header: { ...c.header, [h.key]: val } })} /></div>
-                : <span key={h.key}>{h.label}: <b>{shown(h, c.header[h.key])}</b></span>)}
+                  <Input id={`eh-${h.key}`} f={h} value={c.header[h.key]} onUploadFile={uploadFormFile} fileUrl={fileUrl} on={(val) => setDraft({ ...c, header: { ...c.header, [h.key]: val } })} /></div>
+                : <span key={h.key}>{h.label}: <b>{shown(h, c.header[h.key], fileUrl)}</b></span>)}
             </div>)}
           <div className="tablewrap"><TableKit name="forms-code-2"><table className="dtable">
             <thead><tr><th>ردیف</th>{def.columns.map((x) => <th key={x.key}>{x.label}{x.bind && <span className="sm muted" title="از کار تحویل‌گرفته"> ⇄</span>}</th>)}{editing && (canDeleteRow || c.rows.some((r) => r._new)) && <th />}</tr></thead>
             <tbody>{c.rows.map((r, i) => (
               <tr key={r.id} data-form-row={i}>
                 <td className="mono">{i + 1}</td>
-                {def.columns.map((x) => <td key={x.key}>{editing && (canEditContent || r._new) ? <Input f={x} value={r[x.key]} on={(val) => setRow(i, x.key, val)} /> : shown(x, r[x.key])}</td>)}
+                {def.columns.map((x) => <td key={x.key}>{editing && (canEditContent || r._new) ? <Input f={x} value={r[x.key]} onUploadFile={uploadFormFile} fileUrl={fileUrl} on={(val) => setRow(i, x.key, val)} /> : shown(x, r[x.key], fileUrl)}</td>)}
                 {editing && (canDeleteRow || c.rows.some((row) => row._new)) && (
                   <td>{(canDeleteRow || r._new) && <button className="btn ghost sm" type="button" onClick={() => setDraft({ ...c, rows: c.rows.filter((_, j) => j !== i) })}>حذف</button>}</td>)}
               </tr>))}</tbody>
@@ -211,11 +251,75 @@ function ReportView({ projectId, contractId, id, call, users, readOnly = false, 
               <tfoot><tr><td><b>جمع</b></td>{def.columns.map((x) => <td key={x.key} className="mono">{x.type === "number" ? <b>{sum(x.key).toLocaleString("fa-IR")}</b> : ""}</td>)}{editing && (canDeleteRow || c.rows.some((r) => r._new)) && <td />}</tr></tfoot>)}
           </table></TableKit></div>
           {c.rows.length === 0 && <p className="empty-note">ردیفی ثبت نشده.</p>}
+          {Array.isArray(def.subforms) && def.subforms.length > 0 && (
+            <div style={{ marginTop: 14 }}>
+              <TileTabs
+                name={`form-subforms-${v.type.code}`}
+                ariaLabel="زیرفرم‌های فرم"
+                tiles={def.subforms.map((sf) => {
+                  const sfRows = Array.isArray(c.subforms?.[sf.key]) ? c.subforms[sf.key] : [];
+                  return {
+                    key: sf.key,
+                    title: sf.title,
+                    badge: sfRows.length,
+                    content: (
+                      <div>
+                        <div className="tablewrap">
+                          <table className="dtable sm">
+                            <thead><tr><th>#</th>{(sf.fields || []).map((fld) => <th key={fld.key}>{fld.label}</th>)}{editing && <th />}</tr></thead>
+                            <tbody>
+                              {sfRows.length === 0 ? <tr><td colSpan={(sf.fields || []).length + (editing ? 2 : 1)} className="muted sm">ردیفی ثبت نشده است.</td></tr> : sfRows.map((sr, sri) => (
+                                <tr key={sr.id || sri}>
+                                  <td className="mono">{sri + 1}</td>
+                                  {(sf.fields || []).map((fld) => (
+                                    <td key={fld.key}>
+                                      {editing ? (
+                                        <Input
+                                          f={fld}
+                                          value={sr[fld.key]}
+                                          onUploadFile={uploadFormFile}
+                                          fileUrl={fileUrl}
+                                          on={(val) => setDraft({
+                                            ...c,
+                                            subforms: {
+                                              ...(c.subforms || {}),
+                                              [sf.key]: sfRows.map((x, j) => (j === sri ? { ...x, [fld.key]: val } : x)),
+                                            },
+                                          })}
+                                        />
+                                      ) : shown(fld, sr[fld.key], fileUrl)}
+                                    </td>
+                                  ))}
+                                  {editing && (
+                                    <td><button type="button" className="btn ghost sm" onClick={() => setDraft({ ...c, subforms: { ...(c.subforms || {}), [sf.key]: sfRows.filter((_, j) => j !== sri) } })}>حذف</button></td>
+                                  )}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                        {editing && (
+                          <button
+                            type="button"
+                            className="btn ghost sm"
+                            style={{ marginTop: 6 }}
+                            onClick={() => setDraft({ ...c, subforms: { ...(c.subforms || {}), [sf.key]: [...sfRows, { id: `sr_${Date.now().toString(36)}` }] } })}
+                          >
+                            + ردیف جدید
+                          </button>
+                        )}
+                      </div>
+                    ),
+                  };
+                })}
+              />
+            </div>
+          )}
           {canEdit && !editing && <button className="btn" type="button" onClick={() => setDraft(structuredClone(v.content))}>ویرایش</button>}
           {editing && (
             <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
               {canAddRow && <button className="btn ghost" type="button" onClick={() => setDraft({ ...c, rows: [...c.rows, { id: `n${Date.now().toString(36)}`, _new: true }] })}>+ ردیف</button>}
-              <button className="btn" type="button" onClick={() => post({ kind: "edit", header: c.header, rows: c.rows.map(({ _new, ...rest }) => rest) }, () => "ذخیره شد.")}>ذخیره</button>
+              <button className="btn" type="button" onClick={() => post({ kind: "edit", header: c.header, rows: c.rows.map(({ _new, ...rest }) => rest), subforms: c.subforms || {} }, () => "ذخیره شد.")}>ذخیره</button>
               <button className="btn ghost" type="button" onClick={() => setDraft(null)}>انصراف</button>
             </div>)}
         </div>)}

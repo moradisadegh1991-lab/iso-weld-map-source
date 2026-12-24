@@ -6,10 +6,14 @@ import { usePrefs } from "../../lib/client/prefs.mjs";
 import { Workflow, Actions, History } from "../reports/WorkflowPanel";
 import ChangeRequestHistoryTable from "../eps/ChangeRequestHistoryTable";
 import TileTabs from "../ui/TileTabs";
+import { FileAttachmentsList, AttachmentFieldInput, FileTypeIcon, fullFileName } from "../ui/FileAttachments";
 
-function HeaderFieldInput({ f, value, onChange, history = [], idPrefix }) {
+function HeaderFieldInput({ f, value, onChange, history = [], idPrefix, onUploadFile, fileUrl }) {
   const opts = [...new Set([...(f.options || []), ...(history || [])].filter(Boolean))];
   const id = `${idPrefix}-${f.key}`;
+  if (f.type === "attachment") {
+    return <AttachmentFieldInput value={Array.isArray(value) ? value : []} onChange={onChange} onUploadFile={onUploadFile} fileUrl={fileUrl} />;
+  }
   if (f.type === "select" || f.type === "listbox") {
     return (
       <select id={id} required={!!f.required} value={value ?? ""} onChange={(e) => onChange(e.target.value)}>
@@ -313,10 +317,22 @@ export function RequestHorizontalSubforms({ request, onParentRefresh }) {
     form.set("file", fileObj);
     const res = await fetch("/api/desk", { method: "POST", body: form, credentials: "same-origin" });
     const json = await res.json().catch(() => ({}));
-    if (!res.ok) { setMsg(json.error || `خطای سرور (${res.status})`); return false; }
+    if (!res.ok) { setMsg(json.error || `خطای سرور (${res.status})`); return null; }
     reload();
     setOk("با موفقیت بارگذاری شد.");
-    return true;
+    return json.row || true;
+  };
+
+  const uploadAttachmentMeta = async (fileObj) => {
+    const saved = await uploadKind("file", fileObj, { name: fileObj.name });
+    if (!saved || typeof saved !== "object") return null;
+    return {
+      fileId: saved.id,
+      name: saved.name || fileObj.name,
+      contentType: fileObj.type || null,
+      byteSize: fileObj.size || null,
+      tags: Array.isArray(saved.tags) ? saved.tags : [],
+    };
   };
 
   const saveInlineItem = async (formKey, item) => {
@@ -390,16 +406,24 @@ export function RequestHorizontalSubforms({ request, onParentRefresh }) {
   const ACTION_FA = { create: "ایجاد", update: "ویرایش", delete: "حذف" };
 
   const formTiles = (data.accessibleForms || []).map((fm) => {
-    const items = data.formChanges?.[fm.formKey]?.items
-      || (fm.formKey === "pms" ? data.formChanges?.version?.items : null)
-      || [];
+    const isTracked = fm.tracked !== false && ["pms", "wbs", "activity", "planning", "progress"].includes(fm.formKey);
+    const items = isTracked
+      ? (data.formChanges?.[fm.formKey]?.items
+        || (fm.formKey === "pms" ? data.formChanges?.version?.items : null)
+        || [])
+      : [];
     const pickedEntityId = selectedEntityByForm[fm.formKey] || items[0]?.entityId || null;
     return {
       key: `form:${fm.formKey}`,
       title: fm.label,
-      badge: items.length,
+      badge: isTracked ? items.length : undefined,
       attrs: { "data-desk-form-subform": fm.formKey },
-      content: (
+      content: !isTracked ? (
+        <div className="row" style={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+          <span className="sm muted">دسترسی به فرم «{fm.label}» در گردش کار این درخواست فعال است.</span>
+          <Link href={`${fm.href}?report=${encodeURIComponent(request.id)}`} className="btn sm">باز کردن {fm.label}</Link>
+        </div>
+      ) : (
         <>
           <div className="row" style={{ justifyContent: "flex-end", alignItems: "center" }}>
             <Link href={fm.href} className="btn ghost sm">باز کردن فرم</Link>
@@ -579,37 +603,15 @@ export function RequestHorizontalSubforms({ request, onParentRefresh }) {
       badge: files.length,
       attrs: { "data-desk-subform-files": "" },
       content: (
-        <>
-          {data.editable && (
-            <form className="row" style={{ gap: 6, flexWrap: "wrap", alignItems: "end", marginBottom: 8 }}
-              onSubmit={async (e) => {
-                e.preventDefault();
-                if (await uploadKind("file", uploadState.fileObj, { name: uploadState.fileName })) {
-                  setUploadState((s) => ({ ...s, fileName: "", fileObj: null }));
-                  e.target.reset();
-                }
-              }}>
-              <input type="file" required onChange={(e) => setUploadState((s) => ({ ...s, fileObj: e.target.files?.[0] || null }))} />
-              <input placeholder="نام مستند" value={uploadState.fileName}
-                onChange={(e) => setUploadState((s) => ({ ...s, fileName: e.target.value }))} />
-              <button type="submit" className="btn sm">پیوست مستند</button>
-            </form>
-          )}
-          {files.length === 0 ? <p className="empty-note sm">مستنداتی پیوست نشده است.</p> : (
-            <ul className="sm" style={{ paddingInlineStart: 18 }}>
-              {files.map((f) => (
-                <li key={f.id}>
-                  <a href={fileUrl(f.id)}>{f.name}</a>{" "}
-                  <span className="muted mono">({Math.ceil((f.byte_size || 0) / 1024)} KB)</span>
-                  {data.editable && (
-                    <button type="button" className="btn ghost sm" style={{ marginInlineStart: 6 }}
-                      onClick={() => postDesk({ kind: "file-remove", fileId: f.id }, "پیوست حذف شد.")}>حذف</button>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
-        </>
+        <FileAttachmentsList
+          files={files}
+          fileUrl={fileUrl}
+          editable={!!data.editable}
+          dateTime={dateTime}
+          onUpload={(fileObj, meta) => uploadKind("file", fileObj, meta)}
+          onRemove={(fileId) => postDesk({ kind: "file-remove", fileId }, "پیوست حذف شد.")}
+          onUpdateTags={(fileId, tags) => postDesk({ kind: "file-tags", fileId, tags }, "برچسب‌های پیوست ذخیره شد.")}
+        />
       ),
     },
     {
@@ -698,6 +700,25 @@ export function RequestHorizontalSubforms({ request, onParentRefresh }) {
         </>
       ),
     },
+    ...(data.subforms || []).map((sf) => {
+      const sfRows = Array.isArray(data.subformValues?.[sf.key]) ? data.subformValues[sf.key] : [];
+      return {
+        key: `custom:${sf.key}`,
+        title: sf.title,
+        badge: sfRows.length,
+        attrs: { "data-desk-custom-subform": sf.key },
+        content: (
+          <CustomSubformPanel
+            subform={sf}
+            rows={sfRows}
+            editable={!!data.editable}
+            fileUrl={fileUrl}
+            onUploadFile={uploadAttachmentMeta}
+            onSave={(nextRows) => postDesk({ kind: "save-subform", subformKey: sf.key, rows: nextRows }, `زیرفرم «${sf.title}» ذخیره شد.`)}
+          />
+        ),
+      };
+    }),
     ...(data.coverEnabled ? [{
       key: "cover",
       title: "کاور (Cover)",
@@ -756,6 +777,115 @@ export function RequestHorizontalSubforms({ request, onParentRefresh }) {
           tiles={tiles}
         />
       </div>
+    </div>
+  );
+}
+
+function CustomSubformPanel({ subform, rows = [], editable = false, fileUrl, onUploadFile, onSave }) {
+  const [draft, setDraft] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const fields = Array.isArray(subform?.fields) ? subform.fields : [];
+  const activeRows = draft || rows;
+
+  const setCell = (ri, key, val) => {
+    setDraft((prev) => (prev || rows).map((r, i) => (i === ri ? { ...r, [key]: val } : r)));
+  };
+
+  const renderValue = (f, val) => {
+    if (f.type === "attachment") {
+      const list = Array.isArray(val) ? val : [];
+      if (!list.length) return "—";
+      return (
+        <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+          {list.map((item, idx) => {
+            const dn = fullFileName(item.name, item.contentType);
+            const href = item.fileId && fileUrl ? fileUrl(item.fileId) : null;
+            return (
+              <span key={idx} className="row" style={{ gap: 4, alignItems: "center" }}>
+                <FileTypeIcon name={dn} contentType={item.contentType} size={15} />
+                {href ? <a href={href} className="sm"><bdi dir="ltr">{dn}</bdi></a> : <span className="sm"><bdi dir="ltr">{dn}</bdi></span>}
+              </span>
+            );
+          })}
+        </div>
+      );
+    }
+    if (f.type === "check") return val ? "✓" : "—";
+    if (val === null || val === undefined || val === "") return "—";
+    return String(val);
+  };
+
+  const commit = async () => {
+    if (!draft) return;
+    setBusy(true);
+    try {
+      const ok = await onSave(draft);
+      if (ok) setDraft(null);
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <div data-custom-subform-panel={subform.key}>
+      <div className="tablewrap">
+        <table className="dtable sm">
+          <thead>
+            <tr>
+              <th>#</th>
+              {fields.map((f) => <th key={f.key}>{f.label}{f.required ? " *" : ""}</th>)}
+              {draft && <th />}
+            </tr>
+          </thead>
+          <tbody>
+            {activeRows.length === 0 ? (
+              <tr><td colSpan={fields.length + (draft ? 2 : 1)} className="muted sm">ردیفی در این زیرفرم ثبت نشده است.</td></tr>
+            ) : (
+              activeRows.map((row, ri) => (
+                <tr key={row.id || ri}>
+                  <td className="mono">{ri + 1}</td>
+                  {fields.map((f) => (
+                    <td key={f.key}>
+                      {draft ? (
+                        <HeaderFieldInput
+                          f={f}
+                          value={row[f.key]}
+                          onChange={(val) => setCell(ri, f.key, val)}
+                          idPrefix={`csf-${subform.key}-${ri}`}
+                          onUploadFile={onUploadFile}
+                          fileUrl={fileUrl}
+                        />
+                      ) : renderValue(f, row[f.key])}
+                    </td>
+                  ))}
+                  {draft && (
+                    <td>
+                      <button type="button" className="btn ghost sm" onClick={() => setDraft(draft.filter((_, i) => i !== ri))}>حذف</button>
+                    </td>
+                  )}
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+      {editable && (
+        <div className="row" style={{ gap: 8, marginTop: 8, flexWrap: "wrap" }}>
+          {!draft ? (
+            <button type="button" className="btn ghost sm" onClick={() => setDraft(structuredClone(rows))}>ویرایش / افزودن ردیف</button>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="btn ghost sm"
+                onClick={() => setDraft([...draft, { id: `sr_${Date.now().toString(36)}` }])}
+              >
+                + ردیف جدید
+              </button>
+              <button type="button" className="btn sm" disabled={busy} onClick={commit}>ذخیرهٔ زیرفرم</button>
+              <button type="button" className="btn ghost sm" disabled={busy} onClick={() => setDraft(null)}>انصراف</button>
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }
