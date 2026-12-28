@@ -14,12 +14,20 @@ export default function SignaturePage() {
   const { data, error, reload } = useProjectData((id) => `/api/signature?projectId=${id}&mine=1`, []);
   const [mode, setMode] = useState("drawn");
   const [file, setFile] = useState(null);
+  const [previewUrl, setPreviewUrl] = useState(null);
   const [msg, setMsg] = useState(null);
   const [ok, setOk] = useState(null);
   const [busy, setBusy] = useState(false);
   const [inked, setInked] = useState(false);
   const canvas = useRef(null);
   const pen = useRef(null);
+
+  useEffect(() => {
+    if (!file) { setPreviewUrl(null); return; }
+    const url = URL.createObjectURL(file);
+    setPreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
 
   useEffect(() => {
     const c = canvas.current;
@@ -62,6 +70,7 @@ export default function SignaturePage() {
     } catch (e) { setMsg(e.message); } finally { setBusy(false); }
   }
 
+  if (!projectId) return <p className="muted">{t("common.loading")}</p>;
   if (error) return <p className="err">{error}</p>;
   if (!data) return <p className="muted">{t("common.loading")}</p>;
   const cur = data.current;
@@ -78,7 +87,21 @@ export default function SignaturePage() {
         {cur ? (
           <div className="sigbox"><img src={`/api/signature?projectId=${projectId}&id=${cur.id}`} alt={t("sg.current")} /></div>
         ) : <p className="empty-note">{t("sg.noImage")}</p>}
-        {data.history.length > 1 && <p className="muted sm">{t("sg.kept", { n: num(data.history.length - 1) })}</p>}
+        {data.history.length > 1 && (
+          <details style={{ marginTop: 10 }}>
+            <summary className="muted sm" style={{ cursor: "pointer" }}>{t("sg.kept", { n: num(data.history.length - 1) })}</summary>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))", gap: 10, marginTop: 8 }}>
+              {data.history.slice(1).map((h) => (
+                <div key={h.id} className="tile" style={{ padding: 8 }}>
+                  <div className="sigbox" style={{ minHeight: 64 }}>
+                    <img src={`/api/signature?projectId=${projectId}&id=${h.id}`} alt={kind(h.kind)} style={{ maxHeight: 56 }} />
+                  </div>
+                  <div className="muted sm" style={{ marginTop: 4 }}>{kind(h.kind)} · {date(h.uploaded_at)}</div>
+                </div>
+              ))}
+            </div>
+          </details>
+        )}
       </div>
 
       <div className="card">
@@ -101,7 +124,12 @@ export default function SignaturePage() {
           <>
             <div className="field"><label htmlFor="sig-file">{t("sg.file", { mb: num(data.maxBytes / 1024 / 1024) })}</label>
               <input id="sig-file" type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => setFile(e.target.files?.[0] || null)} /></div>
-            <button className="btn" type="button" disabled={busy} onClick={save}>{t("sg.save")}</button>
+            {previewUrl && (
+              <div className="sigbox" style={{ marginBottom: 8 }}>
+                <img src={previewUrl} alt={t("sg.new")} />
+              </div>
+            )}
+            <button className="btn" type="button" disabled={busy || !file} onClick={save}>{t("sg.save")}</button>
           </>
         )}
         <p className="muted sm">{t("sg.final")}</p>

@@ -5,6 +5,7 @@ import { usePlatform, useProjectData } from "../../../lib/client/platform.mjs";
 import { usePrefs } from "../../../lib/client/prefs.mjs";
 
 import TableKit from "../../../components/ui/TableKit";
+import { useConfirm } from "../../../components/ui/ConfirmDialog";
 /**
  * The contract's activity codes: each code names an activity type (e.g.
  * Excavation) and places it in up to eight categories (A–H), with its unit.
@@ -18,13 +19,16 @@ export default function CodesPage() {
   const { projectId, contractId, contract, call } = usePlatform();
   const { data, error, reload } = useProjectData((id) => (contractId ? `/api/eps/activities?projectId=${id}&contractId=${contractId}&codes=1` : null), [contractId]);
   const { t } = usePrefs();
+  const { ask, confirmation } = useConfirm();
   const [f, setF] = useState(null);
+  const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState(null);
   const [ok, setOk] = useState(null);
   async function post(body, done) {
-    setMsg(null); setOk(null);
+    setMsg(null); setOk(null); setBusy(true);
     try { const r = await call("/api/eps/activities", { method: "POST", body: JSON.stringify({ projectId, contractId, ...body }) }); reload(); if (done) setOk(done(r)); return r; }
     catch (e) { setMsg(e.message); return null; }
+    finally { setBusy(false); }
   }
   if (!contractId) return <div className="page"><div className="pagehead"><h1>{t("ep.co.title")}</h1></div><p className="empty-note">{t("cs.pick")}</p></div>;
   if (error) return <p className="err">{error}</p>;
@@ -32,6 +36,7 @@ export default function CodesPage() {
   const may = data.may.edit;
   return (
     <div className="page">
+      {confirmation}
       <div className="pagehead"><h1>{t("ep.co.titleFull")}</h1>
         <span className="sub">{t("ep.co.sub", { no: contract?.contract_no || "" })} · <Link href="/eps/activities">{t("ep.link.activities")}</Link></span></div>
       {msg && <p className="err" role="alert">{msg}</p>}
@@ -60,8 +65,10 @@ export default function CodesPage() {
               <tr key={c.id} data-code={c.code}><td className="mono" dir="ltr">{c.code}</td><td>{c.name}</td>{CATS.map((x, i) => <td key={x} className="sm">{c.categories[i] || "—"}</td>)}
                 <td>{c.unit || "—"}</td><td>{c.valid ? "✓" : "✗"}</td><td className="mono">{c.used}</td><td className="sm">{c.remark || ""}</td>
                 {may && <td style={{ whiteSpace: "nowrap" }}>
-                  <button className="btn ghost sm" type="button" onClick={() => setF({ id: c.id, code: c.code, name: c.name, categories: [...c.categories, ...Array(8).fill("")].slice(0, 8), unit: c.unit || "", valid: c.valid, remark: c.remark || "" })}>{t("ep.edit")}</button>
-                  <button className="btn ghost sm" type="button" onClick={() => post({ kind: "code-remove", id: c.id }, () => t("ep.removed"))}>{t("ep.remove")}</button></td>}</tr>))}</tbody></table></TableKit></div>)}
+                  <button className="btn ghost sm" type="button" disabled={busy} onClick={() => setF({ id: c.id, code: c.code, name: c.name, categories: [...c.categories, ...Array(8).fill("")].slice(0, 8), unit: c.unit || "", valid: c.valid, remark: c.remark || "" })}>{t("ep.edit")}</button>
+                  <button className="btn ghost sm" type="button" disabled={busy} onClick={async () => {
+                    if (await ask(t("tk.deleteMany", { n: 1 }))) await post({ kind: "code-remove", id: c.id }, () => t("ep.removed"));
+                  }}>{t("ep.remove")}</button></td>}</tr>))}</tbody></table></TableKit></div>)}
       </div>
     </div>
   );

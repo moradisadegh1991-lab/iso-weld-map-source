@@ -72,7 +72,7 @@ export default function ContractReportsPage() {
     <div className="page">
       <div className="pagehead"><h1>{t("dr.title")}</h1>
         <span className="sub">{t("dr.sub")}</span></div>
-      {data.may?.hasWorkflowAccess === false && <div className="check warn" role="alert">{data.may.readOnlyBanner || "سطح دسترسی به این فرم برای شما تعریف نشده است"}</div>}
+      {data.may?.hasWorkflowAccess === false && <div className="check warn" role="alert">{data.may.readOnlyBanner || t("dr.noWorkflowAccess")}</div>}
       {!openId && msg && <p className="err" role="alert">{msg}</p>}
       {!openId && ok && <p className="okmsg" role="status">{ok}</p>}
       {!openId && <>

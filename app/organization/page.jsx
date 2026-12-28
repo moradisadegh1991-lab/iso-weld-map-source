@@ -4,6 +4,7 @@ import { usePlatform, useProjectData } from "../../lib/client/platform.mjs";
 import Tabs from "../../components/ui/Tabs";
 
 import TableKit from "../../components/ui/TableKit";
+import { useConfirm } from "../../components/ui/ConfirmDialog";
 /**
  * Step 1 of the organisation's process: the companies (one directory for
  * every project, each with its logos), the project's stakeholders chosen
@@ -15,6 +16,7 @@ const fmt = (v) => (v == null ? "—" : Number(v).toLocaleString("fa-IR", { maxi
 export default function OrganizationPage() {
   const { projectId, call } = usePlatform();
   const { data, error, reload } = useProjectData((id) => `/api/org?projectId=${id}`, []);
+  const { ask, confirmation } = useConfirm();
   const [msg, setMsg] = useState(null);
   const [ok, setOk] = useState(null);
   async function post(body, done) {
@@ -22,19 +24,21 @@ export default function OrganizationPage() {
     try { const r = await call("/api/org", { method: "POST", body: JSON.stringify({ projectId, ...body }) }); reload(); if (done) setOk(done(r)); return r; }
     catch (e) { setMsg(e.message); return null; }
   }
-  if (error) return <p className="err">{error}</p>;
-  if (!data) return <p className="muted">در حال بارگذاری…</p>;
+  if (!projectId) return <div className="page"><p className="empty-note">ابتدا یک پروژه انتخاب کنید.</p></div>;
+  if (error) return <div className="page"><p className="err">{error}</p></div>;
+  if (!data) return <div className="page"><p className="muted">در حال بارگذاری…</p></div>;
   const may = data.may.project;
   return (
     <div className="page">
-      <div className="pagehead"><h1>تعریف پروژه</h1>
+      {confirmation}
+      <div className="pagehead"><h1>شرکت‌ها، ذی‌نفعان و بودجه</h1>
         <span className="sub">شرکت‌ها و لوگوها، ذی‌نفعان پروژه، ارزها و بودجه‌ها — مرحلهٔ ۱ فرایند سازمان</span></div>
       {msg && <p className="err" role="alert">{msg}</p>}
       {ok && <p className="okmsg" role="status">{ok}</p>}
       <Tabs name="org">
         <Companies data={data} may={may} post={post} projectId={projectId} setMsg={setMsg} setOk={setOk} reload={reload} />
-        <Stakeholders data={data} may={may} post={post} />
-        <Money data={data} may={may} post={post} />
+        <Stakeholders data={data} may={may} post={post} ask={ask} />
+        <Money data={data} may={may} post={post} ask={ask} />
       </Tabs>
     </div>
   );
@@ -44,15 +48,20 @@ function Companies({ data, may, post, projectId, setMsg, setOk, reload }) {
   const BLANK = { id: null, code: "", name: "", nameEn: "", nationalId: "", taxCode: "", phone: "", email: "", address: "" };
   const [f, setF] = useState(BLANK);
   const [logo, setLogo] = useState({ companyId: "", name: "", file: null });
+  const [uploading, setUploading] = useState(false);
   async function upload() {
     setMsg(null); setOk(null);
     if (!logo.companyId || !logo.name.trim() || !logo.file) { setMsg("شرکت، نام و فایل لوگو لازم است."); return; }
-    const form = new FormData();
-    form.set("projectId", projectId); form.set("companyId", logo.companyId); form.set("name", logo.name); form.set("file", logo.file);
-    const res = await fetch("/api/org", { method: "POST", body: form, credentials: "same-origin" });
-    const b = await res.json().catch(() => ({}));
-    if (!res.ok) { setMsg(b.error || `پاسخ ${res.status}`); return; }
-    setLogo({ ...logo, name: "", file: null }); setOk(b.logo.duplicate ? "این لوگو از قبل هست." : "لوگو اضافه شد."); reload();
+    setUploading(true);
+    try {
+      const form = new FormData();
+      form.set("projectId", projectId); form.set("companyId", logo.companyId); form.set("name", logo.name); form.set("file", logo.file);
+      const res = await fetch("/api/org", { method: "POST", body: form, credentials: "same-origin" });
+      const b = await res.json().catch(() => ({}));
+      if (!res.ok) { setMsg(b.error || `پاسخ ${res.status}`); return; }
+      setLogo({ ...logo, name: "", file: null }); setOk(b.logo.duplicate ? "این لوگو از قبل هست." : "لوگو اضافه شد."); reload();
+    } catch (e) { setMsg(e.message || "خطا در بارگذاری لوگو"); }
+    finally { setUploading(false); }
   }
   return (
     <div className="card">
@@ -92,14 +101,14 @@ function Companies({ data, may, post, projectId, setMsg, setOk, reload }) {
           <div className="field"><label htmlFor="lg-name">نام لوگو</label><input id="lg-name" value={logo.name} onChange={(e) => setLogo({ ...logo, name: e.target.value })} /></div>
           <div className="field"><label htmlFor="lg-file">فایل (PNG، JPEG یا WebP، تا ۱ مگابایت)</label>
             <input id="lg-file" type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => setLogo({ ...logo, file: e.target.files?.[0] || null })} /></div>
-          <button className="btn" type="button" onClick={upload}>افزودن لوگو</button>
+          <button className="btn" type="button" disabled={uploading} onClick={upload}>{uploading ? "در حال بارگذاری…" : "افزودن لوگو"}</button>
         </div>
       )}
     </div>
   );
 }
 
-function Stakeholders({ data, may, post }) {
+function Stakeholders({ data, may, post, ask }) {
   const BLANK = { id: null, companyId: "", role: "", note: "" };
   const [f, setF] = useState(BLANK);
   return (
@@ -123,13 +132,13 @@ function Stakeholders({ data, may, post }) {
           <tbody>{data.stakeholders.map((s) => (
             <tr key={s.id}><td>{data.roleCatalog.find((r) => r.code === s.role)?.name || s.role}</td><td><span className="mono">{s.code}</span> — {s.name}</td><td className="sm">{s.note || "—"}</td>
               {may && <td><button className="btn ghost sm" type="button" onClick={() => setF({ id: s.id, companyId: s.company_id, role: s.role, note: s.note || "" })}>ویرایش</button>
-                <button className="btn ghost sm" type="button" onClick={() => post({ kind: "stakeholder-remove", id: s.id })}>حذف</button></td>}</tr>
+                <button className="btn ghost sm" type="button" onClick={async () => { if (await ask(`ذی‌نفع «${s.name}» حذف شود؟`)) post({ kind: "stakeholder-remove", id: s.id }, () => "ذی‌نفع حذف شد."); }}>حذف</button></td>}</tr>
           ))}</tbody></table></TableKit>)}
     </div>
   );
 }
 
-function Money({ data, may, post }) {
+function Money({ data, may, post, ask }) {
   const [c, setC] = useState({ code: "", name: "", rate: "" });
   const [b, setB] = useState({ id: null, title: "", currency: "", amount: "", note: "" });
   const rate = new Map(data.currencies.map((x) => [x.code, Number(x.rate)]));
@@ -167,7 +176,7 @@ function Money({ data, may, post }) {
             <tr key={x.id}><td>{x.title}</td><td className="mono">{x.currency}</td><td className="mono">{fmt(x.amount)}</td>
               <td className="mono">{fmt(Number(x.amount) * (rate.get(x.currency) || 0))}</td><td className="sm">{x.note || "—"}</td>
               {may && <td><button className="btn ghost sm" type="button" onClick={() => setB({ id: x.id, title: x.title, currency: x.currency, amount: String(Number(x.amount)), note: x.note || "" })}>ویرایش</button>
-                <button className="btn ghost sm" type="button" onClick={() => post({ kind: "budget-remove", id: x.id })}>حذف</button></td>}</tr>))}
+                <button className="btn ghost sm" type="button" onClick={async () => { if (await ask(`بودجه «${x.title}» حذف شود؟`)) post({ kind: "budget-remove", id: x.id }, () => "بودجه حذف شد."); }}>حذف</button></td>}</tr>))}
             <tr><td colSpan={3}><b>جمع به واحد پایه</b></td><td className="mono"><b>{fmt(data.budgetInBase)}</b></td><td colSpan={may ? 2 : 1} /></tr>
           </tbody></table></TableKit>)}
     </div>

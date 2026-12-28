@@ -15,8 +15,9 @@ import { decideProposal } from "../../../../lib/agents/executor.mjs";
 export async function POST(request) {
   try {
     const body = await request.json();
-    const { projectId, contractId = null, proposalId, decision, note = null } = body || {};
-    if (!projectId || !proposalId) {
+    const { projectId, contractId = null, proposalId, proposalIds, decision, note = null } = body || {};
+    const ids = Array.isArray(proposalIds) ? [...new Set(proposalIds.filter(Boolean))] : (proposalId ? [proposalId] : []);
+    if (!projectId || !ids.length) {
       return Response.json({ error: "projectId و proposalId الزامی هستند." }, { status: 400 });
     }
 
@@ -34,10 +35,17 @@ export async function POST(request) {
           return Response.json({ error: "دسترسی فعال به این قرارداد ندارید." }, { status: 403 });
         }
       }
+      if (Array.isArray(proposalIds)) {
+        const proposals = [];
+        for (const pid of ids) {
+          proposals.push(await decideProposal(db, { projectId, contractId, proposalId: pid, decision, note, userId: user.id }));
+        }
+        return Response.json({ proposals, count: proposals.length });
+      }
       const proposal = await decideProposal(db, {
         projectId,
         contractId,
-        proposalId,
+        proposalId: ids[0],
         decision,
         note,
         userId: user.id,

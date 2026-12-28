@@ -280,7 +280,7 @@ function RequestDetail({ request, openRequest }) {
       {data.editable && <p className="okmsg" role="status">{t("dk.editable")}</p>}
       {data.deletable && <p className="sm muted" role="status">{t("dk.deletable")}</p>}
       {data.status === "open" && (
-        <div className="sm" style={{ margin: "6px 0", padding: "6px 8px", borderRadius: 4, background: "var(--surface-2, rgba(128,128,128,0.08))" }} data-stage-summary>
+        <div className="sm" style={{ margin: "6px 0", padding: "6px 8px", borderRadius: 4, background: "var(--surf2)" }} data-stage-summary>
           <div><span className="muted">{t("dk.currentAssignees")}</span><b>{(data.currentAssignees || []).length ? data.currentAssignees.join(t("c.sep")) : "—"}</b></div>
           <div><span className="muted">{t("dk.remainingStages")}</span>
             {(data.remainingStages || []).length

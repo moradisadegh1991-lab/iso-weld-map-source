@@ -199,7 +199,7 @@ export default function DailyReportsPage() {
     <div className="page">
       <div className="pagehead"><h1>{t("dl.title")}</h1>
         <span className="sub">{t("dl.sub", { n: data.reports.length, stages: data.type.stages.map((s) => s.name).join(" ← ") })}</span></div>
-      {data.may?.hasWorkflowAccess === false && <div className="check warn" role="alert">{data.may.readOnlyBanner || "سطح دسترسی به این فرم برای شما تعریف نشده است"}</div>}
+      {data.may?.hasWorkflowAccess === false && <div className="check warn" role="alert">{data.may.readOnlyBanner || t("dr.noWorkflowAccess")}</div>}
       {msg && <p className="err" role="alert">{msg}</p>}
       {legacyNote}
 

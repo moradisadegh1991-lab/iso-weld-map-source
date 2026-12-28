@@ -5,6 +5,7 @@ import { can, ACTIONS } from "../../lib/authz.mjs";
 import TableKit from "../../components/ui/TableKit";
 import Tabs from "../../components/ui/Tabs";
 import Fold from "../../components/ui/Fold";
+import { useConfirm } from "../../components/ui/ConfirmDialog";
 import { localToday, DayHint } from "../../components/ui/WorkDate";
 
 /**
@@ -19,6 +20,7 @@ const STATUS = { on_site: ["ok", "در پروژه"], demobilized: ["", "خارج
 export default function HrPage() {
   const { projectId, role, call } = usePlatform();
   const { data, error, reload } = useProjectData((id) => `/api/hr?projectId=${id}`, []);
+  const { ask, confirmation } = useConfirm();
   const [msg, setMsg] = useState(null);
   const [f, setF] = useState(BLANK);
   const [editing, setEditing] = useState(false);
@@ -30,8 +32,9 @@ export default function HrPage() {
     try { await call("/api/hr", { method: "POST", body: JSON.stringify({ projectId, ...body }) }); reload(); return true; }
     catch (e) { setMsg(e.message); return false; }
   }
-  if (error) return <p className="err">{error}</p>;
-  if (!data) return <p className="muted">در حال بارگذاری…</p>;
+  if (!projectId) return <div className="page"><p className="empty-note">ابتدا یک پروژه انتخاب کنید.</p></div>;
+  if (error) return <div className="page"><p className="err">{error}</p></div>;
+  if (!data) return <div className="page"><p className="muted">در حال بارگذاری…</p></div>;
   const on = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const ot = (k) => (e) => setT({ ...t, [k]: e.target.value });
   const asForm = (p) => ({ idNo: p.idNo, fullName: p.fullName, employer: p.employer, contractorId: p.contractorId || "", position: p.position || "", department: p.department || "",
@@ -47,6 +50,7 @@ export default function HrPage() {
 
   return (
     <div className="page">
+      {confirmation}
       <div className="pagehead"><h1>منابع انسانی</h1><span className="sub">{data.people.length} نفر · {data.headcount.total} نفر در پروژه</span></div>
       {msg && <p className="err" role="alert">{msg}</p>}
       <div className="moneyrow">
@@ -121,25 +125,28 @@ export default function HrPage() {
               <button className="btn" type="submit">ثبت کارکرد</button>
             </form>
           )}
-          <TableKit name="hr-timesheets">
-            <table className="dtable"><thead><tr><th>تاریخ</th><th>فرد</th><th>ساعت</th><th>اضافه‌کار</th><th>WBS</th><th>یادداشت</th></tr></thead>
+          <div className="tablewrap"><TableKit name="hr-timesheets">
+            <table className="dtable"><thead><tr><th>تاریخ</th><th>فرد</th><th>ساعت</th><th>اضافه‌کار</th><th>WBS</th><th>یادداشت</th>{may && <th />}</tr></thead>
               <tbody>{data.recent.map((r) => <tr key={r.id}><td className="mono">{new Date(r.workDate).toLocaleDateString("fa-IR")}</td><td>{r.person}</td>
-                <td className="mono">{r.hours}</td><td className="mono">{r.overtime}</td><td className="mono sm">{r.wbs || "—"}</td><td className="sm">{r.note || ""}</td></tr>)}</tbody></table>
-          </TableKit>
+                <td className="mono">{r.hours}</td><td className="mono">{r.overtime}</td><td className="mono sm">{r.wbs || "—"}</td><td className="sm">{r.note || ""}</td>
+                {may && <td><button type="button" className="btn ghost sm" onClick={async () => {
+                  if (await ask(`کارکرد ${r.person} حذف شود؟`)) await post({ kind: "timesheet-remove", id: r.id });
+                }}>حذف</button></td>}</tr>)}</tbody></table>
+          </TableKit></div>
         </div>
 
         <div className="card">
           <h2>ساعت کار به تفکیک ماه و WBS</h2>
-          <table className="dtable"><thead><tr><th>ماه</th><th>طرف</th><th>نفر</th><th>ساعت</th><th>اضافه‌کار</th><th>ساعت‌کار HSE همان ماه</th></tr></thead>
+          <div className="tablewrap"><TableKit name="hr-by-month"><table className="dtable"><thead><tr><th>ماه</th><th>طرف</th><th>نفر</th><th>ساعت</th><th>اضافه‌کار</th><th>ساعت‌کار HSE همان ماه</th></tr></thead>
             <tbody>{data.byMonth.map((r) => (
               <tr key={`${r.month}-${r.party}`}><td className="mono">{r.month}</td><td className="sm">{r.party}</td><td className="mono">{r.people}</td>
                 <td className="mono">{r.hours}</td><td className="mono">{r.overtime}</td>
                 <td className="mono">{r.hseHours === null ? <span className="muted">ثبت نشده</span> : r.hseHours}
                   {r.hseHours !== null && Math.abs(r.hseHours - r.hours - r.overtime) > 0.5 && <span className="pill warn"> اختلاف {Math.round((r.hseHours - r.hours - r.overtime) * 10) / 10}</span>}</td></tr>
-            ))}</tbody></table>
+            ))}</tbody></table></TableKit></div>
           <h3>به تفکیک WBS</h3>
-          <table className="dtable"><thead><tr><th>WBS</th><th>عنوان</th><th>ساعت</th></tr></thead>
-            <tbody>{data.byWbs.map((r) => <tr key={r.wbs}><td className="mono">{r.wbs}</td><td>{r.title || "—"}</td><td className="mono">{r.hours}</td></tr>)}</tbody></table>
+          <div className="tablewrap"><TableKit name="hr-by-wbs"><table className="dtable"><thead><tr><th>WBS</th><th>عنوان</th><th>ساعت</th></tr></thead>
+            <tbody>{data.byWbs.map((r) => <tr key={r.wbs}><td className="mono">{r.wbs}</td><td>{r.title || "—"}</td><td className="mono">{r.hours}</td></tr>)}</tbody></table></TableKit></div>
         </div>
       </Tabs>
     </div>

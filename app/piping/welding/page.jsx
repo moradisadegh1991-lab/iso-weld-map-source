@@ -24,10 +24,10 @@ const RESULTS = ["accept", "reject"];
 export default function WeldingPage() {
   const { projectId, role, call } = usePlatform();
   const may = { welders: can({ role }, ACTIONS.MANAGE_WELDERS), weld: can({ role }, ACTIONS.ASSIGN_WELD), ndt: can({ role }, ACTIONS.RECORD_NDT) };
-  const { data: wd, reload: reloadWelders } = useProjectData((id) => `/api/welders?projectId=${id}`, []);
+  const { data: wd, error: wdErr, reload: reloadWelders } = useProjectData((id) => `/api/welders?projectId=${id}`, []);
   const [q, setQ] = useState("");
   const [term, setTerm] = useState("");
-  const { data: wl, reload: reloadWelds } = useProjectData((id) => `/api/welds?projectId=${id}&q=${encodeURIComponent(term)}`, [term]);
+  const { data: wl, error: wlErr, reload: reloadWelds } = useProjectData((id) => `/api/welds?projectId=${id}&q=${encodeURIComponent(term)}`, [term]);
   const [picked, setPicked] = useState([]);
   const [msg, setMsg] = useState(null);
   const [results, setResults] = useState(null);
@@ -60,6 +60,7 @@ export default function WeldingPage() {
         <h1>{t("pi.wd.title")}</h1>
         <span className="sub">{t("pi.wd.sub", { welders: welders.length, welds: welds.length })}</span>
       </div>
+      {(wdErr || wlErr) && <p className="err" role="alert">{wdErr || wlErr}</p>}
       {msg && <p className="err">{msg}</p>}
 
       <Tabs name="welding">

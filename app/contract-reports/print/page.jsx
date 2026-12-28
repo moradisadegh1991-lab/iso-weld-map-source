@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { usePlatform } from "../../../lib/client/platform.mjs";
 import { usePrefs } from "../../../lib/client/prefs.mjs";
 import PrintSheet from "../../../components/reports/PrintSheet";
@@ -25,14 +26,20 @@ export default function ContractReportPrint() {
   const { t } = usePrefs();
   const [d, setD] = useState(null);
   const [error, setError] = useState(null);
+  const [missingId, setMissingId] = useState(false);
   useEffect(() => {
-    const id = new URLSearchParams(window.location.search).get("id");
-    if (!projectId || !id) return;
+    const p = new URLSearchParams(window.location.search);
+    const id = p.get("id") || p.get("report");
+    if (!id) { setMissingId(true); return; }
+    if (!projectId) return;
+    setMissingId(false);
     Promise.all([call(`/api/report-print?projectId=${projectId}&reportId=${id}`), call(`/api/contract-reports?projectId=${projectId}&id=${id}`)])
-      .then(([p, v]) => setD({ p, v })).catch((e) => setError(e.message));
+      .then(([pRes, v]) => setD({ p: pRes, v })).catch((e) => setError(e.message));
   }, [projectId, call]);
-  if (error) return <p className="err">{error}</p>;
-  if (!d) return <p className="muted">در حال بارگذاری…</p>;
+  if (missingId) return <div className="page"><p className="err">شناسهٔ گزارش برای چاپ مشخص نشده است.</p><Link className="btn ghost" href="/contract-reports">بازگشت به گزارش روزانه</Link></div>;
+  if (!projectId) return <div className="page"><p className="empty-note">ابتدا یک پروژه انتخاب کنید.</p></div>;
+  if (error) return <div className="page"><p className="err">{error}</p><Link className="btn ghost" href="/contract-reports">بازگشت</Link></div>;
+  if (!d) return <div className="page"><p className="muted">در حال بارگذاری…</p></div>;
   const { p, v } = d;
   const r = v.report;
   const values = { report_no: r.report_no, report_date: new Date(r.report_date).toLocaleDateString("fa-IR"), title: r.title || "", project: p.project?.name || "",
@@ -51,15 +58,15 @@ export default function ContractReportPrint() {
       <div className="pagehead no-print"><h1>چاپ {r.report_no}</h1><span className="sub">{r.status_fa} · نسخهٔ {v.versionNo}</span></div>
       <p className="no-print" style={{ display: "flex", gap: 8 }}>
         <button className="btn" type="button" onClick={() => window.print()}>چاپ / ذخیرهٔ PDF</button>
-        <a className="btn ghost" href={`/contract-reports?id=${r.id}`}>بازگشت</a>
+        <Link className="btn ghost" href={`/contract-reports?report=${r.id}`}>بازگشت</Link>
         {r.status !== "approved" && <span className="muted sm">این گزارش هنوز تأیید نهایی نشده است؛ چاپ آن سند مرجع نیست.</span>}
       </p>
       <div className="rp-printhost">
-        {((v.pages || []).length ? v.pages : [null]).map((pg) => {
+        {((v.pages || []).length ? v.pages : [null]).map((pg, pgIdx, pgArr) => {
           const has = (part) => !pg || !pg.sections.length || pg.sections.includes(part);
           const sheetBoxes = pg ? boxes.filter((b) => b.allPages || (b.pages || []).includes(pg.id)) : boxes;
           return (
-        <div key={pg?.id || "all"} data-print-page={pg?.pageNo || ""} style={{ breakAfter: "page" }}>
+        <div key={pg?.id || "all"} data-print-page={pg?.pageNo || ""} style={pgIdx < pgArr.length - 1 ? { breakAfter: "page" } : undefined}>
         {pg && <p className="sm no-print" style={{ margin: "8px 0 2px" }}><b>صفحهٔ {pg.pageNo} — {pg.name}</b></p>}
         <PrintSheet mode="print" layout={p.layout} values={{ ...values, title: pg ? `${values.title} — ${pg.name} (${pg.pageNo})` : values.title }} boxes={sheetBoxes}
           logoUrl={(id) => `/api/report-print?projectId=${projectId}&logo=${id}`} signatureUrl={(id) => `/api/signature?projectId=${projectId}&id=${id}`}>
@@ -74,7 +81,9 @@ export default function ContractReportPrint() {
               <b>{({ narrative: "شرح کار", problems: "مشکلات", resources: "منابع" })[kind]}</b>
               <table className="cr-pt" style={{ width: "100%", borderCollapse: "collapse", fontSize: "8.5pt" }}>
                 <thead><tr><th>#</th><th>مرحله</th>{cols.map(([k, l]) => <th key={k}>{l}</th>)}{kind === "resources" && <th>کل</th>}</tr></thead>
-                <tbody>{v.lines[kind].flatMap((line, i) => [
+                <tbody>{(v.lines[kind] || []).length === 0 ? (
+                  <tr><td colSpan={cols.length + (kind === "resources" ? 3 : 2)} className="rp-none">ثبت نشده</td></tr>
+                ) : v.lines[kind].flatMap((line, i) => [
                   <tr key={line.id}><td>{i + 1}</td><td>{line.base ? "" : "افزوده"}</td>{cols.map(([k]) => <td key={k}>{line.base ? show(k, line.base[k]) : "—"}</td>)}
                     {kind === "resources" && <td>{line.base ? total(line.base) : "—"}</td>}</tr>,
                   ...line.lines.map((l) => <tr key={`${line.id}${l.seq}`} style={{ color: l.color || "#c0392b" }}><td /><td>{l.stage}{l.removed ? " (حذف)" : ""}</td>

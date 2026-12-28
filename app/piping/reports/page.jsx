@@ -28,9 +28,9 @@ export default function PipingReportsPage() {
   const [loadId, setLoadId] = useState("");
   const [labelSource, setLabelSource] = useState("");
   const [msg, setMsg] = useState(null);
-  const { data: lab } = useProjectData((id) => `/api/piping/loads?projectId=${id}&labels=1`, []);
-  const { data: ld, reload } = useProjectData((id) => `/api/piping/loads?projectId=${id}`, []);
-  const { data: detail, reload: reloadDetail } = useProjectData((id) => (loadId ? `/api/piping/loads?projectId=${id}&loadId=${loadId}` : null), [loadId]);
+  const { data: lab, error: labErr } = useProjectData((id) => `/api/piping/loads?projectId=${id}&labels=1`, []);
+  const { data: ld, error: ldErr, reload } = useProjectData((id) => `/api/piping/loads?projectId=${id}`, []);
+  const { data: detail, error: detailErr, reload: reloadDetail } = useProjectData((id) => (loadId ? `/api/piping/loads?projectId=${id}&loadId=${loadId}` : null), [loadId]);
 
   // a drawing label's QR opens this page on that drawing
   useEffect(() => {
@@ -60,6 +60,7 @@ export default function PipingReportsPage() {
         <h1>{t("pi.rp.title")}</h1>
         <span className="sub">{t("pi.rp.sub", { drawings: num(drawings.length), loads: num(loads.length) })}</span>
       </div>
+      {(labErr || ldErr || detailErr) && <p className="err" role="alert">{labErr || ldErr || detailErr}</p>}
       {msg && <p className="err">{msg}</p>}
       <Tabs name="piping-reports">
         <div className="card" data-tab="reports">

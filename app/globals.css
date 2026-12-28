@@ -930,7 +930,7 @@ tr.sel td{background:var(--cy-soft)}
 .rp-strip{display:flex;flex-wrap:wrap;gap:1mm 5mm;border:0.4pt solid #999;padding:1mm 2mm;margin-bottom:1.5mm}
 .rp-t{width:100%;border-collapse:collapse;font-size:8.5pt}
 .rp-t th,.rp-t td{border:0.4pt solid #888;padding:0.6mm 1.2mm;text-align:right}
-.rp-t th{background:#eee}
+.rp-t th{background:#eee;color:#111;position:static}
 .rp-none{color:#777;text-align:center !important}
 .rp-src{color:#777;font-size:7pt}
 .rp-notes{white-space:pre-wrap}
@@ -949,10 +949,12 @@ tr.sel td{background:var(--cy-soft)}
   html,body{height:auto !important;overflow:visible !important;background:#fff !important}
   .page:has(.rp-printhost){display:block !important}
 }
-.rp-table,.rp-table>*>tr>td,.rp-body{background:#fff}
+.rp-printhost{overflow-x:auto;padding-bottom:8px}
+.rp-table,.rp-table>*>tr>td,.rp-body{background:#fff;color:#111}
 .rp-sheet h4,.rp-printroot h4,.rp-sheet p,.rp-printroot p{color:#111}
-.rp-t td{background:#fff}
-.cr-pt th,.cr-pt td{border:1px solid #999;padding:2px 4px;text-align:start}
+.rp-t td{background:#fff;color:#111}
+.cr-pt th,.cr-pt td{border:1px solid #999;padding:2px 4px;text-align:start;color:#111;background:#fff;position:static}
+.cr-pt th{background:#eee;color:#111}
 
 /* ── the activity view (components/eps/ActivityGrid.jsx), after Primavera P6 ── */
 .p6{display:flex;flex-direction:column;height:100%;min-height:0;border:1px solid var(--rule);border-radius:4px;background:var(--surf)}

@@ -36,6 +36,18 @@ export async function POST(request) {
       const args = { ...body, projectId, userId: user.id };
       if (kind === "person") return Response.json({ person: await upsertPersonnel(db, args) });
       if (kind === "timesheet") return Response.json({ timesheet: await recordTimesheet(db, args) });
+      if (kind === "timesheet-remove") {
+        if (!body.id) return Response.json({ error: "شناسهٔ کارکرد مشخص نشده است." }, { status: 400 });
+        await db.query("DELETE FROM hr_timesheet WHERE id = $1 AND project_id = $2", [body.id, projectId]);
+        return Response.json({ ok: true });
+      }
+      if (kind === "person-remove") {
+        if (!body.id) return Response.json({ error: "شناسهٔ فرد مشخص نشده است." }, { status: 400 });
+        const { rows: [{ n }] } = await db.query("SELECT count(*)::int AS n FROM hr_timesheet WHERE personnel_id = $1 AND project_id = $2", [body.id, projectId]);
+        if (n > 0) return Response.json({ error: `برای این فرد ${n} رکورد کارکرد ثبت شده؛ ابتدا کارکردها را حذف کنید یا فرد را ترخیص کنید.` }, { status: 409 });
+        await db.query("DELETE FROM hr_personnel WHERE id = $1 AND project_id = $2", [body.id, projectId]);
+        return Response.json({ ok: true });
+      }
       return Response.json({ error: `unknown kind: ${kind}` }, { status: 400 });
     });
   } catch (e) { return errorResponse(e); }

@@ -813,7 +813,7 @@ button.ghost.sm {
 }
 
 .okmsg.toast {
-  animation: none;
+  animation: toast-out 0.4s ease 4.5s forwards;
   border-radius: 10px;
   border: 1px solid var(--ok);
 }

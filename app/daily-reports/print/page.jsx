@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { usePlatform } from "../../../lib/client/platform.mjs";
 import PrintSheet from "../../../components/reports/PrintSheet";
 import DailyPrintBody from "../../../components/reports/DailyPrintBody";
@@ -13,13 +14,19 @@ export default function DailyReportPrint() {
   const { projectId, call } = usePlatform();
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
+  const [missingId, setMissingId] = useState(false);
   useEffect(() => {
-    const id = new URLSearchParams(window.location.search).get("id");
-    if (!projectId || !id) return;
+    const p = new URLSearchParams(window.location.search);
+    const id = p.get("id") || p.get("report");
+    if (!id) { setMissingId(true); return; }
+    if (!projectId) return;
+    setMissingId(false);
     call(`/api/report-print?projectId=${projectId}&reportId=${id}`).then(setData).catch((e) => setError(e.message));
   }, [projectId, call]);
-  if (error) return <p className="err">{error}</p>;
-  if (!data) return <p className="muted">در حال بارگذاری…</p>;
+  if (missingId) return <div className="page"><p className="err">شناسهٔ گزارش برای چاپ مشخص نشده است.</p><Link className="btn ghost" href="/daily-reports">بازگشت</Link></div>;
+  if (!projectId) return <div className="page"><p className="empty-note">ابتدا یک پروژه انتخاب کنید.</p></div>;
+  if (error) return <div className="page"><p className="err">{error}</p><Link className="btn ghost" href="/daily-reports">بازگشت</Link></div>;
+  if (!data) return <div className="page"><p className="muted">در حال بارگذاری…</p></div>;
   const r = data.report;
   const values = { report_no: r.report_no, report_date: new Date(r.report_date).toLocaleDateString("fa-IR"), title: r.title || "",
     project: data.project?.name || "", stage: r.status === "open" ? r.stage_name : r.status_fa, version: data.versionNo };
@@ -30,7 +37,7 @@ export default function DailyReportPrint() {
         <span className="sub">قالب چاپ نسخهٔ {data.layoutVersion || "پیش‌فرض"} · {r.status_fa}</span></div>
       <p className="no-print" style={{ display: "flex", gap: 8 }}>
         <button className="btn" type="button" onClick={() => window.print()}>چاپ / ذخیرهٔ PDF</button>
-        <a className="btn ghost" href="/daily-reports">بازگشت</a>
+        <Link className="btn ghost" href={`/daily-reports?report=${r.id}`}>بازگشت</Link>
         {r.status !== "approved" && <span className="muted sm">این گزارش هنوز تأیید نهایی نشده است؛ چاپ آن رکورد رسمی نیست.</span>}
       </p>
       <div className="rp-printhost">

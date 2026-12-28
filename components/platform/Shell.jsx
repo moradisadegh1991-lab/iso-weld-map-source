@@ -114,8 +114,10 @@ function Frame({ p, pathname, children }) {
   // sends them to the first page it does, instead of a page of refusals.
   const allowed = nav.flatMap((g) => g.items.flatMap((s) => s.tabs.map((t) => t.href)));
   const firstAllowed = nav[0]?.items[0]?.href || null;
-  const openingReport = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("report")
-    && (/^\/forms\/[^/]+$/.test(pathname) || pathname === "/contract-reports" || pathname === "/daily-reports")
+  const openingReport = typeof window !== "undefined"
+    && (new URLSearchParams(window.location.search).has("report") || new URLSearchParams(window.location.search).has("id"))
+    && (/^\/forms\/[^/]+(\/print)?$/.test(pathname) || pathname === "/contract-reports" || pathname === "/contract-reports/print"
+      || pathname === "/daily-reports" || pathname === "/daily-reports/print")
     && (!here || tileAllowed(membership, here.href));
   const blocked = !!(p.projectId && p.role && here && firstAllowed && !allowed.includes(here.href) && !openingReport);
   useEffect(() => { if (blocked) router.replace(firstAllowed); }, [blocked, firstAllowed, router]);
