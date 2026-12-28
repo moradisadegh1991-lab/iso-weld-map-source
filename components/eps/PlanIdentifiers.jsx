@@ -105,7 +105,7 @@ export function PmsActivitySelector({ roots = [], selectedActivityId = null, cur
         </div>
       )}
       {selectedMeta && (
-        <div className="sm" style={{ marginBottom: 6, padding: "4px 8px", borderRadius: 4, background: "var(--surface-2, rgba(128,128,128,0.08))" }} data-selected-path>
+        <div className="sm" style={{ marginBottom: 6, padding: "4px 8px", borderRadius: 4, background: "var(--surf2)" }} data-selected-path>
           <span className="muted">مسیر فعالیت انتخاب‌شده: </span>
           {selectedMeta.path.map((p, idx) => (
             <span key={p.id}>

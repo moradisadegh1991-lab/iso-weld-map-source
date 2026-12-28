@@ -5,6 +5,7 @@ import { can, ACTIONS } from "../../lib/authz.mjs";
 import TableKit from "../../components/ui/TableKit";
 import Tabs from "../../components/ui/Tabs";
 import Fold from "../../components/ui/Fold";
+import { useConfirm } from "../../components/ui/ConfirmDialog";
 import { localToday, DayHint } from "../../components/ui/WorkDate";
 import { money } from "../../components/contracts/ui";
 
@@ -20,6 +21,7 @@ const KIND_FA = { advance: "پیش‌پرداخت", statement: "صورت وضع�
 export default function FinancePage() {
   const { projectId, project, role, call } = usePlatform();
   const { data, error, reload } = useProjectData((id) => `/api/finance?projectId=${id}`, []);
+  const { ask, confirmation } = useConfirm();
   const [msg, setMsg] = useState(null);
   const may = can({ role }, ACTIONS.MANAGE_FINANCE);
 
@@ -28,11 +30,19 @@ export default function FinancePage() {
     try { await call("/api/finance", { method: "POST", body: JSON.stringify({ projectId, kind: "payment", ...body }) }); reload(); return true; }
     catch (e) { setMsg(e.message); return false; }
   }
-  if (error) return <p className="err">{error}</p>;
-  if (!data) return <p className="muted">در حال بارگذاری…</p>;
+  async function removePayment(p) {
+    if (!(await ask(`پرداخت سند «${p.refNo || p.id}» حذف شود؟`))) return;
+    setMsg(null);
+    try { await call("/api/finance", { method: "POST", body: JSON.stringify({ projectId, kind: "payment-remove", id: p.id }) }); reload(); }
+    catch (e) { setMsg(e.message); }
+  }
+  if (!projectId) return <div className="page"><p className="empty-note">ابتدا یک پروژه انتخاب کنید.</p></div>;
+  if (error) return <div className="page"><p className="err">{error}</p></div>;
+  if (!data) return <div className="page"><p className="muted">در حال بارگذاری…</p></div>;
   const toPay = data.queue.filter((s) => s.status === "approved");
   return (
     <div className="page">
+      {confirmation}
       <div className="pagehead"><h1>مالی</h1><span className="sub">{data.contracts.length} قرارداد · {toPay.length} صورت وضعیت منتظر پرداخت</span></div>
       {msg && <p className="err" role="alert">{msg}</p>}
       {data.totals.map((t) => (
@@ -51,7 +61,7 @@ export default function FinancePage() {
         <div className="card" data-badge={toPay.length} data-tone={toPay.length ? "warn" : ""}>
           <h2>منتظر پرداخت</h2>
           {data.queue.length === 0 ? <p className="empty-note">صورت وضعیتی در جریان نیست.</p> : (
-            <table className="dtable">
+            <div className="tablewrap"><TableKit name="finance-queue"><table className="dtable">
               <thead><tr><th>قرارداد</th><th>پیمانکار</th><th>صورت وضعیت</th><th>وضعیت</th><th>خالص</th><th>پرداخت‌شده</th><th /></tr></thead>
               <tbody>{data.queue.map((s) => (
                 <tr key={s.id}>
@@ -61,7 +71,7 @@ export default function FinancePage() {
                     onPay={(p) => pay({ ...p, paymentKind: "statement", contractId: s.contractId, statementId: s.id })} />}</td>
                 </tr>
               ))}</tbody>
-            </table>
+            </table></TableKit></div>
           )}
           <p className="muted sm">صورت وضعیت پس از تأیید فنی و تأیید امور قراردادها به اینجا می‌رسد؛ پرداخت از خالص تأییدشده بیشتر نمی‌شود.</p>
         </div>
@@ -106,23 +116,24 @@ export default function FinancePage() {
         <div className="card">
           <h2>پرداخت‌ها و جریان نقدی</h2>
           {data.cash.length === 0 ? <p className="empty-note">پرداختی ثبت نشده است.</p> : (
-            <table className="dtable"><thead><tr><th>ماه</th><th>نوع</th><th>مبلغ</th></tr></thead>
-              <tbody>{data.cash.map((c, i) => <tr key={i}><td className="mono">{c.month}</td><td className="sm">{KIND_FA[c.kind]}</td><td className="mono">{money(c.amount, c.currency)}</td></tr>)}</tbody></table>
+            <div className="tablewrap"><TableKit name="finance-cash"><table className="dtable"><thead><tr><th>ماه</th><th>نوع</th><th>مبلغ</th></tr></thead>
+              <tbody>{data.cash.map((c, i) => <tr key={i}><td className="mono">{c.month}</td><td className="sm">{KIND_FA[c.kind]}</td><td className="mono">{money(c.amount, c.currency)}</td></tr>)}</tbody></table></TableKit></div>
           )}
           <h3>همهٔ پرداخت‌ها</h3>
-          <table className="dtable"><thead><tr><th>تاریخ</th><th>قرارداد</th><th>نوع</th><th>مبلغ</th><th>سند</th></tr></thead>
+          <div className="tablewrap"><TableKit name="finance-payments"><table className="dtable"><thead><tr><th>تاریخ</th><th>قرارداد</th><th>نوع</th><th>مبلغ</th><th>سند</th>{may && <th />}</tr></thead>
             <tbody>{data.contracts.flatMap((c) => c.payments.map((p) => ({ ...p, no: c.no, cur: c.currency }))).sort((a, b) => b.paidOn.localeCompare(a.paidOn)).map((p) => (
               <tr key={p.id}><td className="mono">{new Date(p.paidOn).toLocaleDateString("fa-IR")}</td><td className="mono">{p.no}</td><td className="sm">{KIND_FA[p.kind]}</td>
-                <td className="mono">{money(p.amount, p.cur)}</td><td className="mono sm">{p.refNo}</td></tr>
-            ))}</tbody></table>
+                <td className="mono">{money(p.amount, p.cur)}</td><td className="mono sm">{p.refNo}</td>
+                {may && <td><button type="button" className="btn ghost sm" onClick={() => removePayment(p)}>حذف</button></td>}</tr>
+            ))}</tbody></table></TableKit></div>
         </div>
 
         <div className="card">
           <h2>سفارش‌های خرید</h2>
           {data.purchaseOrders.length === 0 ? <p className="empty-note">سفارش خریدی نیست.</p> : (
-            <table className="dtable"><thead><tr><th>PO</th><th>فروشنده</th><th>مبلغ</th></tr></thead>
+            <div className="tablewrap"><TableKit name="finance-pos"><table className="dtable"><thead><tr><th>PO</th><th>فروشنده</th><th>مبلغ</th></tr></thead>
               <tbody>{data.purchaseOrders.map((p) => <tr key={p.poNo}><td className="mono">{p.poNo}</td><td className="sm">{p.vendor}</td>
-                <td className="mono">{money(p.value, p.currency)}{p.unpriced ? <span className="pill warn"> {p.unpriced} ردیف بی‌قیمت</span> : null}</td></tr>)}</tbody></table>
+                <td className="mono">{money(p.value, p.currency)}{p.unpriced ? <span className="pill warn"> {p.unpriced} ردیف بی‌قیمت</span> : null}</td></tr>)}</tbody></table></TableKit></div>
           )}
         </div>
       </Tabs>

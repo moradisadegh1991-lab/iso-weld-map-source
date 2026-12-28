@@ -1,13 +1,15 @@
 "use client";
 import { useMemo, useState } from "react";
+import Link from "next/link";
 import { usePlatform, useProjectData } from "../../lib/client/platform.mjs";
 import { usePrefs } from "../../lib/client/prefs.mjs";
+import TableKit from "../../components/ui/TableKit";
 
 const SEVERITY_LABELS = {
-  critical: { label: "بحرانی", color: "#dc2626", bg: "rgba(220,38,38,0.12)" },
-  high: { label: "فوری", color: "#ea580c", bg: "rgba(234,88,12,0.12)" },
-  medium: { label: "متوسط", color: "#ca8a04", bg: "rgba(202,138,4,0.12)" },
-  low: { label: "اطلاعاتی", color: "#2563eb", bg: "rgba(37,99,235,0.12)" },
+  critical: { label: "بحرانی", pill: "bad" },
+  high: { label: "فوری", pill: "warn" },
+  medium: { label: "متوسط", pill: "" },
+  low: { label: "اطلاعاتی", pill: "ok" },
 };
 
 const STATUS_LABELS = {
@@ -38,8 +40,8 @@ const MODULE_LABELS = {
 };
 
 export default function AgentsControlTowerPage() {
-  const { projectId, contractId } = usePlatform();
-  const { dateTime } = usePrefs();
+  const { projectId, contractId, call } = usePlatform();
+  const { dateTime, num } = usePrefs();
   const { data, error, reload } = useProjectData((id) => `/api/agents?projectId=${id}&contractId=${contractId || ""}`);
 
   return (
@@ -52,48 +54,52 @@ export default function AgentsControlTowerPage() {
           </span>
         </div>
       </div>
+      {!projectId && <p className="empty-note">ابتدا یک پروژه انتخاب کنید.</p>}
       {error && <p className="err" role="alert">{error}</p>}
-      {!data && !error && <p className="muted">در حال بارگذاری وضعیت عامل‌های هوشمند…</p>}
+      {projectId && !data && !error && <p className="muted">در حال بارگذاری وضعیت عامل‌های هوشمند…</p>}
       {data && (
         <ControlTowerBody
           key={`${projectId}:${contractId}`}
           projectId={projectId}
           contractId={contractId}
+          call={call}
           data={data}
           reload={reload}
           dateTime={dateTime}
+          num={num}
         />
       )}
     </div>
   );
 }
 
-function ControlTowerBody({ projectId, contractId, data, reload, dateTime }) {
+function ControlTowerBody({ projectId, contractId, call, data, reload, dateTime, num }) {
   const [busy, setBusy] = useState("");
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
   const [statusFilter, setStatusFilter] = useState("pending");
   const [moduleFilter, setModuleFilter] = useState("all");
+  const [severityFilter, setSeverityFilter] = useState("all");
+  const [search, setSearch] = useState("");
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
   const [notes, setNotes] = useState({});
   const [expandedEvidence, setExpandedEvidence] = useState({});
 
   const proposals = useMemo(() => {
+    const q = search.trim().toLowerCase();
     return (data.proposals || []).filter((p) => {
       if (statusFilter !== "all" && p.status !== statusFilter) return false;
       if (moduleFilter !== "all" && p.module !== moduleFilter) return false;
+      if (severityFilter !== "all" && p.severity !== severityFilter) return false;
+      if (q && !`${p.title || ""} ${p.summary || ""} ${p.agent_code || ""}`.toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [data.proposals, statusFilter, moduleFilter]);
+  }, [data.proposals, statusFilter, moduleFilter, severityFilter, search]);
+
+  const pendingShown = useMemo(() => proposals.filter((p) => p.status === "pending"), [proposals]);
 
   async function postJson(url, body) {
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    const json = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(json.error || `خطای سرور (${res.status})`);
-    return json;
+    return call(url, { method: "POST", body: JSON.stringify(body) });
   }
 
   async function handleRun(agentCode = null) {
@@ -109,7 +115,7 @@ function ControlTowerBody({ projectId, contractId, data, reload, dateTime }) {
       });
       const created = (res.runs || []).reduce((s, r) => s + (r.proposals_created || 0), 0);
       const findings = (res.runs || []).reduce((s, r) => s + (r.findings_count || 0), 0);
-      setMsg(`تحلیل هوشمند با موفقیت انجام شد: ${findings} یافته بررسی و ${created} پیشنهاد جدید در صف نظارت ثبت شد.`);
+      setMsg(`تحلیل هوشمند با موفقیت انجام شد: ${num(findings)} یافته بررسی و ${num(created)} پیشنهاد جدید در صف نظارت ثبت شد.`);
       await reload();
     } catch (e) {
       setErr(e.message);
@@ -118,7 +124,7 @@ function ControlTowerBody({ projectId, contractId, data, reload, dateTime }) {
     }
   }
 
-  async function handlePolicyChange(agent, autonomyLevel) {
+  async function handlePolicyUpdate(agent, patch) {
     setBusy(`policy:${agent.code}`);
     setErr("");
     setMsg("");
@@ -128,11 +134,11 @@ function ControlTowerBody({ projectId, contractId, data, reload, dateTime }) {
         contractId: contractId || null,
         kind: "policy",
         agentCode: agent.code,
-        enabled: agent.enabled,
-        autonomyLevel,
-        useLlm: agent.useLlm,
+        enabled: patch.enabled ?? agent.enabled,
+        autonomyLevel: patch.autonomyLevel ?? agent.autonomyLevel,
+        useLlm: patch.useLlm ?? agent.useLlm,
       });
-      setMsg(`سطح خودمختاری عامل «${agent.name}» به ${autonomyLevel} تغییر یافت.`);
+      setMsg(`تنظیمات عامل «${agent.name}» به‌روزرسانی شد.`);
       await reload();
     } catch (e) {
       setErr(e.message);
@@ -153,7 +159,31 @@ function ControlTowerBody({ projectId, contractId, data, reload, dateTime }) {
         decision,
         note: notes[proposalId] || null,
       });
+      setSelectedIds((prev) => { const n = new Set(prev); n.delete(proposalId); return n; });
       setMsg(decision === "approve" ? "پیشنهاد تأیید و اقدام متناظر با موفقیت اجرا شد." : "پیشنهاد رد شد و در تاریخچه ثبت گردید.");
+      await reload();
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function handleBulkDecision(decision) {
+    const ids = [...selectedIds].filter((id) => pendingShown.some((p) => p.id === id));
+    if (!ids.length) return;
+    setBusy(`bulk:${decision}`);
+    setErr("");
+    setMsg("");
+    try {
+      const res = await postJson("/api/agents/proposals", {
+        projectId,
+        contractId: contractId || null,
+        proposalIds: ids,
+        decision,
+      });
+      setSelectedIds(new Set());
+      setMsg(decision === "approve" ? `${num(res.count)} پیشنهاد تأیید و اجرا شد.` : `${num(res.count)} پیشنهاد رد شد.`);
       await reload();
     } catch (e) {
       setErr(e.message);
@@ -165,54 +195,61 @@ function ControlTowerBody({ projectId, contractId, data, reload, dateTime }) {
   const health = data.overallHealth;
   const totals = data.totals || { pending: 0, urgent: 0, executed: 0, rejected: 0 };
   const evalMetrics = data.evalMetrics || null;
+  const allPendingSelected = pendingShown.length > 0 && pendingShown.every((p) => selectedIds.has(p.id));
 
   return (
     <div style={{ display: "grid", gap: "1rem" }}>
-      {msg && <div className="ok" role="status" style={{ padding: "0.75rem 1rem", borderRadius: "8px", border: "1px solid var(--ok, #16a34a)", background: "rgba(22,163,74,0.08)" }}>{msg}</div>}
+      {msg && <p className="okmsg" role="status">{msg}</p>}
       {err && <p className="err" role="alert">{err}</p>}
 
       {/* KPI & Action Strip */}
-      <div className="card" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "1rem", padding: "1rem 1.25rem" }}>
+      <div className="card" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "1rem" }}>
         <div style={{ display: "flex", flexWrap: "wrap", gap: "1.5rem", alignItems: "center" }}>
           <div>
-            <div className="muted" style={{ fontSize: "0.8rem" }}>شاخص سلامت هوشمند قرارداد</div>
-            <div style={{ fontSize: "1.6rem", fontWeight: 700, color: health == null ? "inherit" : health >= 80 ? "#16a34a" : health >= 55 ? "#ca8a04" : "#dc2626" }}>
-              {health == null ? "—" : `${health} / 100`}
+            <div className="muted sm">شاخص سلامت هوشمند قرارداد</div>
+            <div className="mono" style={{ fontSize: "1.5rem", fontWeight: 700, color: health == null ? "inherit" : health >= 80 ? "var(--ok)" : health >= 55 ? "var(--warn)" : "var(--bad)" }}>
+              {health == null ? "—" : `${num(health)} / ۱۰۰`}
             </div>
           </div>
           <div>
-            <div className="muted" style={{ fontSize: "0.8rem" }}>در انتظار تأیید انسان</div>
-            <div style={{ fontSize: "1.4rem", fontWeight: 700 }}>{totals.pending}</div>
+            <div className="muted sm">در انتظار تأیید انسان</div>
+            <div className="mono" style={{ fontSize: "1.35rem", fontWeight: 700 }}>{num(totals.pending)}</div>
           </div>
           <div>
-            <div className="muted" style={{ fontSize: "0.8rem" }}>هشدار بحرانی / فوری</div>
-            <div style={{ fontSize: "1.4rem", fontWeight: 700, color: totals.urgent > 0 ? "#dc2626" : "inherit" }}>{totals.urgent}</div>
+            <div className="muted sm">هشدار بحرانی / فوری</div>
+            <div className="mono" style={{ fontSize: "1.35rem", fontWeight: 700, color: totals.urgent > 0 ? "var(--bad)" : "inherit" }}>{num(totals.urgent)}</div>
           </div>
           <div>
-            <div className="muted" style={{ fontSize: "0.8rem" }}>اقدامات اجراشده</div>
-            <div style={{ fontSize: "1.4rem", fontWeight: 700, color: "#16a34a" }}>{totals.executed}</div>
+            <div className="muted sm">اقدامات اجراشده</div>
+            <div className="mono" style={{ fontSize: "1.35rem", fontWeight: 700, color: "var(--ok)" }}>{num(totals.executed)}</div>
           </div>
           {evalMetrics && (
             <>
               <div>
-                <div className="muted" style={{ fontSize: "0.8rem" }}>نرخ پذیرش انسانی (Eval)</div>
-                <div style={{ fontSize: "1.4rem", fontWeight: 700 }}>
-                  {evalMetrics.acceptanceRatePct == null ? "—" : `${evalMetrics.acceptanceRatePct}%`}
+                <div className="muted sm">نرخ پذیرش انسانی</div>
+                <div className="mono" style={{ fontSize: "1.35rem", fontWeight: 700 }}>
+                  {evalMetrics.acceptanceRatePct == null ? "—" : `${num(evalMetrics.acceptanceRatePct)}٪`}
                 </div>
               </div>
               <div>
-                <div className="muted" style={{ fontSize: "0.8rem" }}>پایداری اجراها</div>
-                <div style={{ fontSize: "1.4rem", fontWeight: 700 }}>
-                  {evalMetrics.runSuccessRatePct == null ? "—" : `${evalMetrics.runSuccessRatePct}%`}
+                <div className="muted sm">پایداری اجراها</div>
+                <div className="mono" style={{ fontSize: "1.35rem", fontWeight: 700 }}>
+                  {evalMetrics.runSuccessRatePct == null ? "—" : `${num(evalMetrics.runSuccessRatePct)}٪`}
                 </div>
               </div>
+              {evalMetrics.avgDecisionMinutes != null && (
+                <div>
+                  <div className="muted sm">میانگین زمان تصمیم</div>
+                  <div className="mono" style={{ fontSize: "1.35rem", fontWeight: 700 }}>{num(evalMetrics.avgDecisionMinutes)} دقیقه</div>
+                </div>
+              )}
             </>
           )}
         </div>
         {data.canDecide && (
           <button
             type="button"
-            className="btn primary"
+            className="btn"
             disabled={!!busy}
             onClick={() => handleRun(null)}
             data-agents-run-all
@@ -227,50 +264,71 @@ function ControlTowerBody({ projectId, contractId, data, reload, dateTime }) {
         {(data.agents || []).map((agent) => {
           const score = agent.lastRun?.metrics_json?.healthScore;
           return (
-            <div key={agent.code} className="card" style={{ padding: "1rem 1.15rem", display: "flex", flexDirection: "column", justifyContent: "space-between", gap: "0.75rem" }}>
+            <div key={agent.code} className="card" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: "0.75rem", opacity: agent.enabled === false ? 0.65 : 1 }}>
               <div>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem" }}>
+                <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 8 }}>
                   <strong>{agent.name}</strong>
-                  <span className="badge" style={{ fontSize: "0.75rem" }}>
-                    {score != null ? `سلامت ${score}` : agent.autonomyLevel}
+                  <span className={`pill ${score == null ? "" : score >= 80 ? "ok" : score >= 55 ? "warn" : "bad"}`}>
+                    {score != null ? `سلامت ${num(score)}` : agent.autonomyLevel}
                   </span>
                 </div>
-                <p className="muted" style={{ fontSize: "0.85rem", margin: "0.4rem 0 0.6rem" }}>{agent.description}</p>
-                <ul style={{ margin: 0, paddingInlineStart: "1.1rem", fontSize: "0.8rem", opacity: 0.9 }}>
+                <p className="muted sm" style={{ margin: "6px 0 8px" }}>{agent.description}</p>
+                <ul className="sm" style={{ margin: 0, paddingInlineStart: "1.1rem", opacity: 0.9 }}>
                   {(agent.capabilities || []).map((c) => <li key={c}>{c}</li>)}
                 </ul>
                 {agent.lastRun?.summary && (
-                  <div style={{ marginTop: "0.65rem", padding: "0.5rem 0.65rem", borderRadius: "6px", background: "var(--surface-2, rgba(128,128,128,0.08))", fontSize: "0.8rem", whiteSpace: "pre-line" }}>
+                  <div className="sm" style={{ marginTop: 10, padding: "8px 10px", borderRadius: 6, background: "var(--surf2)", whiteSpace: "pre-line" }}>
                     <div><strong>آخرین اجرا ({agent.lastRun.mode === "hybrid_llm" ? "قطعی + LLM" : "موتور قطعی"}):</strong></div>
                     <div>{agent.lastRun.summary}</div>
                   </div>
                 )}
               </div>
 
-              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "0.5rem", borderTop: "1px solid var(--line, rgba(128,128,128,0.2))", paddingTop: "0.65rem" }}>
-                <label style={{ display: "flex", alignItems: "center", gap: "0.35rem", fontSize: "0.8rem" }}>
-                  <span>خودمختاری:</span>
-                  <select
-                    value={agent.autonomyLevel}
-                    disabled={!data.canManagePolicy || !!busy}
-                    onChange={(e) => handlePolicyChange(agent, e.target.value)}
-                    style={{ fontSize: "0.8rem", padding: "0.2rem 0.4rem" }}
-                  >
-                    {(data.autonomyLevels || []).map((lvl) => (
-                      <option key={lvl.code} value={lvl.code}>{lvl.code} — {lvl.label}</option>
-                    ))}
-                  </select>
-                </label>
-                {data.canDecide && (
-                  <button
-                    type="button"
-                    className="btn"
-                    disabled={!!busy}
-                    onClick={() => handleRun(agent.code)}
-                  >
-                    {busy === agent.code ? "در حال اجرا…" : "اجرای عامل"}
-                  </button>
-                )}
+              <div style={{ display: "flex", flexDirection: "column", gap: 8, borderTop: "1px solid var(--rule)", paddingTop: 10 }}>
+                <div className="row" style={{ gap: 12, flexWrap: "wrap", alignItems: "center" }}>
+                  <label className="sm" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                    <input
+                      type="checkbox"
+                      checked={agent.enabled !== false}
+                      disabled={!data.canManagePolicy || !!busy}
+                      onChange={(e) => handlePolicyUpdate(agent, { enabled: e.target.checked })}
+                    />
+                    فعال
+                  </label>
+                  <label className="sm" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                    <input
+                      type="checkbox"
+                      checked={agent.useLlm !== false}
+                      disabled={!data.canManagePolicy || !!busy}
+                      onChange={(e) => handlePolicyUpdate(agent, { useLlm: e.target.checked })}
+                    />
+                    تحلیل LLM
+                  </label>
+                </div>
+                <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <div className="field" style={{ flex: 1, minWidth: 140 }}>
+                    <select
+                      aria-label={`سطح خودمختاری ${agent.name}`}
+                      value={agent.autonomyLevel}
+                      disabled={!data.canManagePolicy || !!busy}
+                      onChange={(e) => handlePolicyUpdate(agent, { autonomyLevel: e.target.value })}
+                    >
+                      {(data.autonomyLevels || []).map((lvl) => (
+                        <option key={lvl.code} value={lvl.code}>{lvl.code} — {lvl.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                  {data.canDecide && (
+                    <button
+                      type="button"
+                      className="btn ghost sm"
+                      disabled={!!busy}
+                      onClick={() => handleRun(agent.code)}
+                    >
+                      {busy === agent.code ? "در حال اجرا…" : "اجرای عامل"}
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           );
@@ -278,38 +336,67 @@ function ControlTowerBody({ projectId, contractId, data, reload, dateTime }) {
       </div>
 
       {/* HITL Approval Queue */}
-      <div className="card" style={{ padding: "1rem 1.25rem" }}>
-        <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "0.75rem", marginBottom: "1rem" }}>
+      <div className="card">
+        <div className="row" style={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 12 }}>
           <div>
-            <h2 style={{ margin: 0, fontSize: "1.1rem" }}>صف نظارت و تأیید انسانی (HITL Proposal Queue)</h2>
-            <span className="muted" style={{ fontSize: "0.82rem" }}>
-              هر پیشنهاد شامل شواهد قطعی پایگاه داده است و با یک کلیک شما روی ماژول مقصد اجرا می‌شود.
+            <h2 style={{ margin: 0 }}>صف نظارت و تأیید انسانی (HITL Proposal Queue)</h2>
+            <span className="muted sm">
+              هر پیشنهاد شامل شواهد قطعی پایگاه داده است و با تأیید شما روی ماژول مقصد اجرا می‌شود.
             </span>
           </div>
-          <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
-            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-              <option value="pending">در انتظار تأیید ({totals.pending})</option>
-              <option value="executed">تأیید و اجرا شده ({totals.executed})</option>
-              <option value="rejected">رد شده ({totals.rejected})</option>
-              <option value="all">همه وضعیت‌ها</option>
-            </select>
-            <select value={moduleFilter} onChange={(e) => setModuleFilter(e.target.value)}>
-              <option value="all">همه ماژول‌ها</option>
-              <option value="eps">برنامه‌ریزی و EPS/PMS</option>
-              <option value="workflow">گردش‌کار و میز کار</option>
-              <option value="workfront">جبهه کاری و اجرا</option>
-              <option value="piping">پایپینگ، جوشکاری و NDT</option>
-              <option value="documents">کنترل مدارک و MDR</option>
-              <option value="procurement">تدارکات، خرید و متریال</option>
-              <option value="completions">تکمیل، کیفیت و MC</option>
-              <option value="commercial">قرارداد، بودجه و صورت‌وضعیت</option>
-              <option value="hse">ایمنی HSE و SIMOPS</option>
-            </select>
+          <div className="row" style={{ gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+            <div className="field"><input type="search" placeholder="جستجو در پیشنهادها…" value={search} onChange={(e) => setSearch(e.target.value)} /></div>
+            <div className="field">
+              <select aria-label="فیلتر وضعیت" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+                <option value="pending">در انتظار تأیید ({num(totals.pending)})</option>
+                <option value="executed">تأیید و اجرا شده ({num(totals.executed)})</option>
+                <option value="rejected">رد شده ({num(totals.rejected)})</option>
+                <option value="all">همه وضعیت‌ها</option>
+              </select>
+            </div>
+            <div className="field">
+              <select aria-label="فیلتر شدت" value={severityFilter} onChange={(e) => setSeverityFilter(e.target.value)}>
+                <option value="all">همه شدت‌ها</option>
+                <option value="critical">بحرانی</option>
+                <option value="high">فوری</option>
+                <option value="medium">متوسط</option>
+                <option value="low">اطلاعاتی</option>
+              </select>
+            </div>
+            <div className="field">
+              <select aria-label="فیلتر ماژول" value={moduleFilter} onChange={(e) => setModuleFilter(e.target.value)}>
+                <option value="all">همه ماژول‌ها</option>
+                {Object.entries(MODULE_LABELS).map(([k, lbl]) => <option key={k} value={k}>{lbl}</option>)}
+              </select>
+            </div>
           </div>
         </div>
 
+        {data.canDecide && pendingShown.length > 0 && (
+          <div className="row" style={{ gap: 8, alignItems: "center", marginBottom: 10, flexWrap: "wrap" }}>
+            <label className="sm" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <input
+                type="checkbox"
+                checked={allPendingSelected}
+                onChange={(e) => setSelectedIds(e.target.checked ? new Set(pendingShown.map((p) => p.id)) : new Set())}
+              />
+              انتخاب همهٔ موارد در انتظار ({num(pendingShown.length)})
+            </label>
+            {selectedIds.size > 0 && (
+              <>
+                <button type="button" className="btn sm" disabled={!!busy} onClick={() => handleBulkDecision("approve")}>
+                  تأیید و اجرای {num(selectedIds.size)} مورد
+                </button>
+                <button type="button" className="btn ghost sm" disabled={!!busy} onClick={() => handleBulkDecision("reject")}>
+                  رد {num(selectedIds.size)} مورد
+                </button>
+              </>
+            )}
+          </div>
+        )}
+
         {proposals.length === 0 ? (
-          <p className="muted" style={{ margin: "0.5rem 0" }}>
+          <p className="empty-note">
             موردی با فیلتر انتخاب‌شده وجود ندارد. برای کشف ریسک‌ها و پیشنهادهای جدید، «اجرای اسکن هوشمند تمام عامل‌ها» را بزنید.
           </p>
         ) : (
@@ -317,54 +404,68 @@ function ControlTowerBody({ projectId, contractId, data, reload, dateTime }) {
             {proposals.map((p) => {
               const sev = SEVERITY_LABELS[p.severity] || SEVERITY_LABELS.medium;
               const showEv = !!expandedEvidence[p.id];
+              const targetPage = p.action_payload?.targetPage || null;
               return (
-                <div key={p.id} style={{ border: "1px solid var(--line, rgba(128,128,128,0.22))", borderRadius: "8px", padding: "0.9rem 1rem", display: "grid", gap: "0.5rem" }}>
-                  <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "0.5rem" }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
-                      <span style={{ padding: "0.15rem 0.55rem", borderRadius: "999px", fontSize: "0.75rem", fontWeight: 600, color: sev.color, background: sev.bg }}>
-                        {sev.label}
-                      </span>
-                      <span className="badge" style={{ fontSize: "0.75rem" }}>{MODULE_LABELS[p.module] || p.module}</span>
+                <div key={p.id} style={{ border: "1px solid var(--rule)", borderRadius: 8, padding: "12px 14px", display: "grid", gap: 8 }}>
+                  <div className="row" style={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                    <div className="row" style={{ alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                      {p.status === "pending" && data.canDecide && (
+                        <input
+                          type="checkbox"
+                          aria-label={`انتخاب ${p.title}`}
+                          checked={selectedIds.has(p.id)}
+                          onChange={(e) => setSelectedIds((prev) => {
+                            const next = new Set(prev);
+                            if (e.target.checked) next.add(p.id); else next.delete(p.id);
+                            return next;
+                          })}
+                        />
+                      )}
+                      <span className={`pill ${sev.pill}`}>{sev.label}</span>
+                      <span className="pill">{MODULE_LABELS[p.module] || p.module}</span>
                       <strong>{p.title}</strong>
                     </div>
-                    <span className="muted" style={{ fontSize: "0.78rem" }}>
-                      {STATUS_LABELS[p.status] || p.status} · {dateTime(p.created_at)}
+                    <span className="muted sm">
+                      {STATUS_LABELS[p.status] || p.status} · <span className="mono">{dateTime(p.created_at)}</span>
                     </span>
                   </div>
 
-                  <p style={{ margin: 0, fontSize: "0.88rem", whiteSpace: "pre-line" }}>{p.summary}</p>
-                  {p.rationale && <p className="muted" style={{ margin: 0, fontSize: "0.82rem" }}><strong>تحلیل و پیشنهاد:</strong> {p.rationale}</p>}
+                  <p style={{ margin: 0, fontSize: 13.5, whiteSpace: "pre-line" }}>{p.summary}</p>
+                  {p.rationale && <p className="muted sm" style={{ margin: 0 }}><strong>تحلیل و پیشنهاد:</strong> {p.rationale}</p>}
 
-                  <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "0.5rem", fontSize: "0.8rem" }}>
-                    <span className="muted">اقدام قابل اجرا: <strong>{ACTION_LABELS[p.action_type] || p.action_type}</strong></span>
-                    <button
-                      type="button"
-                      className="btn"
-                      style={{ fontSize: "0.76rem", padding: "0.2rem 0.55rem" }}
-                      onClick={() => setExpandedEvidence((prev) => ({ ...prev, [p.id]: !prev[p.id] }))}
-                    >
-                      {showEv ? "بستن شواهد" : `مشاهده شواهد (${(p.evidence_json || []).length})`}
-                    </button>
+                  <div className="row" style={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                    <span className="muted sm">اقدام قابل اجرا: <strong>{ACTION_LABELS[p.action_type] || p.action_type}</strong></span>
+                    <div className="row" style={{ gap: 6 }}>
+                      {targetPage && <Link href={targetPage} className="btn ghost sm">باز کردن ماژول مقصد</Link>}
+                      <button
+                        type="button"
+                        className="btn ghost sm"
+                        onClick={() => setExpandedEvidence((prev) => ({ ...prev, [p.id]: !prev[p.id] }))}
+                      >
+                        {showEv ? "بستن شواهد" : `مشاهده شواهد (${num((p.evidence_json || []).length)})`}
+                      </button>
+                    </div>
                   </div>
 
                   {showEv && (
-                    <pre style={{ margin: 0, padding: "0.6rem", borderRadius: "6px", background: "var(--surface-2, rgba(128,128,128,0.08))", fontSize: "0.75rem", overflowX: "auto", direction: "ltr", textAlign: "left" }}>
+                    <pre style={{ margin: 0, padding: 10, borderRadius: 6, background: "var(--surf2)", fontSize: 12, overflowX: "auto", direction: "ltr", textAlign: "left" }}>
                       {JSON.stringify(p.evidence_json || [], null, 2)}
                     </pre>
                   )}
 
                   {p.status === "pending" && data.canDecide && (
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", alignItems: "center", marginTop: "0.25rem", paddingTop: "0.5rem", borderTop: "1px dashed var(--line, rgba(128,128,128,0.2))" }}>
-                      <input
-                        type="text"
-                        placeholder="یادداشت ناظر (اختیاری)…"
-                        value={notes[p.id] || ""}
-                        onChange={(e) => setNotes((prev) => ({ ...prev, [p.id]: e.target.value }))}
-                        style={{ flex: "1 1 220px", fontSize: "0.84rem" }}
-                      />
+                    <div className="row" style={{ gap: 8, alignItems: "center", flexWrap: "wrap", paddingTop: 8, borderTop: "1px dashed var(--rule)" }}>
+                      <div className="field" style={{ flex: "1 1 220px" }}>
+                        <input
+                          type="text"
+                          placeholder="یادداشت ناظر (اختیاری)…"
+                          value={notes[p.id] || ""}
+                          onChange={(e) => setNotes((prev) => ({ ...prev, [p.id]: e.target.value }))}
+                        />
+                      </div>
                       <button
                         type="button"
-                        className="btn primary"
+                        className="btn sm"
                         disabled={!!busy}
                         onClick={() => handleDecision(p.id, "approve")}
                       >
@@ -372,7 +473,7 @@ function ControlTowerBody({ projectId, contractId, data, reload, dateTime }) {
                       </button>
                       <button
                         type="button"
-                        className="btn"
+                        className="btn ghost sm"
                         disabled={!!busy}
                         onClick={() => handleDecision(p.id, "reject")}
                       >
@@ -382,7 +483,7 @@ function ControlTowerBody({ projectId, contractId, data, reload, dateTime }) {
                   )}
 
                   {p.status !== "pending" && (
-                    <div className="muted" style={{ fontSize: "0.78rem" }}>
+                    <div className="muted sm">
                       تعیین تکلیف توسط <strong>{p.decided_by_name || "سیستم"}</strong> در {p.decided_at ? dateTime(p.decided_at) : "—"}
                       {p.decision_note ? ` — یادداشت: ${p.decision_note}` : ""}
                     </div>
@@ -396,33 +497,35 @@ function ControlTowerBody({ projectId, contractId, data, reload, dateTime }) {
 
       {/* Recent Runs Audit Table */}
       {(data.recentRuns || []).length > 0 && (
-        <div className="card" style={{ padding: "1rem 1.25rem" }}>
-          <h2 style={{ margin: "0 0 0.75rem", fontSize: "1.05rem" }}>تاریخچه اجرای عامل‌ها (Audit Trail)</h2>
-          <div style={{ overflowX: "auto" }}>
-            <table className="tbl" style={{ width: "100%", fontSize: "0.82rem" }}>
-              <thead>
-                <tr>
-                  <th>عامل</th>
-                  <th>حالت اجرا</th>
-                  <th>یافته‌ها</th>
-                  <th>پیشنهاد جدید</th>
-                  <th>اجراکننده</th>
-                  <th>زمان</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.recentRuns.map((r) => (
-                  <tr key={r.id}>
-                    <td>{r.agent_code}</td>
-                    <td>{r.mode === "hybrid_llm" ? "قطعی + LLM" : "موتور قطعی"}</td>
-                    <td>{r.findings_count}</td>
-                    <td>{r.proposals_created}</td>
-                    <td>{r.triggered_by_name || "سیستم"}</td>
-                    <td>{dateTime(r.started_at)}</td>
+        <div className="card">
+          <h2>تاریخچه اجرای عامل‌ها (Audit Trail)</h2>
+          <div className="tablewrap">
+            <TableKit name="agents-audit-runs">
+              <table className="dtable sm">
+                <thead>
+                  <tr>
+                    <th>عامل</th>
+                    <th>حالت اجرا</th>
+                    <th>یافته‌ها</th>
+                    <th>پیشنهاد جدید</th>
+                    <th>اجراکننده</th>
+                    <th>زمان</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {data.recentRuns.map((r) => (
+                    <tr key={r.id}>
+                      <td className="mono">{r.agent_code}</td>
+                      <td>{r.mode === "hybrid_llm" ? "قطعی + LLM" : "موتور قطعی"}</td>
+                      <td className="mono">{num(r.findings_count)}</td>
+                      <td className="mono">{num(r.proposals_created)}</td>
+                      <td>{r.triggered_by_name || "سیستم"}</td>
+                      <td className="mono">{dateTime(r.started_at)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </TableKit>
           </div>
         </div>
       )}

@@ -17,7 +17,7 @@ import { can, ACTIONS } from "../../lib/authz.mjs";
 export default function Page() {
   const session = useSession();
   const { docs, loading: docsLoading, error: docsError, refresh: refreshDocs } = usePidDocs({ session });
-  const [docId, setDocId] = useState(null), [selectedUid, setSelectedUid] = useState(null), [focusTick, setFocusTick] = useState(0), [img, setImg] = useState(null), [fileErr, setFileErr] = useState("");
+  const [docId, setDocId] = useState(null), [docQ, setDocQ] = useState(""), [selectedUid, setSelectedUid] = useState(null), [focusTick, setFocusTick] = useState(0), [img, setImg] = useState(null), [fileErr, setFileErr] = useState("");
   const pid = usePidDraft({ session, documentId: docId });
   const { data } = pid;
   useEffect(() => { if (!docId && docs.length) setDocId(docs[0].documentId); }, [docs, docId]);
@@ -30,10 +30,11 @@ export default function Page() {
     setImg(null); setFileErr("");
     if (!doc?.hasFile || !session.projectId) return undefined;
     let gone = false;
+    let objUrl = null;
     (async () => {
       try {
         const res = await fetch(`/api/documents?projectId=${session.projectId}&file=${doc.documentId}`, { credentials: "same-origin" });
-        if (!res.ok) return;
+        if (!res.ok) { if (!gone) setFileErr(`بارگذاری فایل نقشه ناموفق بود (${res.status})`); return; }
         const blob = await res.blob();
         let url;
         if (isPdf({ type: blob.type, name: "x.pdf" }) || blob.type === "application/pdf") {
@@ -41,11 +42,14 @@ export default function Page() {
           const { doc: pdf } = await openPdf(file);
           const { canvas } = await renderPage(pdf, Math.min(pageNo, pdf.numPages), { dpi: 110, maxPixels: 16e6 });
           url = canvas.toDataURL("image/png");
-        } else url = URL.createObjectURL(blob);
+        } else {
+          objUrl = URL.createObjectURL(blob);
+          url = objUrl;
+        }
         if (!gone) setImg(url);
       } catch (e) { if (!gone) setFileErr(e.message); }
     })();
-    return () => { gone = true; };
+    return () => { gone = true; if (objUrl) URL.revokeObjectURL(objUrl); };
   }, [doc?.documentId, doc?.hasFile, pageNo, session.projectId]);
 
   const onIngestFile = async (file) => {
@@ -63,14 +67,24 @@ export default function Page() {
   const canSign = can({ role: session.role }, ACTIONS.APPROVE_REGISTER);
   const locked = data?.run?.status === "approved";
 
+  const visibleDocs = useMemo(() => {
+    const q = docQ.trim().toLowerCase();
+    return docs.filter((d) => !q || `${d.docNo || ""} ${d.revision || ""}`.toLowerCase().includes(q));
+  }, [docs, docQ]);
+
   const explorer = (
     <div className="pane" data-pid-explorer>
       <h4>نقشه‌های P&amp;ID</h4>
+      {docs.length > 0 && (
+        <div className="field" style={{ marginBottom: 8 }}>
+          <input type="search" placeholder="جستجوی نقشه…" value={docQ} onChange={(e) => setDocQ(e.target.value)} />
+        </div>
+      )}
       {docsLoading && <div className="muted sm">در حال بارگذاری…</div>}
       {docsError && <div className="err sm">{docsError}</div>}
       {!docsLoading && !docs.length && <div className="muted sm">نقشهٔ P&amp;ID ثبت نشده؛ از «مدیریت مدارک» با نوع P&amp;ID بارگذاری کنید.</div>}
       <ul className="plain" style={{ listStyle: "none", padding: 0 }}>
-        {docs.map((d) => (
+        {visibleDocs.map((d) => (
           <li key={d.documentId}>
             <button type="button" className={`ghost ${d.documentId === docId ? "on" : ""}`} data-pid-doc={d.documentId} onClick={() => setDocId(d.documentId)}>
               <span className="mono" dir="ltr">{d.docNo} · REV {d.revision}</span>

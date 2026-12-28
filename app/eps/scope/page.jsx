@@ -25,14 +25,32 @@ export default function ScopePage() {
   const v = useProjectData((id) => (plan ? `/api/eps/activities?projectId=${id}&${plan}` : null), [plan]);
   const u = useProjectData((id) => (plan ? `/api/eps/activities?projectId=${id}&${plan}&unplanned=1` : null), [plan]);
   const [open, setOpen] = useState(null);
+  const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState(null);
   const [ok, setOk] = useState(null);
   const S = useScopeL(v.data?.labels?.scope || NO_LABELS);
   async function apply(ruleId) {
-    setMsg(null); setOk(null);
+    setMsg(null); setOk(null); setBusy(true);
     try { const r = await call("/api/eps/activities", { method: "POST", body: JSON.stringify({ projectId, kind: "scope-apply", ruleId }) });
       setOk(t(r.row.made ? "ep.sp.appliedMade" : "ep.sc.applied", { added: r.row.added, removed: r.row.removed, made: r.row.made })); v.reload(); u.reload(); }
     catch (e) { setMsg(e.message); }
+    finally { setBusy(false); }
+  }
+  async function applyAllPending(pendingRules) {
+    if (!pendingRules.length || busy) return;
+    setMsg(null); setOk(null); setBusy(true);
+    let added = 0, removed = 0, made = 0;
+    try {
+      for (const s of pendingRules) {
+        const r = await call("/api/eps/activities", { method: "POST", body: JSON.stringify({ projectId, kind: "scope-apply", ruleId: s.rule.id }) });
+        added += Number(r.row?.added || 0);
+        removed += Number(r.row?.removed || 0);
+        made += Number(r.row?.made || 0);
+      }
+      setOk(t(made ? "ep.sp.appliedMade" : "ep.sc.applied", { added, removed, made }));
+      v.reload(); u.reload();
+    } catch (e) { setMsg(e.message); }
+    finally { setBusy(false); }
   }
   // the link alone (its activity stays, as planned), or the linked activity with it
   async function remove(rule, withActivity, asked = false) {
@@ -60,7 +78,17 @@ export default function ScopePage() {
       {msg && <p className="err" role="alert">{msg}</p>}
       {ok && <p className="okmsg toast" role="status">{ok}</p>}
       <div className="card">
-        <h2>{t("ep.sp.links")}</h2>
+        <div className="row" style={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+          <h2 style={{ margin: 0 }}>{t("ep.sp.links")}</h2>
+          {v.data.may.edit && (() => {
+            const pend = v.data.scope.filter((s) => s.pending.any || s.firstApply);
+            return pend.length > 1 ? (
+              <button type="button" className="btn sm" disabled={busy} onClick={() => applyAllPending(pend)}>
+                {t("ep.sp.apply")} ({pend.length})
+              </button>
+            ) : null;
+          })()}
+        </div>
         {v.data.scope.length === 0 ? <p className="empty-note">{t("ep.sp.none")}</p> : (
           <TableKit name="eps-scope-1" canDelete={() => v.data.may.edit || t("ep.sp.noRight")} deleteLabel={t("ep.sc.unlink")}
             onDelete={async (id) => { const s = v.data.scope.find((x) => x.rule.id === id); return s ? remove(s.rule, false, true) : false; }}><table className="dtable"><thead><tr><th>{t("ep.sp.target")}</th><th>{t("ep.type")}</th><th>{t("ep.sp.scope")}</th><th>{t("ep.sp.items")}</th><th>{t("ep.volume")}</th><th>{t("ep.progress")}</th><th>{t("ep.sp.pending")}</th><th /></tr></thead>
@@ -73,9 +101,9 @@ export default function ScopePage() {
                   <td className="mono">{fmt(s.summary.qty)} {s.summary.unknown ? <span className="sm" style={{ color: "var(--warn)" }}>{t("ep.sp.unknownN", { n: s.summary.unknown })}</span> : ""}</td>
                   <td className="mono">{s.summary.pct == null ? "—" : `${fmt(s.summary.pct)}%`}</td>
                   <td><Pending pending={s.pending} firstApply={s.firstApply} /></td>
-                  <td style={{ whiteSpace: "nowrap" }}>{v.data.may.edit && (s.pending.any || s.firstApply) && <button className="btn sm" type="button" onClick={() => apply(s.rule.id)}>{t("ep.sp.apply")}</button>}
-                    {v.data.may.edit && <button className="btn ghost sm" type="button" data-unlink onClick={() => remove(s.rule, false)}>{t("ep.sc.unlink")}</button>}
-                    {v.data.may.edit && s.rule.activity_id && <button className="btn danger sm" type="button" data-remove-activity onClick={() => remove(s.rule, true)}>{t("ep.sp.removeActivity")}</button>}</td></tr>);
+                  <td style={{ whiteSpace: "nowrap" }}>{v.data.may.edit && (s.pending.any || s.firstApply) && <button className="btn sm" type="button" disabled={busy} onClick={() => apply(s.rule.id)}>{t("ep.sp.apply")}</button>}
+                    {v.data.may.edit && <button className="btn ghost sm" type="button" disabled={busy} data-unlink onClick={() => remove(s.rule, false)}>{t("ep.sc.unlink")}</button>}
+                    {v.data.may.edit && s.rule.activity_id && <button className="btn danger sm" type="button" disabled={busy} data-remove-activity onClick={() => remove(s.rule, true)}>{t("ep.sp.removeActivity")}</button>}</td></tr>);
             })}</tbody></table></TableKit>)}
       </div>
       <div className="card">

@@ -24,37 +24,42 @@ export default function DesignQuantitiesPage() {
   const [source, setSource] = useState("PDMS");
   const [rows, setRows] = useState(null);
   const [report, setReport] = useState(null);
+  const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState(null);
   const may = can({ role }, ACTIONS.MANAGE_CONTRACTS);
 
   async function read(f) {
     setMsg(null); setReport(null);
-    let text;
-    if (/\.(xlsx?|xlsm)$/i.test(f.name)) {
-      const XLSX = await import("xlsx");
-      const wb = XLSX.read(await f.arrayBuffer(), { type: "array" });
-      text = XLSX.utils.sheet_to_csv(wb.Sheets[wb.SheetNames[0]]);
-    } else text = await f.text();
-    const { headers, rows: raw } = parseDelimited(text);
-    const { mapping, unmapped } = guessMapping(headers, PATTERNS);
-    if (mapping.code == null || mapping.qty == null || mapping.unit == null) {
-      setMsg(t("dq.missingCols", { heads: headers.join(t("c.sep")) })); return;
-    }
-    const got = raw.map((r) => Object.fromEntries(Object.keys(PATTERNS).map((k) => [k, mapping[k] == null ? "" : r[mapping[k]]])))
-      .filter((r) => String(r.code || "").trim());
-    setRows({ name: f.name, rows: got, unmapped });
+    try {
+      let text;
+      if (/\.(xlsx?|xlsm)$/i.test(f.name)) {
+        const XLSX = await import("xlsx");
+        const wb = XLSX.read(await f.arrayBuffer(), { type: "array" });
+        text = XLSX.utils.sheet_to_csv(wb.Sheets[wb.SheetNames[0]]);
+      } else text = await f.text();
+      const { headers, rows: raw } = parseDelimited(text);
+      const { mapping, unmapped } = guessMapping(headers, PATTERNS);
+      if (mapping.code == null || mapping.qty == null || mapping.unit == null) {
+        setMsg(t("dq.missingCols", { heads: headers.join(t("c.sep")) })); return;
+      }
+      const got = raw.map((r) => Object.fromEntries(Object.keys(PATTERNS).map((k) => [k, mapping[k] == null ? "" : r[mapping[k]]])))
+        .filter((r) => String(r.code || "").trim());
+      setRows({ name: f.name, rows: got, unmapped });
+    } catch (e) { setMsg(e.message || String(e)); }
   }
 
   async function save() {
-    setMsg(null);
+    setMsg(null); setBusy(true);
     try {
       const r = await call("/api/contracts", { method: "POST", body: JSON.stringify({ projectId, kind: "design-import", modelRev: rev, source, rows: rows.rows }) });
       setReport(r.report); setRows(null); reload();
     } catch (e) { setMsg(e.message); }
+    finally { setBusy(false); }
   }
 
-  if (error) return <p className="err">{error}</p>;
-  if (!data) return <p className="muted">{t("common.loading")}</p>;
+  if (!projectId) return <div className="page"><p className="empty-note">{t("common.loading")}</p></div>;
+  if (error) return <div className="page"><p className="err">{error}</p></div>;
+  if (!data) return <div className="page"><p className="muted">{t("common.loading")}</p></div>;
   return (
     <div className="page">
       <div className="pagehead"><h1>{t("dq.title")}</h1><span className="sub">{t("dq.sub", { n: data.design.length })}</span></div>
@@ -72,7 +77,7 @@ export default function DesignQuantitiesPage() {
           {rows && (
             <div>
               <p className="note sm">{t("dq.read", { name: rows.name, n: rows.rows.length })}{rows.unmapped.length ? t("dq.unmapped", { list: rows.unmapped.join(t("c.sep")) }) : ""}</p>
-              <button className="btn" disabled={!rev.trim()} onClick={save}>{t("dq.save", { n: rows.rows.length, rev: rev || t("st.q") })}</button>
+              <button className="btn" type="button" disabled={!rev.trim() || busy} onClick={save}>{t("dq.save", { n: rows.rows.length, rev: rev || t("st.q") })}</button>
             </div>
           )}
           {report && <p className="note sm">{t("dq.done", { n: report.imported })}{report.problems.length ? t("dq.rejected", { n: report.problems.length, list: report.problems.slice(0, 3).join("; ") }) : ""}
