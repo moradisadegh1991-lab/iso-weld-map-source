@@ -204,6 +204,119 @@ const PATHS = {
   ),
   check: <path d="M5 13l4.5 4.5L19 7" />,
   x: <path d="M6 6l12 12M18 6l-12 12" />,
+  table: (
+    <>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M3 9.5h18M3 14.5h18M9 9.5V20" />
+    </>
+  ),
+  grid: (
+    <>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M3 9.5h18M3 14.5h18M9 4v16M15 4v16" />
+    </>
+  ),
+  cards: (
+    <>
+      <rect x="3" y="4" width="7.5" height="7" rx="1.5" />
+      <rect x="13.5" y="4" width="7.5" height="7" rx="1.5" />
+      <rect x="3" y="13" width="7.5" height="7" rx="1.5" />
+      <rect x="13.5" y="13" width="7.5" height="7" rx="1.5" />
+    </>
+  ),
+  columns: (
+    <>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M9 4v16M15 4v16" />
+    </>
+  ),
+  sliders: (
+    <>
+      <path d="M4 7h16M4 12h16M4 17h16" />
+      <circle cx="9" cy="7" r="2" fill="var(--surf, #19191b)" />
+      <circle cx="15" cy="12" r="2" fill="var(--surf, #19191b)" />
+      <circle cx="10" cy="17" r="2" fill="var(--surf, #19191b)" />
+    </>
+  ),
+  filter: <path d="M3 5h18l-7 8v5l-4 2v-7z" />,
+  download: (
+    <>
+      <path d="M12 4v11M8 11l4 4 4-4" />
+      <path d="M4 18v1.5A1.5 1.5 0 0 0 5.5 21h13a1.5 1.5 0 0 0 1.5-1.5V18" />
+    </>
+  ),
+  printer: (
+    <>
+      <path d="M6 9V4h12v5" />
+      <rect x="4" y="9" width="16" height="8" rx="1.5" />
+      <path d="M7 14h10v6H7z" />
+    </>
+  ),
+  copy: (
+    <>
+      <rect x="9" y="9" width="11" height="11" rx="2" />
+      <path d="M5 15H4a1.5 1.5 0 0 1-1.5-1.5v-9A1.5 1.5 0 0 1 4 3h9a1.5 1.5 0 0 1 1.5 1.5V6" />
+    </>
+  ),
+  trash: (
+    <>
+      <path d="M4 6h16M9 6V4h6v2" />
+      <path d="M6.5 6l1 14a1.5 1.5 0 0 0 1.5 1h6a1.5 1.5 0 0 0 1.5-1l1-14" />
+    </>
+  ),
+  eye: (
+    <>
+      <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z" />
+      <circle cx="12" cy="12" r="2.75" />
+    </>
+  ),
+  edit: (
+    <>
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" />
+    </>
+  ),
+  plus: <path d="M12 5v14M5 12h14" />,
+  pin: <path d="M12 17v5M9 3h6l-1 5 3 3v2H7v-2l3-3z" />,
+  layers: (
+    <>
+      <path d="M12 3 3 8l9 5 9-5z" />
+      <path d="M3 13l9 5 9-5" />
+      <path d="M3 17.5l9 5 9-5" />
+    </>
+  ),
+  expand: (
+    <>
+      <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
+    </>
+  ),
+  compress: (
+    <>
+      <path d="M4 14h6v6M20 10h-6V4M14 10l7-7M10 14l-7 7" />
+    </>
+  ),
+  wrapText: (
+    <>
+      <path d="M3 6h18M3 12h15a3 3 0 1 1 0 6h-5" />
+      <path d="M15 16l-2 2 2 2M3 18h6" />
+    </>
+  ),
+  bookmark: <path d="M6 4h12a1 1 0 0 1 1 1v16l-7-4-7 4V5a1 1 0 0 1 1-1z" />,
+  sigma: <path d="M18 5H6l6 7-6 7h12" />,
+  rotateCcw: (
+    <>
+      <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+      <path d="M3 3v5h5" />
+    </>
+  ),
+  chevronUp: <path d="M18 15l-6-6-6 6" />,
+  chevronsStart: <path d="M11 17l-5-5 5-5M18 17l-5-5 5-5" />,
+  chevronsEnd: <path d="M6 17l5-5-5-5M13 17l5-5-5-5" />,
+  density: (
+    <>
+      <path d="M4 6h16M4 12h16M4 18h16" />
+    </>
+  ),
 };
 
 export function Icon({ name = "home", size = 16, className = "", style }) {

@@ -7,6 +7,8 @@ import { usePrefs } from "../../lib/client/prefs.mjs";
 import { usePlatformMaybe } from "../../lib/client/platform.mjs";
 import { useFloat, FloatBox, rowEdgeHover, rowEdgeDown } from "./float";
 import { useCustomColumns, CustomColumns, showCustom } from "./customColumns";
+import { Icon } from "./Icon";
+import { ChipsBar, StatsBar, PagerBar, ExportPop, ViewsPop, InspectorDrawer } from "./tableKitPanels";
 
 /**
  * Search, filter, sort, export — and three ways to look at any table on the
@@ -91,10 +93,13 @@ export default function TableKit({ children, name = "table", min = 1, onEdit, on
   editLabel = editLabel || t("tk.edit");
   deleteLabel = deleteLabel || t("tk.delete");
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const rootRef = useRef(null);
   const box = useRef(null);
-  const st = useRef({ orig: [], tbody: null, observer: null, grp: new Map(), foot: null });
+  const st = useRef({ orig: [], tbody: null, observer: null, grp: new Map(), foot: null, groupKeys: [] });
   const [lay, setLay, resetLay] = useLayout(name);
+  const { views, saveView, deleteView } = useSavedViews(name);
   const mode = lay.mode || prefs.grid || "table";
+  const density = lay.density || prefs.density || "comfortable";
   const rich = mode !== "table";
   const [q, setQ] = useState("");
   const [col, setCol] = useState("");
@@ -107,6 +112,11 @@ export default function TableKit({ children, name = "table", min = 1, onEdit, on
   const [live, setLive] = useState(null);                 // a column being resized: { key, w }
   const [menu, setMenu] = useState(null);                 // a column's menu: { key, rect }
   const [chooser, setChooser] = useState(null);           // the columns panel: { rect }
+  const [exportPop, setExportPop] = useState(null);       // export & print popover: { rect }
+  const [viewsPop, setViewsPop] = useState(null);         // saved views popover: { rect }
+  const [statsOpen, setStatsOpen] = useState(false);      // quick numeric analytics bar
+  const [statsTick, setStatsTick] = useState(0);
+  const [full, setFull] = useState(false);                // fullscreen focus workspace
   const [sel, setSel] = useState(null);                   // { row, key } — the selected main row
   const [confirm, confirmation] = useConfirm();
   const confirmAction = (title) => confirm({ title, badge: "", confirmLabel: t("tk.yes"), cancelLabel: t("common.cancel") });
@@ -222,10 +232,14 @@ export default function TableKit({ children, name = "table", min = 1, onEdit, on
       for (const g of ordered) { const v = textFor(g, gi); (m.get(v) || m.set(v, []).get(v)).push(g); }
       const gdir = sorts[0]?.i === gi ? sorts[0].dir : 1;
       buckets = [...m.entries()].sort((a, b) => gdir * compare(a[0], b[0])).map(([v, gs]) => ({ v, gs }));
-    } else buckets = [{ v: null, gs: ordered }];
+      s.groupKeys = buckets.map((b) => b.v);
+    } else {
+      buckets = [{ v: null, gs: ordered }];
+      s.groupKeys = [];
+    }
 
-    // Pages (grid and cards): rows off the page carry data-tk-off.
-    const size = rich ? Number(lay.size) || 0 : 0;
+    // Pages (table, grid and cards): rows off the page carry data-tk-off.
+    const size = Number(lay.size) || 0;
     const visible = buckets.flatMap((b) => b.gs.filter((g) => g.ok && !(gi !== undefined && collapsed.has(b.v))));
     const pages = size ? Math.max(1, Math.ceil(visible.length / size)) : 1;
     const pg = Math.min(page, pages - 1);
@@ -236,8 +250,8 @@ export default function TableKit({ children, name = "table", min = 1, onEdit, on
       for (const r of g.rest) flag(r, "tkOff", off);
     }
 
-    // Totals: each column's chosen figure over the filtered rows.
-    const aggs = rich ? Object.entries(lay.aggs || {}).filter(([k, f]) => idx.has(k) && f && f !== "none") : [];
+    // Totals: each column's chosen figure over the filtered rows (works in all modes).
+    const aggs = Object.entries(lay.aggs || {}).filter(([k, f]) => idx.has(k) && f && f !== "none");
     const figure = (rows, i, f) => aggregate(rows.map((g) => textFor(g, i)), f, (v) => num(v, { maximumFractionDigits: 2 }));
     const firstShown = order[0] !== undefined ? idx.get(order[0]) : 0;
 
@@ -301,6 +315,7 @@ export default function TableKit({ children, name = "table", min = 1, onEdit, on
     setMeta((m) => (m.total === groups.length && m.shown === shown && m.pages === pages && m.pg === pg
       && m.heads.map((h) => h.key).join("|") === hs.map((h) => h.key).join("|") && m.values.join("|") === values.join("|")
       ? m : { heads: hs, total: groups.length, shown, values, pages, pg }));
+    setStatsTick((x) => x + 1);
 
     // Pinned columns: each one's offset is the width of the pinned ones before it.
     if (mode === "grid" && lay.pinned?.length) {
@@ -336,6 +351,18 @@ export default function TableKit({ children, name = "table", min = 1, onEdit, on
   // Back to the first page when what is shown changes.
   useEffect(() => { setPage(0); }, [q, col, val, filters, lay.group, lay.size]);
 
+  // Escape exits fullscreen workspace when no modal/popover is open
+  useEffect(() => {
+    if (!full) return undefined;
+    const onKey = (e) => {
+      if (e.key === "Escape" && !dialog && !menu && !chooser && !exportPop && !viewsPop && !rowMenu && !colDlg && !leave) {
+        setFull(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [full, dialog, menu, chooser, exportPop, viewsPop, rowMenu, colDlg, leave]);
+
   // ── sorting, a column's menu, resizing, moving ─────────────────────────
   const sortBy = (key, dir, add) => setLay((l) => {
     const cur = l.sort || [];
@@ -367,7 +394,12 @@ export default function TableKit({ children, name = "table", min = 1, onEdit, on
     if (!hit || !hit.h.label) return;
     if (mode === "grid") {
       const z = zone(hit.th, e.clientX);
-      if (z === "edge") return;
+      if (z === "edge") {
+        if (e.detail >= 2) {
+          setLay((l) => { const widths = { ...(l.widths || {}) }; delete widths[hit.h.key]; return { ...l, widths }; });
+        }
+        return;
+      }
       if (z === "menu") { setMenu({ key: hit.h.key, rect: hit.th.getBoundingClientRect() }); return; }
     }
     sortBy(hit.h.key, null, e.shiftKey);
@@ -662,41 +694,139 @@ export default function TableKit({ children, name = "table", min = 1, onEdit, on
   function exportRows() {
     const table = box.current?.querySelector("table");
     if (!table) return null;
-    const cols = rich ? disp.map((k) => heads.find((h) => h.key === k)).filter(Boolean) : heads;
+    const cols = disp.map((k) => heads.find((h) => h.key === k)).filter(Boolean);
+    const activeCols = cols.length ? cols : heads;
     const rows = [];
     for (const r of table.tBodies[0]?.rows || []) {
-      if (r.hidden || r.classList.contains("tk-grp") || isDetail(r)) continue;
-      rows.push(cols.map((h) => cellText(r.cells[h.i])));
+      if (r.hidden || r.classList.contains("tk-grp") || r.classList.contains("tk-edit") || isDetail(r)) continue;
+      rows.push(activeCols.map((h) => cellText(r.cells[h.i])));
     }
-    return { head: cols.map((h) => h.label), rows };
+    let foot = null;
+    const footTr = table.tFoot?.rows?.[0];
+    if (footTr) foot = activeCols.map((h) => cellText(footTr.cells[h.i]));
+    return { head: activeCols.map((h) => h.label), rows, foot };
   }
   const stamp = () => `${name}-${new Date().toISOString().slice(0, 10)}`;
   function exportCsv() {
     const x = exportRows();
     if (!x) return;
     const esc = (v) => `"${String(v).replace(/"/g, '""')}"`;
-    const lines = [x.head.map(esc).join(","), ...x.rows.map((r) => r.map(esc).join(","))];
+    const all = x.foot ? [x.head, ...x.rows, x.foot] : [x.head, ...x.rows];
+    const lines = all.map((r) => r.map(esc).join(","));
     // BOM: Excel opens UTF-8 Persian correctly only with it.
-    download(new Blob(["﻿" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" }), `${stamp()}.csv`);
+    download(new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" }), `${stamp()}.csv`);
   }
   async function exportXlsx() {
     const x = exportRows();
     if (!x) return;
     const XLSX = await import("xlsx");
-    const ws = XLSX.utils.aoa_to_sheet([x.head, ...x.rows.map((r) => r.map(asCell))]);
+    const aoa = [x.head, ...x.rows.map((r) => r.map(asCell))];
+    if (x.foot) aoa.push(x.foot.map(asCell));
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
     ws["!cols"] = x.head.map((h, k) => ({ wch: Math.min(50, Math.max(6, ...[h, ...x.rows.slice(0, 300).map((r) => r[k])].map((v) => String(v).length + 2))) }));
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, name.replace(/[[\]:*?/\\]/g, " ").slice(0, 31) || "Sheet1");
     if (dir === "rtl") wb.Workbook = { Views: [{ RTL: true }] };
     XLSX.writeFile(wb, `${stamp()}.xlsx`);
   }
+  function exportJson() {
+    const x = exportRows();
+    if (!x) return;
+    const records = x.rows.map((r) => Object.fromEntries(x.head.map((h, i) => [h || `col_${i + 1}`, asCell(r[i])])));
+    download(new Blob([JSON.stringify(records, null, 2)], { type: "application/json;charset=utf-8" }), `${stamp()}.json`);
+  }
+  function copyTsv() {
+    const x = exportRows();
+    if (!x) return;
+    const text = [x.head.join("\t"), ...x.rows.map((r) => r.join("\t"))].join("\n");
+    try { navigator.clipboard?.writeText(text); } catch {}
+  }
+  function copyMd() {
+    const x = exportRows();
+    if (!x) return;
+    const esc = (v) => String(v).replace(/\|/g, "\\|").replace(/\n/g, " ");
+    const lines = [
+      `| ${x.head.map(esc).join(" | ")} |`,
+      `| ${x.head.map(() => "---").join(" | ")} |`,
+      ...x.rows.map((r) => `| ${r.map(esc).join(" | ")} |`),
+    ];
+    try { navigator.clipboard?.writeText(lines.join("\n")); } catch {}
+  }
+  function printTable() {
+    const el = rootRef.current;
+    if (!el || typeof window === "undefined") return;
+    document.body.dataset.tkPrinting = "1";
+    el.dataset.tkPrintThis = "1";
+    const done = () => {
+      delete document.body.dataset.tkPrinting;
+      delete el.dataset.tkPrintThis;
+      window.removeEventListener("afterprint", done);
+    };
+    window.addEventListener("afterprint", done);
+    window.print();
+    setTimeout(done, 1500);
+  }
+
+  // Live numeric analytics across picked rows (when >= 2) or all filtered rows
+  const quickStats = useMemo(() => {
+    if (!statsOpen || !heads.length) return [];
+    const chosen = picks >= 2 ? picked() : mainRows();
+    if (!chosen.length) return [];
+    const out = [];
+    const visibleKeys = new Set(disp);
+    for (const h of heads) {
+      if (!h.label || (visibleKeys.size && !visibleKeys.has(h.key))) continue;
+      let nonBlank = 0;
+      const nums = [];
+      for (const r of chosen) {
+        const raw = cellOf(r, h.i);
+        if (isBlank(raw)) continue;
+        nonBlank++;
+        const n = toNum(raw);
+        if (Number.isFinite(n)) nums.push(n);
+      }
+      if (nonBlank > 0 && nums.length / nonBlank >= 0.6 && nums.length >= 1) {
+        const sum = nums.reduce((a, b) => a + b, 0);
+        out.push({
+          key: h.key,
+          label: h.label,
+          count: nums.length,
+          sum,
+          avg: sum / nums.length,
+          min: Math.min(...nums),
+          max: Math.max(...nums),
+        });
+      }
+    }
+    return out;
+  }, [statsOpen, statsTick, picks, heads, disp]);
 
   const anyFilter = Object.values(filters).some(active);
-  const filtering = q || (col !== "" && val !== "") || (lay.sort || []).length || anyFilter;
-  const clearAll = () => { setQ(""); setCol(""); setVal(""); setFilters({}); setLay((l) => ({ ...l, sort: [] })); };
+  const filtering = q || (col !== "" && val !== "") || (lay.sort || []).length || anyFilter || !!lay.group;
+  const clearAll = () => { setQ(""); setCol(""); setVal(""); setFilters({}); setCollapsed(new Set()); setLay((l) => ({ ...l, sort: [], group: null })); };
+  const visibleRowsList = useMemo(() => mainRows(), [statsTick, meta.shown]);
+  const selRowIndex = sel?.row ? visibleRowsList.indexOf(sel.row) : -1;
+  const stepSelectedRow = (delta) => {
+    if (selRowIndex < 0) return;
+    const next = visibleRowsList[selRowIndex + delta];
+    if (!next) return;
+    if (st.current.selRow) delete st.current.selRow.dataset.tkSel;
+    next.dataset.tkSel = "";
+    st.current.selRow = next;
+    setSel({ row: next, key: next.dataset.key || null });
+    onRowNavigate?.(next.dataset.key);
+    next.scrollIntoView({ block: "nearest" });
+  };
   // A table with row actions always shows its bar: the actions live there.
   const showBar = meta.total >= min || (meta.total > 0 && !!(onEdit || onDelete)) || filtering;
-  const cells = sel ? [...sel.row.cells].map((c, i) => [heads[i]?.label || "", cellText(c)]).filter(([h, v]) => h || v) : [];
+  const cells = sel ? [...sel.row.cells]
+    .map((c, i) => {
+      const h = heads[i]?.label || "";
+      // Skip pure action columns (no heading and contains only buttons/links)
+      if (!h && c.querySelector("button, a")) return null;
+      return [h, cellText(c)];
+    })
+    .filter((pair) => pair && (pair[0] || pair[1])) : [];
   const title = cells.find(([, v]) => v)?.[1] || t("tk.row");
   const tableKeys = (e) => {
     if (e.defaultPrevented || e.repeat || e.nativeEvent.isComposing || busy || confirmation || dialog || leave) return;
@@ -733,66 +863,167 @@ export default function TableKit({ children, name = "table", min = 1, onEdit, on
     else if (control && key === "v" && paste && clip?.length) { e.preventDefault(); paste(clip); }
   };
   const css = useMemo(() => layoutCss(`.tk[data-tk-id="${uid}"]`, mode, heads, disp, lay, pinOff, live), [uid, mode, heads, disp, lay, pinOff, live]);
-  const MODES = [["table", "☰"], ["grid", "▦"], ["cards", "▣"]];
+  const MODES = [["table", "table"], ["grid", "grid"], ["cards", "cards"]];
+  const DENSITIES = ["compact", "comfortable", "relaxed"];
+  const nextDensity = () => {
+    const i = DENSITIES.indexOf(density);
+    setLay((l) => ({ ...l, density: DENSITIES[(i + 1) % DENSITIES.length] }));
+  };
+  const hiddenCount = (lay.hidden || []).filter((k) => heads.some((h) => h.key === k)).length;
   return (
-    <div className="tk" data-tk-id={uid} data-tk-mode={mode} tabIndex={0} onKeyDown={tableKeys}>
+    <div ref={rootRef} className={full ? "tk tk-full" : "tk"} data-tk-id={uid} data-tk-mode={mode} data-tk-density={density} data-tk-wrap={lay.wrap ? "wrap" : "nowrap"} tabIndex={0} onKeyDown={tableKeys}>
       {confirmation}
       {css && <style>{css}</style>}
       {showBar && (
         <div className="tk-bar no-print">
-          <input className="tk-q" type="search" placeholder={t("tk.search")} aria-label={t("tk.search")}
-                 value={q} onChange={(e) => setQ(e.target.value)} />
-          <select aria-label={t("tk.colFilter")} value={col} onChange={(e) => { setCol(e.target.value); setVal(""); }}>
-            <option value="">{t("tk.colFilterPick")}</option>
-            {heads.map((h) => h.label && <option key={h.i} value={h.i}>{h.label}</option>)}
-          </select>
-          {col !== "" && (
-            <select aria-label={t("tk.filterValue")} value={val} onChange={(e) => setVal(e.target.value)}>
-              <option value="">{t("tk.filterAll")}</option>
-              {meta.values.map((v) => <option key={v} value={v}>{v.length > 40 ? v.slice(0, 40) + "…" : v}</option>)}
+          <div className="tk-bar-zone tk-bar-search">
+            <span className="tk-search-box">
+              <Icon name="search" size={14} className="tk-search-ic" />
+              <input className="tk-q" type="search" placeholder={t("tk.search")} aria-label={t("tk.search")}
+                     value={q} onChange={(e) => setQ(e.target.value)} />
+              {q && (
+                <button type="button" className="tk-search-x" aria-label={t("tk.clearSearch")} onClick={() => setQ("")}>
+                  <Icon name="x" size={12} />
+                </button>
+              )}
+            </span>
+            <select className="tk-sel-col" aria-label={t("tk.colFilter")} value={col} onChange={(e) => { setCol(e.target.value); setVal(""); }}>
+              <option value="">{t("tk.colFilterPick")}</option>
+              {heads.map((h) => h.label && <option key={h.i} value={h.i}>{h.label}</option>)}
             </select>
-          )}
-          <span className="tk-n">{meta.shown === meta.total ? t("tk.rows", { n: num(meta.total) }) : t("tk.rowsOf", { shown: num(meta.shown), total: num(meta.total) })}</span>
-          {filtering && <button type="button" onClick={clearAll}>{t("tk.clear")}</button>}
-          <span className="tk-modes" role="radiogroup" aria-label={t("tk.mode")}>
-            {MODES.map(([m, ic]) => (
-              <button key={m} type="button" role="radio" aria-checked={mode === m} className={mode === m ? "on" : ""} data-mode={m}
-                      title={t(`tk.mode.${m}`)} onClick={() => setLay((l) => ({ ...l, mode: m }))}><span aria-hidden>{ic}</span> {t(`tk.mode.${m}`)}</button>
-            ))}
-          </span>
-          {rich && (
-            <>
-              <button type="button" className="tk-cols" aria-haspopup="dialog" onClick={(e) => setChooser({ rect: e.currentTarget.getBoundingClientRect() })}>⚙ {t("tk.columns")}</button>
-              <select aria-label={t("tk.groupBy")} value={lay.group || ""} onChange={(e) => { setCollapsed(new Set()); setLay((l) => ({ ...l, group: e.target.value || null })); }}>
+            {col !== "" && (
+              <select className="tk-sel-val" aria-label={t("tk.filterValue")} value={val} onChange={(e) => setVal(e.target.value)}>
+                <option value="">{t("tk.filterAll")}</option>
+                {meta.values.map((v) => <option key={v} value={v}>{v.length > 40 ? v.slice(0, 40) + "…" : v}</option>)}
+              </select>
+            )}
+            <span className="tk-n">{meta.shown === meta.total ? t("tk.rows", { n: num(meta.total) }) : t("tk.rowsOf", { shown: num(meta.shown), total: num(meta.total) })}</span>
+          </div>
+
+          <div className="tk-bar-zone tk-bar-tools">
+            <span className="tk-modes" role="radiogroup" aria-label={t("tk.mode")}>
+              {MODES.map(([m, ic]) => (
+                <button key={m} type="button" role="radio" aria-checked={mode === m} className={mode === m ? "on" : ""} data-mode={m}
+                        title={t(`tk.mode.${m}`)} onClick={() => setLay((l) => ({ ...l, mode: m }))}>
+                  <Icon name={ic} size={14} /><span>{t(`tk.mode.${m}`)}</span>
+                </button>
+              ))}
+            </span>
+
+            {rich && (
+              <select className="tk-sel-grp" aria-label={t("tk.groupBy")} value={lay.group || ""} onChange={(e) => { setCollapsed(new Set()); setLay((l) => ({ ...l, group: e.target.value || null })); }}>
                 <option value="">{t("tk.noGroup")}</option>
                 {heads.map((h) => h.label && <option key={h.key} value={h.key}>{t("tk.groupBy")}: {h.label}</option>)}
               </select>
-              <select aria-label={t("tk.perPage")} value={lay.size || 0} onChange={(e) => setLay((l) => ({ ...l, size: Number(e.target.value) }))}>
-                {[0, 25, 50, 100, 250].map((n) => <option key={n} value={n}>{t("tk.perPage")}: {n ? num(n) : t("tk.allRows")}</option>)}
-              </select>
-            </>
+            )}
+
+            <button type="button" className={`tk-tbtn${hiddenCount > 0 ? " on" : ""}`} aria-haspopup="dialog"
+                    title={t("tk.columns")} onClick={(e) => setChooser({ rect: e.currentTarget.getBoundingClientRect() })}>
+              <Icon name="columns" size={14} /><span>{t("tk.columns")}</span>
+              {hiddenCount > 0 && <em className="tk-badge">{num(heads.length - hiddenCount)}/{num(heads.length)}</em>}
+            </button>
+
+            <button type="button" className="tk-tbtn tk-tbtn-ic" title={`${t("tk.densityMode")}: ${t(`tk.density.${density}`)}`}
+                    aria-label={`${t("tk.densityMode")}: ${t(`tk.density.${density}`)}`} onClick={nextDensity}>
+              <Icon name="density" size={14} /><span className="tk-hide-sm">{t(`tk.density.${density}`)}</span>
+            </button>
+
+            {mode !== "cards" && (
+              <button type="button" className={`tk-tbtn tk-tbtn-ic${lay.wrap ? " on" : ""}`}
+                      title={lay.wrap ? t("tk.wrap") : t("tk.nowrap")} aria-pressed={!!lay.wrap}
+                      onClick={() => setLay((l) => ({ ...l, wrap: !l.wrap }))}>
+                <Icon name="wrapText" size={14} />
+              </button>
+            )}
+
+            <button type="button" className={`tk-tbtn tk-tbtn-ic${statsOpen ? " on" : ""}`}
+                    title={t("tk.statsTitle")} aria-pressed={statsOpen}
+                    onClick={() => setStatsOpen((x) => !x)}>
+              <Icon name="sigma" size={14} /><span className="tk-hide-md">{t("tk.stats")}</span>
+            </button>
+
+            <button type="button" className={`tk-tbtn tk-tbtn-ic${views.length ? " has" : ""}`} aria-haspopup="dialog"
+                    title={t("tk.views")} onClick={(e) => setViewsPop({ rect: e.currentTarget.getBoundingClientRect() })}>
+              <Icon name="bookmark" size={14} />
+              {views.length > 0 && <em className="tk-badge">{num(views.length)}</em>}
+            </button>
+
+            {custom?.may?.define && keyed && (
+              <button type="button" className="tk-tbtn" data-tk-addcol onClick={() => setColDlg({ label: "", dataType: "text", options: "" })}>
+                <Icon name="plus" size={14} /><span>{t("tk.addColumn").replace(/^\+\s*/, "")}</span>
+              </button>
+            )}
+
+            <button type="button" className="tk-tbtn" aria-haspopup="dialog" title={t("tk.exportTitle")}
+                    onClick={(e) => setExportPop({ rect: e.currentTarget.getBoundingClientRect() })}>
+              <Icon name="download" size={14} /><span>{t("tk.export")}</span>
+            </button>
+
+            <button type="button" className={`tk-tbtn tk-tbtn-ic${full ? " on" : ""}`}
+                    title={full ? t("tk.exitFullscreen") : t("tk.fullscreen")}
+                    aria-label={full ? t("tk.exitFullscreen") : t("tk.fullscreen")}
+                    aria-pressed={full}
+                    onClick={() => setFull((x) => !x)}>
+              <Icon name={full ? "compress" : "expand"} size={14} />
+            </button>
+          </div>
+
+          {(picks > 0 || (paste && clip) || true) && (
+            <div className="tk-bar-zone tk-bar-right">
+              {picks > 0 && (
+                <span className="tk-bulk" data-tk-bulk>
+                  <b>{t("tk.picked", { n: num(picks) })}</b>
+                  <button type="button" onClick={() => copyRows(picked())}><Icon name="copy" size={12} /> {t("tk.copy")}</button>
+                  {onDelete && <button type="button" onClick={() => cutRows(picked())}>{t("tk.cut")}</button>}
+                  {onDelete && <button type="button" className="danger" data-tk-bulk-delete disabled={busy} onClick={() => deleteRows(picked())}><Icon name="trash" size={12} /> {deleteLabel}</button>}
+                  <button type="button" onClick={clearPicks} title={t("tk.unpick")}><Icon name="x" size={12} /></button>
+                </span>
+              )}
+              {paste && clip && (
+                <button type="button" className="tk-tbtn on" data-tk-paste onClick={async () => { if (await paste(clip)) setClip(null); }}>
+                  {t("tk.paste", { n: num(clip.length) })}
+                </button>
+              )}
+              <span className="tk-acts">
+                <button type="button" disabled={!sel} onClick={() => setDialog("view")}
+                        title={sel ? t("tk.viewTitle") : t("tk.pickFirst")}>
+                  <Icon name="eye" size={13} /><span>{t("tk.view")}</span>
+                </button>
+                {onEdit && (
+                  <button type="button" disabled={editGate !== true} title={editGate === true ? undefined : editGate}
+                          onClick={() => editGate === true && onEdit(sel.key)}>
+                    <Icon name="edit" size={13} /><span>{editLabel}</span>
+                  </button>
+                )}
+                {onDelete && (
+                  <button type="button" className="danger" disabled={delGate !== true} title={delGate === true ? undefined : delGate}
+                          onClick={() => openDelete()}>
+                    <Icon name="trash" size={13} /><span>{deleteLabel}</span>
+                  </button>
+                )}
+              </span>
+            </div>
           )}
-          {custom?.may?.define && keyed && <button type="button" data-tk-addcol onClick={() => setColDlg({ label: "", dataType: "text", options: "" })}>{t("tk.addColumn")}</button>}
-          <button type="button" onClick={exportCsv} title={t("tk.exportTitle")}>{t("tk.exportCsv")}</button>
-          <button type="button" onClick={exportXlsx} title={t("tk.exportTitle")}>{t("tk.exportXlsx")}</button>
-          {picks > 0 && (
-            <span className="tk-bulk" data-tk-bulk>
-              <b>{t("tk.picked", { n: num(picks) })}</b>
-              <button type="button" onClick={() => copyRows(picked())}>{t("tk.copy")}</button>
-              {onDelete && <button type="button" onClick={() => cutRows(picked())}>{t("tk.cut")}</button>}
-              {onDelete && <button type="button" className="danger" data-tk-bulk-delete disabled={busy} onClick={() => deleteRows(picked())}>{deleteLabel}</button>}
-              <button type="button" onClick={clearPicks}>{t("tk.unpick")}</button>
-            </span>)}
-          {paste && clip && <button type="button" data-tk-paste onClick={async () => { if (await paste(clip)) setClip(null); }}>{t("tk.paste", { n: num(clip.length) })}</button>}
-          <span className="tk-acts">
-            <button type="button" disabled={!sel} onClick={() => setDialog("view")}
-                    title={sel ? t("tk.viewTitle") : t("tk.pickFirst")}>{t("tk.view")}</button>
-            {onEdit && <button type="button" disabled={editGate !== true} title={editGate === true ? undefined : editGate}
-                               onClick={() => editGate === true && onEdit(sel.key)}>{editLabel}</button>}
-            {onDelete && <button type="button" className="danger" disabled={delGate !== true} title={delGate === true ? undefined : delGate}
-                                 onClick={() => openDelete()}>{deleteLabel}</button>}
-          </span>
         </div>
+      )}
+      {showBar && (
+        <ChipsBar
+          t={t} num={num} q={q} setQ={setQ} col={col} val={val} setCol={setCol} setVal={setVal}
+          heads={heads} filters={filters} setFilters={setFilters} lay={lay} setLay={setLay}
+          collapsed={collapsed} setCollapsed={setCollapsed}
+          onExpandAll={() => setCollapsed(new Set())}
+          onCollapseAll={() => setCollapsed(new Set(st.current.groupKeys || []))}
+          onClearAll={clearAll}
+          onOpenCols={(e) => setChooser({ rect: e.currentTarget.getBoundingClientRect() })}
+        />
+      )}
+      {statsOpen && (
+        <StatsBar
+          t={t} num={num} stats={quickStats} pickedCount={picks} shownCount={meta.shown}
+          aggs={lay.aggs}
+          onToggleFooterAgg={(key, fn) => setLay((l) => ({ ...l, aggs: { ...(l.aggs || {}), [key]: fn } }))}
+          onClose={() => setStatsOpen(false)}
+        />
       )}
       {sel && (editGate && editGate !== true || delGate && delGate !== true) && (
         <p className="muted sm tk-why no-print">{[editGate !== true && editGate && `${editLabel}: ${editGate}`, delGate !== true && delGate && `${deleteLabel}: ${delGate}`].filter(Boolean).join(" · ")}</p>
@@ -853,13 +1084,33 @@ export default function TableKit({ children, name = "table", min = 1, onEdit, on
             </>;
           })()}
         </RowMenu>, document.body)}
-      {rich && meta.pages > 1 && (
-        <div className="tk-pager no-print">
-          <button type="button" disabled={meta.pg === 0} onClick={() => setPage(meta.pg - 1)}>{t("tk.prev")}</button>
-          <span>{t("tk.page", { p: num(meta.pg + 1), n: num(meta.pages) })}</span>
-          <button type="button" disabled={meta.pg >= meta.pages - 1} onClick={() => setPage(meta.pg + 1)}>{t("tk.next")}</button>
-        </div>
+      {showBar && (
+        <PagerBar
+          t={t} num={num} meta={meta} size={lay.size || 0}
+          onSize={(n) => setLay((l) => ({ ...l, size: n }))}
+          onPage={(p) => setPage(p)}
+        />
       )}
+      {exportPop && createPortal(
+        <ExportPop
+          Pop={Pop} rect={exportPop.rect} dir={dir} t={t}
+          onClose={() => setExportPop(null)}
+          onXlsx={exportXlsx} onCsv={exportCsv} onJson={exportJson}
+          onCopyTsv={copyTsv} onCopyMd={copyMd} onPrint={printTable}
+        />, document.body)}
+      {viewsPop && createPortal(
+        <ViewsPop
+          Pop={Pop} rect={viewsPop.rect} dir={dir} t={t} views={views}
+          onClose={() => setViewsPop(null)}
+          onSave={(label) => saveView(label, { lay, filters, q })}
+          onApply={(v) => {
+            if (v.lay) setLay({ ...EMPTY, ...v.lay });
+            setFilters(v.filters || {});
+            setQ(v.q || "");
+            setCollapsed(new Set());
+          }}
+          onDelete={deleteView}
+        />, document.body)}
       {menu && createPortal(
         <ColumnMenu h={heads.find((x) => x.key === menu.key)} rect={menu.rect} dir={dir} t={t} num={num} lay={lay}
                     filter={filters[menu.key] || {}} values={valuesOf(menu.key)}
@@ -872,34 +1123,47 @@ export default function TableKit({ children, name = "table", min = 1, onEdit, on
                     onGroup={() => { setCollapsed(new Set()); setLay((l) => ({ ...l, group: l.group === menu.key ? null : menu.key })); setMenu(null); }} />,
         document.body)}
       {chooser && createPortal(
-        <Chooser rect={chooser.rect} dir={dir} t={t} heads={heads} order={fullOrder(heads, lay)} lay={lay}
+        <Chooser rect={chooser.rect} dir={dir} t={t} num={num} heads={heads} order={fullOrder(heads, lay)} lay={lay}
                  onClose={() => setChooser(null)}
                  onShow={(k, on) => toggleIn("hidden", k, !on)}
                  onPin={(k) => toggleIn("pinned", k)}
                  onStep={stepCol}
+                 onAutoFit={() => setLay((l) => ({ ...l, widths: {} }))}
                  onShowAll={() => setLay((l) => ({ ...l, hidden: [] }))}
                  onReset={() => { resetLay(); setFilters({}); setCollapsed(new Set()); setChooser(null); }} />,
         document.body)}
-      {dialog && sel && createPortal(
+      {dialog === "view" && sel && createPortal(
+        <InspectorDrawer
+          t={t} num={num} title={title} cells={cells}
+          rowIndex={selRowIndex} totalRows={visibleRowsList.length}
+          onPrev={selRowIndex > 0 ? () => stepSelectedRow(-1) : null}
+          onNext={selRowIndex >= 0 && selRowIndex < visibleRowsList.length - 1 ? () => stepSelectedRow(1) : null}
+          canEditAction={!!(onEdit && editGate === true)}
+          onEditAction={() => { setDialog(null); onEdit(sel.key); }}
+          editLabel={editLabel}
+          canDeleteAction={!!(onDelete && delGate === true)}
+          onDeleteAction={() => openDelete()}
+          deleteLabel={deleteLabel}
+          extra={view && sel.key ? view(sel.key) : null}
+          onClose={() => setDialog(null)}
+        />, document.body)}
+      {dialog === "delete" && sel && createPortal(
         <div className="tk-view" role="presentation" onClick={(e) => { if (e.target === e.currentTarget) setDialog(null); }}
              onKeyDown={(e) => { if (e.key === "Escape") setDialog(null); }}>
-          <div role="dialog" aria-modal="true" aria-label={dialog === "delete" ? `${deleteLabel} ${title}` : title}>
-            <header><b>{dialog === "delete" ? t("tk.deleteQ", { label: deleteLabel }) : t("tk.view")}</b><span className="muted sm">{title}</span>
-              <button type="button" autoFocus onClick={() => setDialog(null)}>✕ {t("common.close")}</button></header>
+          <div role="dialog" aria-modal="true" aria-label={`${deleteLabel} ${title}`}>
+            <header><b>{t("tk.deleteQ", { label: deleteLabel })}</b><span className="muted sm">{title}</span>
+              <button type="button" autoFocus onClick={() => setDialog(null)}><Icon name="x" size={13} /> {t("common.close")}</button></header>
             <dl>{cells.map(([h, v], i) => <FragmentPair key={i} h={h} v={v} />)}</dl>
-            {dialog === "view" && view && sel.key && <div className="tk-extra">{view(sel.key)}</div>}
-            {dialog === "delete" && (
-              <div className="tk-extra">
-                {probe === "…" ? <p className="muted">{t("tk.checking")}</p>
-                  : probe === true ? <p>{t("tk.deleteSure")}</p>
-                  : <p className="err tk-blocked">{probe}</p>}
-                {err && <p className="err">{err}</p>}
-                <div style={{ display: "flex", gap: 8 }}>
-                  {probe === true && <button type="button" className="btn danger" disabled={busy || delGate !== true} onClick={doDelete}>{busy ? "…" : t("tk.deleteFinal", { label: deleteLabel })}</button>}
-                  <button type="button" className="btn ghost" onClick={() => setDialog(null)}>{t("common.cancel")}</button>
-                </div>
+            <div className="tk-extra">
+              {probe === "…" ? <p className="muted">{t("tk.checking")}</p>
+                : probe === true ? <p>{t("tk.deleteSure")}</p>
+                : <p className="err tk-blocked">{probe}</p>}
+              {err && <p className="err">{err}</p>}
+              <div style={{ display: "flex", gap: 8 }}>
+                {probe === true && <button type="button" className="btn danger" disabled={busy || delGate !== true} onClick={doDelete}>{busy ? "…" : t("tk.deleteFinal", { label: deleteLabel })}</button>}
+                <button type="button" className="btn ghost" onClick={() => setDialog(null)}>{t("common.cancel")}</button>
               </div>
-            )}
+            </div>
           </div>
         </div>, document.body)}
     </div>
@@ -989,46 +1253,57 @@ function ColumnMenu({ h, rect, dir, t, num, lay, filter, values, onClose, onSort
         </select>
       </label>
       <div className="tk-pop-row">
-        <button type="button" onClick={onPin}>📌 {(lay.pinned || []).includes(h.key) ? t("tk.unpin") : t("tk.pin")}</button>
-        <button type="button" onClick={onGroup}>{lay.group === h.key ? t("tk.noGroup") : t("tk.groupHere")}</button>
-        <button type="button" onClick={onHide}>{t("tk.hide")}</button>
+        <button type="button" onClick={onPin}><Icon name="pin" size={12} /> {(lay.pinned || []).includes(h.key) ? t("tk.unpin") : t("tk.pin")}</button>
+        <button type="button" onClick={onGroup}><Icon name="layers" size={12} /> {lay.group === h.key ? t("tk.noGroup") : t("tk.groupHere")}</button>
+        <button type="button" onClick={onHide}><Icon name="x" size={12} /> {t("tk.hide")}</button>
       </div>
     </Pop>
   );
 }
 
-function Chooser({ rect, dir, t, heads, order, lay, onClose, onShow, onPin, onStep, onShowAll, onReset }) {
+function Chooser({ rect, dir, t, num, heads, order, lay, onClose, onShow, onPin, onStep, onAutoFit, onShowAll, onReset }) {
+  const [find, setFind] = useState("");
   const byKey = new Map(heads.map((h) => [h.key, h]));
   const hidden = new Set(lay.hidden || []);
   const pinned = new Set(lay.pinned || []);
+  const visibleN = order.filter((k) => byKey.has(k) && !hidden.has(k)).length;
+  const shownOrder = find ? order.filter((k) => norm(byKey.get(k)?.label || k).includes(norm(find))) : order;
   return (
-    <Pop rect={rect} dir={dir} width={320} onClose={onClose} label={t("tk.columns")}>
-      <div className="tk-pop-h">{t("tk.columns")}</div>
+    <Pop rect={rect} dir={dir} width={330} onClose={onClose} label={t("tk.columns")}>
+      <div className="tk-pop-h">
+        <span>{t("tk.columns")}</span>
+        <span className="muted sm">{num(visibleN)} / {num(order.length)}</span>
+      </div>
       <p className="tk-pop-hint">{t("tk.dragHint")}</p>
+      {order.length > 6 && (
+        <input type="search" value={find} placeholder={t("tk.searchCols")} aria-label={t("tk.searchCols")} onChange={(e) => setFind(e.target.value)} />
+      )}
       <ol className="tk-chooser">
-        {order.map((k, n) => {
+        {shownOrder.map((k) => {
           const h = byKey.get(k);
           if (!h) return null;
+          const n = order.indexOf(k);
           return (
             <li key={k}>
               <label><input type="checkbox" checked={!hidden.has(k)} onChange={(e) => onShow(k, e.target.checked)} /> {h.label || `#${h.i + 1}`}</label>
-              <button type="button" className={pinned.has(k) ? "on" : ""} title={pinned.has(k) ? t("tk.unpin") : t("tk.pin")} aria-pressed={pinned.has(k)} onClick={() => onPin(k)}>📌</button>
-              <button type="button" title={t("tk.moveUp")} aria-label={`${t("tk.moveUp")}: ${h.label}`} disabled={n === 0} onClick={() => onStep(k, -1)}>↑</button>
-              <button type="button" title={t("tk.moveDown")} aria-label={`${t("tk.moveDown")}: ${h.label}`} disabled={n === order.length - 1} onClick={() => onStep(k, 1)}>↓</button>
+              <button type="button" className={pinned.has(k) ? "on" : ""} title={pinned.has(k) ? t("tk.unpin") : t("tk.pin")} aria-pressed={pinned.has(k)} onClick={() => onPin(k)}><Icon name="pin" size={12} /></button>
+              <button type="button" title={t("tk.moveUp")} aria-label={`${t("tk.moveUp")}: ${h.label}`} disabled={n === 0} onClick={() => onStep(k, -1)}><Icon name="chevronUp" size={12} /></button>
+              <button type="button" title={t("tk.moveDown")} aria-label={`${t("tk.moveDown")}: ${h.label}`} disabled={n === order.length - 1} onClick={() => onStep(k, 1)}><Icon name="chevronDown" size={12} /></button>
             </li>
           );
         })}
       </ol>
       <div className="tk-pop-row">
         <button type="button" onClick={onShowAll}>{t("tk.showAll")}</button>
-        <button type="button" title={t("tk.resetTitle")} onClick={onReset}>↺ {t("tk.reset")}</button>
+        {Object.keys(lay.widths || {}).length > 0 && <button type="button" onClick={onAutoFit}>{t("tk.autoFit")}</button>}
+        <button type="button" title={t("tk.resetTitle")} onClick={onReset}><Icon name="rotateCcw" size={12} /> {t("tk.reset")}</button>
       </div>
     </Pop>
   );
 }
 
 // ── the layout a table remembers ─────────────────────────────────────────
-const EMPTY = { mode: null, hidden: [], order: [], widths: {}, pinned: [], group: null, aggs: {}, size: 0, sort: [] };
+const EMPTY = { mode: null, hidden: [], order: [], widths: {}, pinned: [], group: null, aggs: {}, size: 0, sort: [], density: null, wrap: false };
 function useLayout(name) {
   const key = `epc.tk.${name}`;
   const [lay, setRaw] = useState(EMPTY);
@@ -1048,6 +1323,26 @@ function useLayout(name) {
   return [lay, setLay, reset];
 }
 
+function useSavedViews(name) {
+  const key = `epc.tk.views.${name}`;
+  const [views, setViews] = useState([]);
+  useEffect(() => {
+    try { const v = JSON.parse(localStorage.getItem(key) || "[]"); if (Array.isArray(v)) setViews(v); } catch {}
+  }, [key]);
+  const persist = useCallback((next) => {
+    setViews(next);
+    try { localStorage.setItem(key, JSON.stringify(next)); } catch {}
+  }, [key]);
+  const saveView = useCallback((label, snapshot) => {
+    const entry = { id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, name: label, ...snapshot };
+    persist([entry, ...views.filter((v) => v.name !== label)].slice(0, 15));
+  }, [views, persist]);
+  const deleteView = useCallback((id) => {
+    persist(views.filter((v) => v.id !== id));
+  }, [views, persist]);
+  return { views, saveView, deleteView };
+}
+
 /** Every column in the order the person set (new columns at the end). */
 function fullOrder(heads, lay) {
   const all = heads.map((h) => h.key);
@@ -1065,9 +1360,13 @@ function displayOrder(heads, lay) {
 
 /** This table's columns as CSS: each one's place and visibility, and in the grid its width and pin. */
 function layoutCss(sel, mode, heads, disp, lay, pinOff, live) {
-  if (mode === "table" || !heads.length) return "";
+  if (!heads.length) return "";
   const pos = new Map(disp.map((k, n) => [k, n]));
   const nth = (h, part = "") => `${sel} .dtable ${part}tr > :nth-child(${h.i + 1})`;
+  if (mode === "table") {
+    const hiddenRules = heads.filter((h) => !pos.has(h.key)).map((h) => `${nth(h)}{display:none}`);
+    return hiddenRules.join("\n");
+  }
   const out = [];
   for (const h of heads) out.push(pos.has(h.key) ? `${nth(h)}{order:${pos.get(h.key)}}` : `${nth(h)}{display:none}`);
   const byKey = new Map(heads.map((h) => [h.key, h]));
