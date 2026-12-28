@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { usePrefs } from "../../lib/client/prefs.mjs";
 import { useEpsFmt } from "./ActivityDetail";
+import TableKit from "../ui/TableKit";
 
 /** The bottom panel shows only the selected activity's history, not all
  * planning rows. Derived quantities are read-only and computed server-side.
@@ -78,7 +79,7 @@ export default function PlanningActivityHistory({ data, selected, loading, error
     </p>
     <p className="sm muted">{t("ep.historyLiveActuals")}</p>
     {!data.rows?.length ? <p className="empty-note">{t("ep.historyEmpty")}</p> :
-      <div className="tablewrap" style={{ overflowX: "auto" }}>
+      <TableKit name="planning-history">
         <table className="dtable" data-plan-history-table>
           <thead><tr>{fields.map(([key, label]) => <th key={key}>{label}</th>)}</tr></thead>
           <tbody>{data.rows.map((row) => <tr key={row.id} data-key={row.id}
@@ -87,7 +88,7 @@ export default function PlanningActivityHistory({ data, selected, loading, error
               {display(row, key, kind)}</td>)}
           </tr>)}</tbody>
         </table>
-      </div>}
+      </TableKit>}
     <p className="sm muted">{t("ep.historyFormula")}</p>
   </section>;
 }
