@@ -14,13 +14,17 @@ import { test, run, assert, equal, throws } from "./harness.mjs";
 
 const URL = process.env.PG_TEST_URL;
 if (!URL) {
+  if (process.env.CI === "true") {
+    console.error("pg-scope: FAILED — PG_TEST_URL must be set in CI.");
+    process.exit(1);
+  }
   console.log("pg-scope: SKIPPED — PG_TEST_URL is not set; nothing here was run against node-postgres.");
   process.exit(0);
 }
 process.env.DATABASE_URL = URL;
 const { createClient } = await import("../../lib/db/client.mjs");
 const { migrate } = await import("../../lib/db/migrate.mjs");
-const { withProject, withoutProject, outsideScope } = await import("../../lib/db/scope.mjs");
+const { withProject, withContract, withoutProject, outsideScope } = await import("../../lib/db/scope.mjs");
 const projects = await import("../../lib/db/repos/projects.mjs");
 const fld = await import("../../lib/db/repos/field.mjs");
 
@@ -142,6 +146,26 @@ test("12. the same field operation sent twice at once is applied once; both answ
   equal(await withProject(db, A, async () => (await db.query("SELECT count(*)::int AS n FROM tag_activity WHERE tag_id = $1 AND code = 'grout'", [tag.id])).rows[0].n), 1, "one business effect");
   const again = await fld.applyOps(db, { projectId: A, userId: alice.id, membership: member, ops: [op] });
   equal([again[0].status, again[0].duplicate], ["applied", true], "a later copy gets the stored outcome");
+});
+
+test("13. concurrent withContract() blocks isolate contract rows via PostgreSQL RESTRICTIVE RLS and clear app.contract_id", async () => {
+  const { rows: [c1] } = await withProject(db, A, () => db.query(
+    `INSERT INTO contract (project_id, contract_no, title, kind, counterparty, currency) VALUES ($1,'PG-C1','C1','main','E','IRR') RETURNING id`, [A]));
+  const { rows: [c2] } = await withProject(db, A, () => db.query(
+    `INSERT INTO contract (project_id, contract_no, title, kind, counterparty, currency) VALUES ($1,'PG-C2','C2','subcontract','S','IRR') RETURNING id`, [A]));
+  let leaked = 0;
+  await Promise.all(Array.from({ length: 24 }, async (_, i) => {
+    const cid = i % 2 ? c1.id : c2.id;
+    const expectedNo = i % 2 ? "PG-C1" : "PG-C2";
+    await withContract(db, A, cid, async () => {
+      await new Promise((r) => setTimeout(r, Math.random() * 10));
+      const { rows } = await db.query("SELECT contract_no FROM contract");
+      if (rows.length !== 1 || rows[0].contract_no !== expectedNo) leaked++;
+    });
+  }));
+  equal(leaked, 0, "zero cross-contract leakage under concurrent pool load");
+  const { rows: [after] } = await db.query("SELECT current_setting('app.contract_id', true) AS c");
+  equal(after.c || "", "", "app.contract_id cleared on pooled connections");
 });
 
 await run();

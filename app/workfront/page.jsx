@@ -22,13 +22,27 @@ const KIND_LINK = {
 const fa = (d) => (d ? new Date(d).toLocaleDateString("fa-IR") : "—");
 
 export default function WorkFrontPage() {
-  const { projectId } = usePlatform();
+  const { projectId, contractId, call } = usePlatform();
   const [horizon, setHorizon] = useState("day");
   const [frontFilter, setFrontFilter] = useState("");
+  const [awpMsg, setAwpMsg] = useState("");
+  const [awpBusy, setAwpBusy] = useState(false);
   const { data, error } = useProjectData((id) => `/api/workfront?projectId=${id}`, []);
+  const { data: awpData, reload: reloadAwp } = useProjectData(
+    (id) => `/api/awp?projectId=${id}${contractId ? `&contractId=${contractId}` : ""}`,
+    [contractId],
+  );
   if (!projectId) return <div className="page"><p className="empty-note">ابتدا یک پروژه انتخاب کنید.</p></div>;
   if (error) return <div className="page"><p className="err">{error}</p></div>;
   if (!data) return <div className="page"><p className="muted">در حال محاسبهٔ جبههٔ کاری…</p></div>;
+
+  async function awpAction(body) {
+    setAwpBusy(true); setAwpMsg("");
+    try {
+      await call("/api/awp", { method: "POST", body: JSON.stringify({ projectId, contractId: contractId || null, ...body }) });
+      await reloadAwp();
+    } catch (e) { setAwpMsg(e.message); } finally { setAwpBusy(false); }
+  }
 
   const shown = data.items.filter((i) => inHorizon(i, horizon) && (!frontFilter || i.front === frontFilter));
   const parallel = horizon === "all" ? data.fronts.map((f) => f.key) : data.parallel[horizon];
@@ -122,6 +136,77 @@ export default function WorkFrontPage() {
           </div>
         )}
       </div>
+
+      {awpData && (
+        <div className="card" data-awp-panel>
+          <div className="row" style={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+            <h2 style={{ margin: 0 }}>بسته‌های کار AWP (ماتریس ۷-گیت و موجودی ۳ هفته کار بدون مانع)</h2>
+            <button type="button" className="btn ghost sm" disabled={awpBusy} onClick={() => awpAction({ kind: "evaluate-all" })}>
+              ارزیابی مجدد همه IWPها
+            </button>
+          </div>
+          {awpMsg && <p className="err sm" role="alert">{awpMsg}</p>}
+          <div className="tiles" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", marginTop: 8 }}>
+            <div className="tile">
+              <div className="t">موجودی کار بدون مانع (هدف: ۳ هفته)</div>
+              <div className={`big ${awpData.kpi?.alert === "ok" ? "ok" : awpData.kpi?.alert === "warn" ? "warn" : "bad"}`}>
+                {awpData.kpi?.backlogWeeks ?? 0} هفته
+              </div>
+              <div className="d">{awpData.kpi?.totalReadyHours ?? 0} نفر-ساعت آماده</div>
+            </div>
+            <div className="tile">
+              <div className="t">IWP آماده / ابلاغ‌شده</div>
+              <div className="big ok">{awpData.kpi?.readyCount ?? 0}</div>
+              <div className="d">عبور کامل از ۷-گیت AWP</div>
+            </div>
+            <div className="tile">
+              <div className="t">IWP دارای مانع</div>
+              <div className={`big ${(awpData.kpi?.blockedCount || 0) > 0 ? "warn" : ""}`}>{awpData.kpi?.blockedCount ?? 0}</div>
+              <div className="d">نیازمند رفع مانع پیش از اجرا</div>
+            </div>
+          </div>
+          {awpData.iwps?.length > 0 && (
+            <TableKit name="awp-iwps">
+              <table className="dtable sm">
+                <thead>
+                  <tr>
+                    <th>کد IWP</th><th>عنوان</th><th>CWP / رشته</th><th>نفر-ساعت</th><th>وضعیت</th><th>ماتریس ۷-گیت</th><th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {awpData.iwps.map((w) => {
+                    const gates = w.gates_snapshot?.gates || [];
+                    return (
+                      <tr key={w.id} data-key={w.id}>
+                        <td className="mono">{w.code}</td>
+                        <td>{w.title}</td>
+                        <td className="sm">{w.cwp_code} · {w.discipline}</td>
+                        <td className="mono">{w.planned_hours}</td>
+                        <td><span className={`pill ${w.status === "issued" || w.status === "ready" ? "ok" : "warn"}`}>{w.status}</span></td>
+                        <td>
+                          <span style={{ display: "inline-flex", gap: 4, flexWrap: "wrap" }}>
+                            {gates.map((g) => (
+                              <span key={g.gateNo} className={`pill ${g.status === "pass" ? "ok" : g.status === "waived" ? "warn" : "bad"}`} title={(g.blockers || []).join(" · ") || g.title}>
+                                G{g.gateNo}
+                              </span>
+                            ))}
+                          </span>
+                        </td>
+                        <td className="row" style={{ gap: 4 }}>
+                          <button type="button" className="btn ghost sm" disabled={awpBusy} onClick={() => awpAction({ kind: "evaluate", iwpId: w.id })}>ارزیابی</button>
+                          {w.status !== "issued" && (
+                            <button type="button" className="btn sm" disabled={awpBusy || !w.gates_snapshot?.ready} onClick={() => awpAction({ kind: "release", iwpId: w.id })}>ابلاغ IWP</button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </TableKit>
+          )}
+        </div>
+      )}
 
       {unknown.length > 0 && (
         <div className="card">
