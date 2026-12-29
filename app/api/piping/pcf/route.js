@@ -13,7 +13,7 @@ export async function POST(request) {
     if (!projectId) return Response.json({ error: "projectId is required" }, { status: 400 });
     const { db, user, membership } = await authenticate(request, { projectId });
     if (!membership) return Response.json({ error: "not found" }, { status: 404 });
-    assertCan(membership, ACTIONS.RECORD_EXECUTION);
+    assertCan(membership, ACTIONS.UPLOAD_DOCUMENT);
 
     const res = await withProject(db, projectId, () =>
       importPcfIsometric(db, {

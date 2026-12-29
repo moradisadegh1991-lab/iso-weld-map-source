@@ -46,7 +46,7 @@ export async function POST(request) {
     if (!projectId) return Response.json({ error: "projectId is required" }, { status: 400 });
     const { db, user, membership } = await authenticate(request, { projectId });
     if (!membership) return Response.json({ error: "not found" }, { status: 404 });
-    assertCan(membership, ACTIONS.RECORD_EXECUTION);
+    assertCan(membership, ACTIONS.MANAGE_CONTRACTS);
 
     const data = await withProject(db, projectId, async () => {
       if (op === "upsert_rate") return { rate: await upsertExchangeRate(db, { ...body, projectId, userId: user.id }) };
