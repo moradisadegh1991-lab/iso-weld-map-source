@@ -1,389 +1,243 @@
-# گزارش ۳: معماری هدف، طراحی اسکیماهای PostgreSQL، قراردادهای API و استقرار On-Premise
+# ۰۳ — بازطراحی معماری هدف و اسکیمای PostgreSQL (مبتنی بر هسته `3f96c92`)
 
-> **اصل طلایی غیرقابل مذاکره (Golden Architecture Rule):**
-> در کل معماری هدف، **تفکیک مطلق** میان لایهٔ استخراج خام داده (`AI / VLM / OCR / Native Parser`) و لایهٔ **موتورهای قطعی قواعد مهندسی (`Deterministic Engines`)** حفظ می‌شود. هیچ محاسبهٔ ASME/ACI/IEC/ISA/ISO، هیچ محاسبهٔ `CPM / Total Float / Blast Radius`، هیچ کنترل رویژن، هیچ قفل تایید و هیچ تصمیم مالی/ایمنی به LLM سپرده نمی‌شود. مدل زبانی صرفاً دو نقش دارد: (۱) پیشنهاد استخراج خام با بازبینی اجباری انسانی، و (۲) خلاصه‌سازی مدیریتی (Control Tower Brief) صرفاً بر روی خروجی JSON تاییدشدهٔ موتورهای قطعی.
+> **اصل کلیدی:** این معماری بدون بازنویسی هسته موفق فعلی (`165` میگریشن، موتورهای قطعی ASME/ACI/IEC/ISA/ISO، RLS، AWP، DAG و گردش کار چندمرحله‌ای)، شکاف‌های باقی‌مانده برای اجرای مگاپروژه پتروشیمی (**۴۰ هزار ایزومتریک، ۵۰۰ هزار سرجوش، ۵۰ هزار تگ، ۵۰۰ کاربر هم‌زمان**) را می‌بندد.
 
 ---
 
-## ۱. نمای کلان معماری هدف بر روی هسته فعلی (بدون بازنویسی بی‌مورد)
-
-هسته فعلی (`154` میگریشن، `96` ریپو، موتورهای ASME IX / B31.3 / ACI 318 / IEC / ISA / ITP / HSE / EPS / Workflow) به‌عنوان **سیستم رکورد (System of Record)** حفظ شده و با ۶ لایهٔ تکمیلی به مقیاس مگاپروژه پتروشیمی (۴۰ هزار ایزومتریک، ۵۰۰ هزار سرجوش، ۵۰ هزار تگ، صدها کاربر هم‌زمان) ارتقا می‌یابد:
+## ۱. نمای کلان معماری هدف روی ۴ ستون غیرقابل مذاکره
 
 ```mermaid
-flowchart TB
-  subgraph Clients["لایه کاربران (کارفرما، مشاور، پیمانکاران EPC، طراحان، وندورها)"]
-    Web["Next.js Web App (Desk, EPS, AWP, Control Tower)"]
-    PWA["Field PWA Offline-First (QR, IndexedDB, Idempotent Sync)"]
-    Portals["پرتال‌های ایزوله: Designer Portal & Vendor Portal"]
+flowchart LR
+  subgraph UI["لایه کاربری (Next.js 15 Stateless App + Offline PWA)"]
+    WEB["پلتفرم وب (87 صفحه + Control Tower + What-If + Dossier UI)"]
+    PWA["اپ میدانی آفلاین (/field + IndexedDB Chunked Sync + QR)"]
+    PUB["راستی‌آزمایی عمومی QR (/verify/public/[token])"]
   end
 
-  subgraph Edge["Caddy TLS + Auth/MFA + Rate Limit"]
-    App["Next.js App Instances (Stateless, بدون پردازش سنگین)"]
+  subgraph API["لایه سرویس (Next.js Route Handlers — Stateless)"]
+    AUTH["Auth / RBAC / EffectivePermissionEngine"]
+    DET["موتورهای قطعی مهندسی (ASME/ACI/IEC/ISA/CPM/DAG/AWP/Conditional)"]
+    EX["استخراج خام AI/OCR (VLM/Tesseract/PCF/IDF/DEXPI/XER)"]
   end
 
-  subgraph DataPlane["لایه داده و صف کار (PostgreSQL 16 + PgBouncer)"]
-    PG[("PostgreSQL 16 (RLS: project_id + contract_id, MatViews, GIN/B-Tree)")]
-    Outbox["domain_outbox & job_queue (SKIP LOCKED / pg-boss)"]
-    S3[("MinIO S3 (WORM/Object Lock: Drawings, MTC, PDF/A Dossier)")]
+  subgraph DATA["لایه داده و صف کار (PostgreSQL 16 + PgBouncer + S3/MinIO)"]
+    PG[("PostgreSQL 16 (FORCE RLS + Contract RESTRICTIVE + Partitioned Facts)")]
+    OUTBOX["domain_outbox + job_queue (FOR UPDATE SKIP LOCKED)"]
+    MV["Reporting MatViews (v_mv_* با فیلتر RLS)"]
+    S3[("MinIO / S3 (ایزومتریک، MTC، فیلم RT، PDF/A-2b)")]
   end
 
-  subgraph Workers["استخر کارگران غیرهم‌زمان (Async Worker Pool)"]
-    W1["OCR / CAD Worker (iso-read.py, PCF/IDF, DEXPI, XER)"]
-    W2["Intelligence Worker (CPM, Unified DAG, Blast Radius, Material Swap)"]
-    W3["Dossier & Export Worker (PDF/A-2b + QR, Heavy XLSX, MatView Refresh)"]
-    W4["Agent & SLA Worker (9+ Deterministic Agents, Calendar SLA, Mail/SMS)"]
-    LLM["Local On-Prem vLLM (فقط Extraction خام و خلاصه مدیریتی)"]
+  subgraph WORKER["لایه پردازش غیرهم‌زمان (tools/worker.mjs — Multi-Worker)"]
+    W1["OCR/Extraction Worker"]
+    W2["DAG / Blast Radius / AWP / MatView Worker"]
+    W3["PDF/A-2b Final Dossier + CMMS Sync Worker"]
+    W4["9 Agentic Control Tower Watchdogs + LLM Brief"]
   end
 
-  Clients --> Edge --> App
-  App --> PG
-  App --> S3
-  App -- "Enqueue فقط متادیتا" --> Outbox
-  Outbox --> W1 & W2 & W3 & W4
-  W1 & W2 & W3 & W4 --> PG
-  W1 & W3 --> S3
-  W1 & W4 -. "اختیاری و ایزوله" .-> LLM
+  WEB --> AUTH
+  PWA --> AUTH
+  PUB --> PG
+  AUTH --> DET
+  AUTH --> EX
+  DET --> PG
+  EX --> OUTBOX
+  PG --> OUTBOX
+  OUTBOX --> W1 & W2 & W3 & W4
+  W2 --> MV
+  W3 --> S3
+  W4 --> PG
 ```
 
 ---
 
-## ۲. طراحی معماری بر اساس ۴ ستون اصلی
+## ۲. طراحی تفصیلی ۴ ستون معماری هدف
 
 ### ستون ۱: کاملاً بدون کاغذ و قابل استناد حقوقی (Zero-Paper & Legally Auditable)
-1. **امضای رمزنگاری‌شده متصل به هش نسخه (`crypto_signature`)**:
-   - در زمان امضای گزارش، صورت‌وضعیت، گواهی MC/RFC/RFSU، مجوز کار e-PTW یا IR، سرور یک بستهٔ متعارف (`canonical_json`) تولید و `SHA-256` آن را محاسبه می‌کند.
-   - امضا با کلید اختصاصی کاربر یا کلید سازمانی HSM/Server-Sealed (`Ed25519` / `ECDSA P-256`) به همراه رفرنس `user_signature_id` (تصویر بصری امضا)، نقش/وظیفه، `on_behalf_of`، کد احراز دومرحله‌ای (`otp_verified_at` برای اسناد مالی و گواهی‌های تحویل) و مهر زمان اختیاری `RFC 3161 TSA` در جدول تغییرناپذیر `digital_attestation` ثبت می‌شود.
-   - گزینهٔ حساس `accept_changes = true` برای اسناد مالی/تأیید نهایی (IPC، MC/RFC/RFSU، Award) توسط سیاست نوع مدرک مسدود می‌شود.
-2. **QR اصالت‌سنجی روی تمام خروجی‌های چاپی و PDF**:
-   - هر خروجی چاپی/PDF یک `verification_code` کوتاه متصل به `digital_attestation.payload_hash` و URL استعلام (`/verify/[code]`) دارد که وضعیت زندهٔ سند (`معتبر` / `منسوخ با رویژن جدید` / `ابطال‌شده`)، نام امضاکنندگان و زمان امضا را نشان می‌دهد.
-3. **موتور تولید خودکار کتابچه نهایی کیفیت (`Automated Final QC Dossier — PDF/A-2b`)**:
-   - در کارگر غیرهم‌زمان `Dossier Worker`: تجمیع خودکار شاخص ساب‌سیستم (فهرست مطالب Bookmarkدار + صفحات جداساز + MDR/ایزومتریک آخرین رویژن + رجیستر سرجوش/WPS/WQT + گزارش‌های NDT + MTCهای متصل به Heat No + ITP/IRها + Test Pack + گواهی‌های MC/RFC/RFSU) ← خروجی استاندارد بایگانی **PDF/A-2b** با هش SHA-256، ذخیره در MinIO با Object Lock (WORM) و درج QR اصالت‌سنجی در صفحه جلد.
-4. **گسترش PWA میدانی آفلاین (`app/field/`, `public/sw.js`, `lib/db/repos/field.mjs`)**:
-   - افزودن عملیات آفلاین `assign_weld` (با کش محلی لیست جوشکاران مجاز ASME IX برای پیش‌بررسی)، `record_ndt_shot` و `record_gas_test` / `ptw_sign` به `field_op` با کلید `op_id` یکتا (Idempotent) و رابط تعاملی حل تعارض (`Conflict Resolver`) برای رکوردهای `rejected`.
-
-### ستون ۲: کوتاه‌تر شدن زمان انجام کارها و حذف گلوگاه (Velocity & 7-Gate AWP)
-1. **ماژول Smart Work Front مبتنی بر AWP (`CWP / EWP / IWP`) و ماتریس ۷-گیت**:
-   - سلسله‌مراتب استاندارد AWP متصل به `eps_pms` و `subsystem`:
-     - `CWA` (Construction Work Area) ← `CWP` (Construction Work Package، هر بسته ۱ رشته در ۱ ناحیه) ← `EWP` (بسته مهندسی) & `PWP` (بسته تدارکات) ← **`IWP`** (Installation Work Package، سقف اجرایی ۵۰۰ تا ۱۰۰۰ نفر-ساعت معادل ۱ تا ۲ هفته کار یک اکیپ).
-   - **ماتریس قطعی ۷-گیت آزادسازی IWP** (محاسبه شده در `lib/awp/gates.mjs`):
-     1. **گیت ۱ — مهندسی (Engineering IFC):** تمام مدارک مرتبط (`mdr_document`) در وضعیت `IFC` و بدون TQ باز بحرانی باشند.
-     2. **گیت ۲ — متریال (100% Material Ready):** تمام اقلام BOM/MTO بسته در انبار ۱۰۰٪ رزرو (`material_reservation`)، قرنطینه MTC/MIR آزادشده (`assertStepReleased`) و دارای Heat No معتبر باشند.
-     3. **گیت ۳ — پیش‌نیاز فیزیکی (Physical Predecessors):** گام‌های پیش‌نیاز در `lib/platform/precedence.mjs` (مثلاً بتن‌ریزی و عمل‌آوری ۲۸ روزه فونداسیون پیش از نصب سازه/تجهیز) تکمیل و تایید شده باشند.
-     4. **گیت ۴ — کیفیت و صلاحیت (QA/QC & ITP/WQT):** ITP مصوب فعال، WPS معتبر و حداقل یک جوشکار/تکنسین دارای صلاحیت غیرمنقضی (`QW-322.1`) در دسترس باشد.
-     5. **گیت ۵ — ایمنی و دسترسی (HSE / SIMOPS / LOTO / Equipment):** عدم تداخل SIMOPS در ناحیه/تاریخ، JSA مصوب، مجوز e-PTW/LOTO آماده و داربست/جرثقیل دارای بازرسی معتبر (`hse_equipment_inspection`).
-     6. **گیت ۶ — منابع و اکیپ (Crew & Supervision):** سرپرست اجرا (`foreman_id`) و اکیپ دارای کارت صلاحیت معتبر تخصیص داده شده باشند.
-     7. **گیت ۷ — قرارداد و دستور کار (Contract / WO):** قرارداد پیمانکار فعال (`status='active'`), PQ منقضی نشده (`!lapsedWithWork`) و دستور کار/ردیف BOQ مجاز باشد.
-   - **KPI کلیدی سرعت اجرا:** `Constraint-Free Backlog (Weeks)` — موجودی IWPهای ۷-گیت سبز به تفکیک هر رشته و پیمانکار با هدف حداقل **۳ هفته** پیشاپیش؛ هر رشته با Backlog کمتر از ۲ هفته خودکار آلارم بحرانی در Control Tower تولید می‌کند.
-2. **موتور SLA تقویمی کارتابل (`Desk`) و تفویض خودخدمت**:
-   - محاسبه زمان ماندگاری مرحله بر اساس `wf.arrivedAt(snap, stageSeq)` (رفع باگ `workflow-sla-watchdog.mjs:41`) و کسر تعطیلات رسمی/روزهای غیرکاری از `contract_work_calendar` (`124`, `141`).
-   - جدول `user_delegation` برای تفویض اختیار خودخدمت (Out-of-Office) در بازه تاریخ مشخص + ارسال یادآوری فعال (ایمیل/وب‌هوک) در ۷۵٪ و ۱۰۰٪ مهلت SLA توسط `Agent & SLA Worker`.
-3. **صف کار غیرهم‌زمان روی PostgreSQL (`domain_outbox` + `job_queue`)**:
-   - خروج کامل پردازش‌های سنگین (`iso-read.py`, `doc-intake` OCR, PDF/A Dossier, Heavy `.xlsx`, CPM/DAG Refresh, 9-Agent Sweeps) از HTTP و `withProject`.
-   - استفاده از الگوی **Transactional Outbox** در همان تراکنش دامین + مصرف‌کننده با `SELECT ... FOR UPDATE SKIP LOCKED` (یا کتابخانه `pg-boss` روی همان PostgreSQL بدون نیاز به Redis اضافی).
-
-### ستون ۳: هوشمندسازی پیش‌بینانه و قطعی (Predictive Intelligence)
-1. **گراف واحد وابستگی‌ها (`Unified Dependency DAG`)**:
-   - دو جدول سبک و ایندکس‌شده (`dep_node` و `dep_edge`) که به‌صورت افزایشی از طریق رویدادهای Outbox به‌روز می‌شوند و کل زنجیره را به یک گراف واحد وصل می‌کنند:
-     `Vendor/PO Line → Shipment → Material Lot (Heat No) → BOM/Spool/Tag/Cable/Instrument → IWP / WBS Activity → Test Pack → MC → RFC → RFSU`
-   - همچنین گره‌های مهندسی: `MDR Doc Rev / TQ / NCR / Punch A-B → Target Entity`.
-2. **موتور قطعی CPM و شعاع انفجار تا RFSU (`Blast Radius → RFSU`)**:
-   - **موتور CPM (`lib/intelligence/cpm.mjs`)**: اجرای Forward Pass (`ES, EF`) و Backward Pass (`LS, LF`) بر اساس روابط `FS/SS/FF/SF + lag` و تقویم کاری قرارداد ← محاسبه قطعی `Total Float`، `Free Float` و `is_critical`.
-   - **موتور Blast Radius (`lib/intelligence/blast-radius.mjs`)**: با دریافت هر رخداد تأخیر (مثلاً «تأخیر ۱۴ روزه PO-204»، «رد MTC لات H-882»، «تغییر رویژن ایزومتریک باعث Rework اسپول S-12»، «باز شدن NCR بحرانی»)، گراف `dep_edge` را تا ریشهٔ `RFSU` پیمایش می‌کند و برای هر زیرسیستم و مایلستون متأثر دقیقاً محاسبه می‌کند:
-     - `delay_days <= total_float` ← **Float Erosion** (فرسایش شناوری — هشدار نارنجی، بدون جابه‌جایی تاریخ RFSU)
-     - `delay_days > total_float` ← **Critical Path Breach** (شکست مسیر بحرانی — جابه‌جایی دقیق `RFSU` به اندازه `delay_days - total_float` روز + لیست دقیق IWP/Test Pack/MCهای قفل‌شده).
-   - **شبیه‌ساز `What-If` (بدون تغییر دیتابیس):** API غیرمخرب `POST /api/intelligence/what-if` که سناریوی فرضی (مثلاً «افزودن ۲ اکیپ جوشکار»، «تعویض وندور»، «تسریع حمل هوایی ۷ روزه») را روی کپی حافظه‌ای گراف اجرا و اثر آن را روی RFSU و هزینه نمایش می‌دهد.
-3. **الگوریتم هوشمند جابه‌جایی رزرو متریال (`Smart Material Reservation Swap`)**:
-   - در `lib/intelligence/material-swap.mjs`: هنگامی که یک IWP یا اسپول روی مسیر بحرانی (`total_float <= 5d`) به‌دلیل کسری متریال قفل است:
-     1. کد دقیق `mesc_code` (و مشخصات فنی کلاس/سایز/گرید) قلم کسری را می‌خواند.
-     2. تمام `material_reservation`های فعال روی لات‌های آزادشده (`released`) با همان `mesc_code` را می‌یابد که متعلق به اسپول/IWPهایی هستند که: (الف) کار اجرایی آن‌ها شروع نشده، (ب) `total_float >= 20d` دارند، و (ج) یک `po_line`/`shipment` ورودی با ETA زودتر از `LS` (شروع دیرهنگام) آن زیرسیستم غیربحرانی در راه است.
-     3. پیشنهاد جابه‌جایی (Swap) را همراه با محاسبهٔ دقیق «تعداد روزهای نجات‌یافتهٔ RFSU» به‌عنوان یک `agent_proposal` (HITL) برای تایید مدیر تدارکات و کنترل پروژه ثبت می‌کند.
-4. **پیش‌بینی تأخیرهای خاموش و Control Tower Brief**:
-   - `Vendor Slip Score`: نرخ جابه‌جایی تاریخ `po_forecast` وندور در ۶۰ روز گذشته (روند خزنده تأخیر پیش از عبور از ددلاین).
-   - `Approval Bottleneck Velocity`: میانه و صدک ۹۰ زمان توقف در هر نقش/مرحله گردش‌کار.
-   - `Welder & NDT Repair Rate Drift`: روند صعودی نرخ تعمیر جوشکار یا کلاس پایپینگ پیش از رسیدن به آستانه ۵٪ و افتادن در دام B31.3 Progressive Sampling 100%.
-   - **Control Tower Daily Brief**: اجرای زمان‌بندی‌شده در `Agent & SLA Worker` با حساب سیستمی `system_agent` (رفع مشکل `userId == null` در `orchestrator.mjs:264`) و تولید خلاصه روزانه ۱ صفحه‌ای برای مدیر پروژه.
-
-### ستون ۴: تبدیل همه اسناد به داده ساختاریافته (Document-to-Data & CFIHOS)
-1. **ستون فقرات واحد `Tag-Centric / CFIHOS`**:
-   - تعمیم `asset_master` از صرفاً `equipment` به تمام تگ‌های قابل نگهداری (Equipment، Instrumentation، Electrical Panels/Motors، Piping Specialty/Safety Valves) با نگاشت به `cfihos_class` و `cfihos_property`.
-   - تکمیل اتصال `/asset` به `maintenance.mjs` (`pm_task`, `spare_part`) و `procurement.mjs` (`vendor`, `po_line`) تا هیچ بخش «متصل‌نشده‌ای» در نمای Digital Thread یک تگ نماند.
-2. **پایپ‌لاین یکپارچه Document-to-Data**:
-   - **ورودی‌های بومی مهندسی (اولویت اول برای دقت ۱۰۰٪ و حذف OCR):**
-     - `PCF / IDF Parser` (`lib/piping/pcf-parser.mjs`) ← استخراج مستقیم خطوط، اسپول‌ها، BOM، طول برش و سرجوش‌ها با دقت ۱۰۰٪ و تغذیه مستقیم به `extraction_run` (با `pass_name='pcf'`).
-     - `DEXPI Proteus XML Parser` (`lib/pid/dexpi-parser.mjs`) ← ورود استاندارد P&ID هوشمند به رجیستر `tag/line/instrument`.
-     - `Primavera P6 .xer Parser & Exporter` (`lib/eps/xer.mjs`) ← ورود/خروج کامل WBS، فعالیت‌ها، روابط، منابع، تقویم‌ها و Float.
-   - **یکپارچه‌سازی وب `/pid` و `SLD`:** اتصال `/pid` به `legend_code` عمومی (`063`)، اجرای OCR از طریق `job_queue` و دکمهٔ کنترل‌شدهٔ `Publish Approved P&ID → Spine Registers` با `Revision Delta` و قفل بازبینی؛ تکمیل UI و موتور توپولوژی `/sld`.
-   - **تکمیل پیوست‌های اسنادی:** افزودن `file_uri`/`sha256` به `vendor_doc_submission` و `material_lot` (PDF گواهی MTC + استخراج خودکار Heat No و ترکیب شیمیایی/مکانیکی MTC به صف بازبینی).
+1. **امضای رمزنگاری‌شده متصل به هش نسخه:** بر پایه `lib/security/attestation.mjs` (Ed25519 + SHA-256 + `digital_attestation` در `163`)، هر گواهی MC/RFC/RFSU، هر نسخه تاییدشده گردش کار (`report_version`) و هر `dossier_package` با کلید دائمی سرور (`ATTESTATION_PRIVATE_KEY_PEM`) امضا و در دیتابیس با تریگر append-only قفل می‌شود.
+2. **QR اصالت‌سنجی عمومی روی تمام خروجی‌های چاپی:**
+   - هر صفحه چاپی (`/contract-reports/print`, `/forms/[code]/print`, `/dossier/print`, برچسب‌های `/labels`) QR حاوی لینک `/verify/[code]` چاپ می‌کند.
+   - **اصلاح حیاتی معماری:** افزودن مسیر عمومی فقط‌خواندنی `GET /api/verify/public/[code]` (با Rate-Limit و نمایش صرفاً فراداده غیرمحرمانه: شماره سند، نسخه، هش SHA-256، نام امضاکنندگان، تاریخ تایید و وضعیت معتبر/منقضی) تا کارفرما یا بازرس ثالث بدون نیاز به لاگین اصالت نسخه چاپی را بسنجد.
+3. **تولید خودکار کتابچه نهایی کیفیت با فرمت آرشیوی PDF/A-2b (`dossier_pdfa`):**
+   - پیاده‌سازی هندلر `dossier_pdfa` در `tools/worker.mjs` (خارج از HTTP تا Timeout ندهد):
+     1. خواندن بخش‌های تاییدشده از `dossier_section` (`01_INDEX` تا `06_COMPLETIONS`).
+     2. تولید PDF جلد، فهرست مطالب لینک‌دار و جداول با فونت تعبیه‌شده Vazirmatn/Inter + مهر QR اصالت روی هر صفحه.
+     3. ادغام باینری PDF پیوست‌های تاییدشده (گواهینامه‌های MTC، گزارش‌های NDT، چارت‌های Hydrotest) از MinIO/S3.
+     4. تبدیل به **PDF/A-2b** (Ghostscript `gs -dPDFA=2 -dPDFACompatibilityPolicy=1`) و ذخیره SHA-256 فایل نهایی در `dossier_package.pdfa_storage_uri` و `pdfa_sha256`.
+4. **فرم‌های میدانی آفلاین با Sync تکرارپذیر (Idempotent):**
+   - بر پایه `field_op` و کلید یکتای `op_id` (`app/api/field/route.js`)؛ افزودن آپلود تکه‌تکه عکس/پیوست آفلاین از IndexedDB به Presigned URL و عملیات آفلاین `itp_witness`، `preservation_check` و `loop_check`.
 
 ---
 
-## ۳. تصمیم معماری برای فاز ۷: اتصال CMMS در برابر ماژول O&M داخلی (ADR-01)
-
-در مگاپروژه‌های پتروشیمی دو سناریوی واقعی برای بهره‌برداری وجود دارد:
-- **سناریو A (مجتمع‌های بزرگ با SAP PM / IBM Maximo موجود):** کارفرما نمی‌خواهد سیستم ERP تعمیراتی سازمان مادر را عوض کند؛ نیاز به **تحویل دیجیتال بی‌نقص (CFIHOS + ISO 14224 + SPIR + PM Plan + Final PDF/A Dossier)** و کانکتور استاندارد دارد.
-- **سناریو B (پتروشیمی‌های Greenfield / خصوصی بدون CMMS مستقر):** کارفرما می‌خواهد از روز اول راه‌اندازی (`RFSU`) تعمیرات را در همان پلتفرم بدون مهاجرت داده ادامه دهد.
-
-**تصمیم معماری (Hybrid Adapter-First):**
-1. **هسته اجباری (فاز ۳):** تکمیل کامل **CFIHOS RDL + Digital Handover Package + Automated PDF/A Dossier + Webhook/REST CMMS Connector** (صادرات استاندارد به SAP PM / Maximo / CSV هش‌دار).
-2. **ماژول اختیاری O&M (فاز ۳.۵ / فعال‌سازی با Feature Flag در سطح پروژه):** افزودن لایه سبک و استاندارد **Operational CMMS** روی همان `asset_master` و `pm_task` شامل: `cmms_work_order` (WO اصلاحی/پیشگیرانه)، `cmms_failure_report` (کد خرابی ISO 14224)، `turnaround_package` (برنامه‌ریزی تعمیرات اساسی TAR متصل به همان موتور AWP/IWP) و `rbi_assessment` (ماتریس ریسک خوردگی API 580/581 متصل به `line` و `equipment`).
-
----
-
-## ۴. طراحی اسکیمای جدید PostgreSQL (میگریشن‌های `155` تا `166`)
-
-> تمام جداول جدید به‌صورت پیش‌فرض دارای `project_id UUID NOT NULL REFERENCES project(id)`, `ENABLE + FORCE ROW LEVEL SECURITY`, سیاست دوگانه `current_project_id()` (و در جداول قراردادی `current_contract_id()`), `WITH (security_invoker = true)` روی تمام ویوها، و تریگرهای `BEFORE UPDATE OR DELETE` برای جداول ممیزی هستند.
-
-### ۴.۱. میگریشن `155_security_rls_audit_hardening.sql` (فاز ۰ — اصلاح فوری)
-```sql
--- 1. رفع نقص FORCE RLS در میگریشن 106
-ALTER TABLE revision_carry_op FORCE ROW LEVEL SECURITY;
-ALTER TABLE revision_carry_map FORCE ROW LEVEL SECURITY;
-
--- 2. رفع search_path در تنها تابع SECURITY DEFINER (076)
-ALTER FUNCTION company_renamed() SET search_path = public, pg_temp;
-
--- 3. اسکوپ دوگانه RLS برای قرارداد (اختیاری در نشست؛ اجباری برای اعضای قراردادی)
-CREATE OR REPLACE FUNCTION current_contract_id() RETURNS uuid LANGUAGE sql STABLE AS $$
-  SELECT NULLIF(current_setting('app.contract_id', true), '')::uuid
-$$;
-
--- سیاست اضافی RESTRICTIVE روی جداول قراردادی (contract, pay_statement, contract_line,
--- contract_payment, contract_amendment, agent_proposal, report و ...)
--- وقتی app.contract_id ست شده باشد فقط همان قرارداد قابل مشاهده/ویرایش است:
--- CREATE POLICY contract_isolation ON pay_statement AS RESTRICTIVE
---   USING (current_contract_id() IS NULL OR contract_id = current_contract_id());
-
--- 4. سخت‌سازی ممیزی Append-Only روی جداول آسیب‌پذیر
-REVOKE UPDATE, DELETE, TRUNCATE ON extraction_edit, planning_identifier_audit FROM app_rw;
-REVOKE DELETE, TRUNCATE ON bom_allocation FROM app_rw;
--- افزودن تریگر prevent_mutation() روی extraction_edit و planning_identifier_audit
--- (و تفکیک وضعیت تایید حذف از request_change_log به جدول جانبی request_delete_vote
---  تا خود request_change_log کاملاً Append-Only شود)
-```
-
-### ۴.۲. میگریشن `156_megaproject_indexes_and_matviews.sql` (فاز ۰ — مقیاس ۵۰۰ هزار سرجوش)
-```sql
--- ایندکس‌های B-Tree مفقود برای جداول با کاردینالیتی بالا
-CREATE INDEX CONCURRENTLY IF NOT EXISTS weld_proj_spool_idx ON weld (project_id, spool_id);
-CREATE INDEX CONCURRENTLY IF NOT EXISTS weld_proj_line_idx ON weld (project_id, line_id);
-CREATE INDEX CONCURRENTLY IF NOT EXISTS weld_proj_doc_idx ON weld (project_id, document_id);
-CREATE INDEX CONCURRENTLY IF NOT EXISTS spool_proj_line_idx ON spool (project_id, line_id);
-CREATE INDEX CONCURRENTLY IF NOT EXISTS spool_proj_no_idx ON spool (project_id, spool_no);
-CREATE INDEX CONCURRENTLY IF NOT EXISTS weld_exec_proj_line_idx ON weld_execution (project_id, line_id);
-CREATE INDEX CONCURRENTLY IF NOT EXISTS weld_exec_proj_wps_idx ON weld_execution (project_id, wps_id);
-CREATE INDEX CONCURRENTLY IF NOT EXISTS ext_run_current_idx
-  ON extraction_run (project_id, document_id, (status = 'approved') DESC, created_at DESC)
-  WHERE engine_error IS NULL;
-
--- ایندکس‌های GIN برای فیلدهای JSONB پرتکرار
-CREATE INDEX CONCURRENTLY IF NOT EXISTS agent_prop_ev_gin ON agent_proposal USING GIN (evidence_json);
-CREATE INDEX CONCURRENTLY IF NOT EXISTS intake_item_attrs_gin ON intake_item USING GIN (attrs);
-CREATE INDEX CONCURRENTLY IF NOT EXISTS report_ver_content_gin ON report_version USING GIN (content);
-
--- بازنویسی reporting.fact_weld بدون LATERAL همبسته (استفاده از CTE با DISTINCT ON)
--- + Materialized Views با Refresh غیرمسدودکننده (REFRESH CONCURRENTLY) در Worker:
--- reporting.mv_fact_weld (UNIQUE INDEX روی project_id, weld_uid)
--- reporting.mv_spool_stage (UNIQUE INDEX روی project_id, spool_id)
--- reporting.mv_subsystem_readiness (UNIQUE INDEX روی project_id, subsystem_id)
--- به همراه ویوهای security_invoker = true روی آن‌ها برای حفظ RLS کامل!
-```
-
-### ۴.۳. میگریشن `157_async_outbox_and_jobs.sql` (فاز ۰ — صف کار بدون Redis)
-```sql
-CREATE TABLE domain_outbox (
-  id           BIGSERIAL PRIMARY KEY,
-  project_id   UUID NOT NULL REFERENCES project(id) ON DELETE CASCADE,
-  contract_id  UUID NULL,
-  event_type   TEXT NOT NULL,          -- 'po.forecast_slipped', 'mtc.rejected', 'iso.rev_approved', ...
-  entity_type  TEXT NOT NULL,
-  entity_id    UUID NOT NULL,
-  payload      JSONB NOT NULL DEFAULT '{}'::jsonb,
-  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-  processed_at TIMESTAMPTZ NULL
-);
-CREATE INDEX domain_outbox_pending_idx ON domain_outbox (created_at) WHERE processed_at IS NULL;
-
-CREATE TABLE job_queue (
-  id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  project_id     UUID NOT NULL REFERENCES project(id) ON DELETE CASCADE,
-  kind           TEXT NOT NULL,        -- 'iso_ocr', 'doc_ocr', 'dossier_pdfa', 'dag_recompute', 'agent_sweep', 'xlsx_export', 'matview_refresh'
-  dedupe_key     TEXT NULL,
-  priority       INT NOT NULL DEFAULT 50,
-  status         TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','running','done','failed','cancelled')),
-  payload        JSONB NOT NULL DEFAULT '{}'::jsonb,
-  result         JSONB NULL,
-  error_text     TEXT NULL,
-  attempts       INT NOT NULL DEFAULT 0,
-  max_attempts   INT NOT NULL DEFAULT 3,
-  run_after      TIMESTAMPTZ NOT NULL DEFAULT now(),
-  locked_by      TEXT NULL,
-  locked_at      TIMESTAMPTZ NULL,
-  created_by     UUID NULL REFERENCES app_user(id),
-  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
-  finished_at    TIMESTAMPTZ NULL
-);
-CREATE UNIQUE INDEX job_queue_dedupe_active_idx ON job_queue (project_id, kind, dedupe_key)
-  WHERE dedupe_key IS NOT NULL AND status IN ('queued','running');
-CREATE INDEX job_queue_poll_idx ON job_queue (priority DESC, run_after ASC) WHERE status = 'queued';
-```
-
-### ۴.۴. میگریشن `158_weld_heat_traceability_and_cfihos.sql` (فاز ۱ — تکمیل ستون فقرات)
-- افزودن ستون‌های ردیابی کامل شماره ذوب روی سرجوش و اتصال BOM:
-  - `weld_execution`: افزودن `lot_id_a UUID REFERENCES material_lot(id)`, `lot_id_b UUID REFERENCES material_lot(id)`, `heat_no_a TEXT`, `heat_no_b TEXT`, `consumable_lot_id UUID REFERENCES material_lot(id)`, `consumable_heat_no TEXT`, `wps_rev TEXT`.
-  - `material_lot`: افزودن `mtc_file_uri TEXT`, `mtc_sha256 TEXT`, `pmi_result TEXT`, `shelf_life_until DATE`.
-  - `bom_allocation`: افزودن `material_lot_id UUID NULL REFERENCES material_lot(id)` برای بستن حلقه BOM ↔ انبار.
-  - `cfihos_class`, `cfihos_property`, `asset_property_value` و تعمیم `asset_master` برای پوشش `equipment`, `instrumentation`, `electrical`, `piping_specialty`.
-
-### ۴.۵. میگریشن `159_awp_work_packages.sql` (فاز ۱ — AWP / CWP / IWP و ۷-گیت)
-```sql
-CREATE TABLE cwa (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  project_id UUID NOT NULL REFERENCES project(id) ON DELETE CASCADE,
-  code TEXT NOT NULL, name TEXT NOT NULL, unit_id UUID NULL REFERENCES unit(id),
-  UNIQUE (project_id, code)
-);
-
-CREATE TABLE cwp (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  project_id UUID NOT NULL REFERENCES project(id) ON DELETE CASCADE,
-  contract_id UUID NULL REFERENCES contract(id),
-  cwa_id UUID NOT NULL REFERENCES cwa(id),
-  subsystem_id UUID NULL REFERENCES subsystem(id),
-  discipline TEXT NOT NULL,
-  code TEXT NOT NULL, title TEXT NOT NULL,
-  planned_start DATE, planned_end DATE, budget_hours NUMERIC(12,2) DEFAULT 0,
-  UNIQUE (project_id, code)
-);
-
-CREATE TABLE iwp (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  project_id UUID NOT NULL REFERENCES project(id) ON DELETE CASCADE,
-  contract_id UUID NULL REFERENCES contract(id),
-  cwp_id UUID NOT NULL REFERENCES cwp(id) ON DELETE CASCADE,
-  wbs_activity_id UUID NULL REFERENCES wbs_activity(id),
-  subsystem_id UUID NULL REFERENCES subsystem(id),
-  code TEXT NOT NULL, title TEXT NOT NULL,
-  planned_hours NUMERIC(10,2) NOT NULL CHECK (planned_hours > 0 AND planned_hours <= 2000),
-  planned_start DATE, planned_end DATE,
-  foreman_user_id UUID NULL REFERENCES app_user(id),
-  status TEXT NOT NULL DEFAULT 'draft'
-    CHECK (status IN ('draft','constraint_check','ready','issued','in_progress','completed','closed')),
-  gates_snapshot JSONB NOT NULL DEFAULT '{}'::jsonb, -- خروجی قطعی 7-Gate با تاریخ ارزیابی
-  released_by UUID NULL REFERENCES app_user(id),
-  released_at TIMESTAMPTZ NULL,
-  UNIQUE (project_id, code)
-);
-
-CREATE TABLE iwp_item (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  project_id UUID NOT NULL REFERENCES project(id) ON DELETE CASCADE,
-  iwp_id UUID NOT NULL REFERENCES iwp(id) ON DELETE CASCADE,
-  entity_type TEXT NOT NULL CHECK (entity_type IN ('spool','tag','cable','instrument','foundation','structure','coating_item')),
-  entity_id UUID NOT NULL,
-  UNIQUE (project_id, entity_type, entity_id)
-);
-
-CREATE TABLE iwp_constraint (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  project_id UUID NOT NULL REFERENCES project(id) ON DELETE CASCADE,
-  iwp_id UUID NOT NULL REFERENCES iwp(id) ON DELETE CASCADE,
-  gate_no SMALLINT NOT NULL CHECK (gate_no BETWEEN 1 AND 7),
-  constraint_code TEXT NOT NULL,
-  status TEXT NOT NULL CHECK (status IN ('open','cleared','waived')),
-  owner_user_id UUID NULL REFERENCES app_user(id),
-  due_on DATE NULL,
-  detail JSONB NOT NULL DEFAULT '{}'::jsonb,
-  cleared_at TIMESTAMPTZ NULL
-);
-```
-
-### ۴.۶. میگریشن `160_unified_dependency_dag_and_cpm.sql` (فاز ۱ — DAG و Blast Radius تا RFSU)
-```sql
-CREATE TABLE dep_node (
-  id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  project_id   UUID NOT NULL REFERENCES project(id) ON DELETE CASCADE,
-  node_type    TEXT NOT NULL CHECK (node_type IN (
-    'vendor','po_line','shipment','material_lot','mdr_doc','tq','ncr','punch',
-    'spool','tag','cable','instrument','iwp','wbs_activity','test_package','mc','rfc','rfsu'
-  )),
-  entity_id    UUID NOT NULL,
-  label        TEXT NOT NULL,
-  subsystem_id UUID NULL REFERENCES subsystem(id),
-  es_date      DATE NULL, ef_date DATE NULL,
-  ls_date      DATE NULL, lf_date DATE NULL,
-  total_float_days INT NULL,
-  free_float_days  INT NULL,
-  is_critical  BOOLEAN NOT NULL DEFAULT false,
-  computed_at  TIMESTAMPTZ NULL,
-  UNIQUE (project_id, node_type, entity_id)
-);
-
-CREATE TABLE dep_edge (
-  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  project_id  UUID NOT NULL REFERENCES project(id) ON DELETE CASCADE,
-  from_node   UUID NOT NULL REFERENCES dep_node(id) ON DELETE CASCADE,
-  to_node     UUID NOT NULL REFERENCES dep_node(id) ON DELETE CASCADE,
-  edge_type   TEXT NOT NULL CHECK (edge_type IN ('FS','SS','FF','SF','supplies','blocks','certifies','revises')),
-  lag_days    INT NOT NULL DEFAULT 0,
-  source_ref  TEXT NULL,
-  UNIQUE (project_id, from_node, to_node, edge_type)
-);
-
-CREATE TABLE blast_radius_run (
-  id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  project_id   UUID NOT NULL REFERENCES project(id) ON DELETE CASCADE,
-  trigger_node UUID NOT NULL REFERENCES dep_node(id),
-  delay_days   INT NOT NULL,
-  is_what_if   BOOLEAN NOT NULL DEFAULT false,
-  impact_kind  TEXT NOT NULL CHECK (impact_kind IN ('none','float_erosion','critical_breach')),
-  rfsu_slip_days INT NOT NULL DEFAULT 0,
-  affected_subsystems JSONB NOT NULL DEFAULT '[]'::jsonb,
-  swap_candidates     JSONB NOT NULL DEFAULT '[]'::jsonb,
-  created_by   UUID NULL REFERENCES app_user(id),
-  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-```
-
-### ۴.۷. میگریشن‌های `161` تا `166` (فازهای ۲ و ۳)
-- `161_pre_epc_tendering_pq_avl.sql`: جداول `pq_template`, `pq_evaluation`, `avl_entry` (وضعیت وندور به تفکیک کلاس MESC/تجهیز + تاریخ انقضا و قفل صدور PO)، `service_tender` (ITB لایسنسور/طراح FEED/پیمانکار EPC)، `tender_criterion`, `service_bid`, `service_bid_line`, `tender_clarification`, `exchange_rate_table`, `contract_bond` (ضمانت‌نامه‌های بانکی) و `contract_claim` (ادعاهای قراردادی EOT/Prolongation).
-- `162_expediting_tpi_and_preservation.sql`: `po_milestone` (KOM/RawMat/Fab/Coat/FAT/ExWorks/BL/Customs)، `tpi_callout` متصل به `inspection_request`، `preservation_plan`, `preservation_record` (برنامه دوره‌ای حفاظت تجهیزات تا راه‌اندازی)، `loto_certificate`, `loto_point` و `tie_in_package`.
-- `163_digital_attestation_and_dossier.sql`: `digital_attestation` (Append-Only با `payload_hash`, `signature_alg`, `signature_b64`, `tsa_token`, `verification_code`, `otp_verified_at`), `dossier_package`, `dossier_section` و `user_delegation` (تفویض اختیار خودخدمت OOO).
-- `164_cmms_operations_optional.sql` (اختیاری/Feature-Flagged): `cmms_work_order`, `cmms_failure_report`, `turnaround_event`, `rbi_assessment`.
+### ستون ۲: کوتاه‌تر شدن زمان انجام کارها و حذف گلوگاه (Velocity)
+1. **Smart Work Front (`AWP / CWA / CWP / IWP`) با ماتریس ۷-گیت:**
+   - هسته دیتابیس (`158_awp_work_packages.sql`)، موتور قطعی (`lib/awp/gates.mjs`) و UI (`/workfront`) ساخته شده‌اند.
+   - **تکمیل معماری برای مگاپروژه:**
+     - ارزیابی خودکار ۷ گیت (`Engineering/IFC`، `Material 100% Reserved & Released`، `Physical Predecessor`، `QA/QC ITP/WQT/WPS`، `HSE/e-PTW/LOTO/SIMOPS`، `Crew/Resources`، `Contract/WO`) از طریق رویدادهای `domain_outbox` در Worker (`awp_evaluate`) تا وضعیت هر IWP به‌صورت لحظه‌ای به‌روز بماند.
+     - محاسبه و نمایش KPI **موجودی کار بدون مانع (Constraint-Free Backlog ≥ 3 Weeks)** به‌تفکیک دیسیپلین، پیمانکار و CWA، با هشدار خودکار وقتی موجودی کار هر اکیپ زیر ۲۱ روز برسد.
+2. **ردیابی SLA کارتابل (`Desk`) و تفویض اختیار/جانشین (`user_delegation`):**
+   - اتصال جدول `user_delegation` (`163`) به `lib/reports/workflow.mjs` و `lib/db/repos/desk.mjs` تا هنگام مرخصی (`OOO`) هر تاییدکننده، کارتابل بدون توقف به جانشین مجاز با ثبت صریح `on_behalf_of` منتقل شود.
+   - نمایش شاخص `Approval Bottleneck Velocity` (میانه و صدک ۹۰ زمان توقف در هر مرحله/گروه) در داشبورد مدیریت.
+3. **خروج پردازش‌های سنگین از HTTP به صف PostgreSQL (`tools/worker.mjs`):**
+   - جداسازی کامل استخر اتصال وب (`DATABASE_POOL_MAX=25` از طریق PgBouncer) از Worker (`DATABASE_POOL_MAX=10` مستقیم به PG16).
+   - انتقال پردازش‌های سنگین: `ocr_batch`، `matview_refresh`، `dag_recompute`، `awp_evaluate`، `dossier_pdfa`، `cmms_sync`، `agent_sweep`.
 
 ---
 
-## ۵. قراردادهای کلیدی API جدید
+### ستون ۳: هوشمندسازی پیش‌بینانه و قطعی (Deterministic + Predictive Intelligence)
+1. **گراف واحد وابستگی‌ها (`Unified Dependency DAG`):**
+   - جدول‌های `dep_node` و `dep_edge` (`159`) تمام گره‌ها را از `PO / Heat No / Doc Rev / VDRL` تا `Spool / Weld / IWP / Test Pack / Subsystem MC / RFC / RFSU` در یک گراف واحد پیوند می‌دهند.
+   - **تکمیل کلیدی:** افزودن گره‌های `vdrl_item` و `preservation_plan` به `lib/intelligence/dag-builder.mjs` و ساخت رابط کاربری تعاملی در مسیر جدید `/intelligence` (متصل به `/api/intelligence`).
+2. **موتور قطعی `Blast Radius → RFSU` و شبیه‌ساز `What-If`:**
+   - موتور CPM (`lib/intelligence/cpm.mjs`) و `lib/intelligence/blast-radius.mjs` با تفکیک دقیق:
+     - **Float Erosion (مصرف شناوری بدون تغییر تاریخ RFSU):** `delay <= TotalFloat`
+     - **Critical Path Breach (شکست مسیر بحرانی و جابه‌جایی قطعی RFSU):** `delay > TotalFloat`
+   - رابط کاربری شبیه‌ساز `What-If`: کاربر تاخیر فرضی (مثلاً «تاخیر ۱۴ روزه PO-1042» یا «فراخوان Heat No H-8821») را وارد می‌کند و بدون تغییر داده تولید، فهرست IWPها، Test Packها، MCها و روزهای تاخیر RFSU را فوراً می‌بیند.
+3. **الگوریتم `Smart Material Reservation Swap`:**
+   - پیاده‌شده در `lib/intelligence/material-swap.mjs`: یافتن اقلام رزروشده با کد `MESC` و سایز/متریال یکسان روی زیرسیستم‌های با `TotalFloat` بالا (`>= 15 روز`) و پیشنهاد جابه‌جایی اتمی رزرو به زیرسیستم روی مسیر بحرانی (`TotalFloat <= 3 روز`) با تأیید انسانی (HITL).
+4. **پیش‌بینی تأخیرهای خاموش + خلاصه‌ساز مدیریتی (Control Tower Brief):**
+   - **شاخص‌های قطعی (بدون LLM):**
+     - `Vendor Slip Score`: میانگین وزنی تاخیر مایلستون‌های `po_milestone` هر وندور.
+     - `Approval Bottleneck Velocity`: نرخ تجمع و دیرکرد امضا در هر گروه گردش کار.
+     - `Welder/NDT Repair Rate Drift`: روند صعودی نرخ ریپیر هر جوشکار (روند ۵٪→۱۰٪ قبل از نقض سقف B31.3).
+   - **لایه خلاصه‌ساز LLM (فقط روی خروجی تاییدشده موتور):** ایجنت `WorkfrontDailySynthesizer` صرفاً JSON خروجی قطعی موتور را دریافت کرده و خلاصه اجرایی روزانه فارسی/انگلیسی (Control Tower Brief) تولید می‌کند — هیچ محاسبه مهندسی به LLM سپرده نمی‌شود.
 
-| مسیر API | متد | شرح و گاردها |
+---
+
+### ستون ۴: تبدیل همه اسناد به داده دیجیتال ساختاریافته (Document-to-Data / Tag-Centric)
+1. **ستون فقرات یکپارچه `Tag-Centric / CFIHOS 1.5`:**
+   - هر مدرک (ایزومتریک، P&ID، دیتاشیت، MTC، گزارش NDT، مدارک وندور VDRL، پیشنهاد فنی مناقصه) به `tag_id` / `line_id` / `mesc_code` / `heat_no` متصل است (`161`).
+2. **پایپ‌لاین واحد استخراج برای کل اسناد پروژه:**
+   - فاز اول (استخراج خام): Native Parser (`PCF/IDF`، `DEXPI`، `P6 .xer`، `MS Project XML`، `Excel`) در اولویت اول، و برای PDFهای اسکن‌شده پایپ‌لاین OCR/VLM از طریق `job_queue` (`ocr_batch`).
+   - فاز دوم (اعتبارسنجی قطعی): موتورهای قواعد مهندسی، بررسی یکتایی، واحدها و سازگاری با کلاس خط/تجهیز.
+   - فاز سوم (صف بازبینی ریسک‌محور + `edit-hotspots`): تعمیم `review-queue` و `edit-hotspots` از ایزومتریک به MTC، گزارش NDT و جداول TBE مناقصه.
+
+---
+
+## ۳. طراحی میگریشن‌های تکمیلی PostgreSQL (`166` تا `169`)
+
+> تمام جداول جدید ملزم به `ENABLE + FORCE ROW LEVEL SECURITY`، سیاست `project_isolation` (و عنداللزوم `RESTRICTIVE contract_isolation`)، `GRANT TO app_rw / app_report` و ویوهای `security_invoker = true` هستند.
+
+### میگریشن `166_rls_and_partitioning_readiness.sql` (تثبیت امنیت و مقیاس ۵۰۰k سرجوش)
+```sql
+-- 1. تکمیل سیاست RESTRICTIVE قراردادی روی report_recovery (میگریشن 165)
+CREATE POLICY contract_isolation ON report_recovery AS RESTRICTIVE
+  USING (contract_id IS NULL OR current_contract_id() IS NULL OR contract_id = current_contract_id())
+  WITH CHECK (contract_id IS NULL OR current_contract_id() IS NULL OR contract_id = current_contract_id());
+
+-- 2. ایندکس‌های ترکیبی تکمیلی برای مقیاس ۵۰۰ هزار سرجوش و ۴۰ هزار ایزومتریک
+CREATE INDEX IF NOT EXISTS weld_proj_line_uid_idx ON weld (project_id, line_id, weld_uid);
+CREATE INDEX IF NOT EXISTS ndt_proj_uid_cycle_idx ON ndt_record (project_id, weld_uid, method, repair_cycle DESC);
+CREATE INDEX IF NOT EXISTS outbox_pending_idx ON domain_outbox (status, created_at) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS job_queue_claim_idx ON job_queue (status, priority, run_after) WHERE status IN ('queued', 'retry');
+CREATE INDEX IF NOT EXISTS event_proj_sec_time_idx ON workflow_event (project_id, section, at DESC);
+```
+> **استراتژی Partitioning در مگاپروژه (PG16):** برای پروژه با بیش از ۵۰۰k سرجوش یا چند پروژه هم‌زمان، جداول `weld`، `ndt_record`، `workflow_event` و `domain_outbox` با پارتیشن‌بندی `HASH (project_id)` (۱۶ پارتیشن) یا `RANGE (created_at)` (ماهانه برای `workflow_event` و `domain_outbox`) به‌صورت آنلاین در بازه Maintenance پیاده‌سازی می‌شوند تا `VACUUM` و `EXPLAIN ANALYZE` زیر ۱۵ میلی‌ثانیه بمانند.
+
+### میگریشن `167_dossier_pdfa_and_public_verify.sql` (لایه بدون کاغذ حقوقی)
+```sql
+ALTER TABLE dossier_package
+  ADD COLUMN IF NOT EXISTS pdfa_storage_uri text NULL,
+  ADD COLUMN IF NOT EXISTS pdfa_sha256      text NULL,
+  ADD COLUMN IF NOT EXISTS pdfa_byte_size   bigint NULL,
+  ADD COLUMN IF NOT EXISTS pdfa_generated_at timestamptz NULL;
+
+-- جدول توکن عمومی راستی‌آزمایی QR (بدون افشای داده‌های داخلی پروژه)
+CREATE TABLE IF NOT EXISTS public_attestation_index (
+  verification_code text PRIMARY KEY,
+  project_code      text NOT NULL,
+  entity_type       text NOT NULL,
+  document_label    text NOT NULL,
+  payload_sha256    text NOT NULL,
+  signature_b64     text NOT NULL,
+  public_key_fp     text NOT NULL,
+  signer_name       text NOT NULL,
+  on_behalf_of_name text NULL,
+  attested_at       timestamptz NOT NULL,
+  status            text NOT NULL DEFAULT 'valid' CHECK (status IN ('valid', 'superseded', 'revoked'))
+);
+-- این جدول فاقد اطلاعات محرمانه تجاری است و برای مسیر عمومی /api/verify/public/[code] خوانده می‌شود.
+GRANT SELECT, INSERT, UPDATE ON TABLE public_attestation_index TO app_rw;
+GRANT SELECT ON TABLE public_attestation_index TO app_report;
+```
+
+### میگریشن `168_vdrl_po_gate_and_unified_intake.sql` (تکمیل زنجیره VDRL و Document-to-Data)
+```sql
+CREATE TABLE IF NOT EXISTS vdrl_requirement (
+  id                uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  project_id        uuid NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+  po_id             uuid NOT NULL REFERENCES purchase_order(id) ON DELETE CASCADE,
+  vdrl_code         text NOT NULL,
+  title             text NOT NULL,
+  required_for      text NOT NULL CHECK (required_for IN ('manufacturing', 'fat', 'shipment', 'mc')),
+  document_id       uuid NULL REFERENCES document(id) ON DELETE SET NULL,
+  due_on            date NULL,
+  status            text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'submitted', 'approved', 'rejected')),
+  created_at        timestamptz NOT NULL DEFAULT now()
+);
+-- ENABLE + FORCE RLS + project_isolation + GRANT TO app_rw / app_report
+
+CREATE TABLE IF NOT EXISTS unified_extraction_task (
+  id                uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  project_id        uuid NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+  doc_kind          text NOT NULL CHECK (doc_kind IN ('isometric', 'pid', 'datasheet', 'mtc', 'ndt_report', 'vendor_bid', 'vdrl')),
+  document_id       uuid NULL REFERENCES document(id) ON DELETE SET NULL,
+  storage_uri       text NOT NULL,
+  status            text NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'extracting', 'needs_review', 'approved', 'rejected')),
+  risk_score        numeric(5,2) NOT NULL DEFAULT 0,
+  extracted_json    jsonb NOT NULL DEFAULT '{}'::jsonb,
+  reviewed_json     jsonb NULL,
+  edit_hotspots     jsonb NOT NULL DEFAULT '[]'::jsonb,
+  reviewed_by       uuid NULL REFERENCES app_user(id) ON DELETE SET NULL,
+  created_at        timestamptz NOT NULL DEFAULT now()
+);
+-- ENABLE + FORCE RLS + project_isolation + GRANT TO app_rw / app_report
+```
+
+### میگریشن `169_dcs_historian_tag_map.sql` (تکمیل فاز ۷: پل بهره‌برداری و تله‌متری)
+```sql
+CREATE TABLE IF NOT EXISTS dcs_tag_mapping (
+  id                uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  project_id        uuid NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+  tag_id            uuid NOT NULL REFERENCES tag(id) ON DELETE CASCADE,
+  dcs_point_id      text NOT NULL,
+  historian_tag     text NULL,
+  engineering_unit  text NULL,
+  range_low         numeric NULL,
+  range_high        numeric NULL,
+  alarm_hi          numeric NULL,
+  alarm_hihi        numeric NULL,
+  opc_node_id       text NULL,
+  verified_at       timestamptz NULL,
+  UNIQUE (project_id, dcs_point_id)
+);
+-- ENABLE + FORCE RLS + project_isolation + GRANT TO app_rw / app_report
+```
+
+---
+
+## ۴. قراردادهای API جدید / تکمیلی
+
+| مسیر API | متد | کاربرد |
 |---|---|---|
-| `/api/jobs` و `/api/jobs/[id]` | `GET / POST` | مشاهده وضعیت صف کارهای غیرهم‌زمان (OCR، PDF/A Dossier، `.xer`، Excel سنگین) و لغو/تلاش مجدد |
-| `/api/awp` و `/api/awp/iwp/[id]/evaluate` | `GET / POST` | مدیریت CWA/CWP/IWP، ارزیابی قطعی ۷-گیت، آزادسازی IWP و گزارش KPI «۳ هفته کار بدون مانع» |
-| `/api/intelligence/dag` | `GET / POST` | بازمحاسبه CPM/DAG و نمایش گراف وابستگی از PO/Doc تا RFSU |
-| `/api/intelligence/blast-radius` و `/api/intelligence/what-if` | `POST` | محاسبه قطعی `Float Erosion` vs `Critical Path Breach` و شبیه‌سازی What-If بدون تغییر داده |
-| `/api/intelligence/material-swap` | `GET / POST` | یافتن کاندیداهای `Smart Material Reservation Swap` و ثبت `agent_proposal` برای تایید HITL |
-| `/api/tenders/services` و `/api/avl` | `GET / POST` | PQ، AVL با قفل صدور PO، مناقصه لایسنسور/طراح/پیمانکار EPC با TBE/CBE وزنی و تسعیر ارز |
-| `/api/eps/xer` | `POST / GET` | ایمپورت و اکسپورت فایل استاندارد Primavera P6 `.xer` |
-| `/api/piping/pcf` و `/api/pid/dexpi` و `/api/pid/publish` | `POST` | ایمپورت بومی PCF/IDF و DEXPI + انتشار کنترل‌شده P&ID تأییدشده به رجیستر `tag/line/instrument` |
-| `/api/dossier` و `/api/dossier/[id]/download` | `GET / POST` | صف تولید کتابچه نهایی PDF/A-2b به تفکیک ساب‌سیستم و دانلود از MinIO |
-| `/api/verify/[code]` | `GET` | استعلام اصالت QR (وضعیت امضا، هش نسخه، منسوخ‌شدن یا اعتبار فعلی) |
+| `/api/verify/public/[code]` | `GET` | راستی‌آزمایی عمومی QR امضای Ed25519 (بدون نیاز به نشست، با Rate-Limit) |
+| `/api/dossier` | `POST` (`kind=compile_pdfa`) | ثبت کار غیرهم‌زمان تولید PDF/A-2b کتابچه نهایی کیفیت در `job_queue` و دریافت فایل نهایی |
+| `/api/intelligence` | `GET` / `POST` | دریافت گراف DAG، اجرای What-If (`blast_radius`)، پیشنهاد و اعمال `material_swap` و شاخص‌های تاخیر خاموش (متصل به صفحه جدید `/intelligence`) |
+| `/api/vdrl` | `GET` / `POST` | مدیریت تعهدات مدارک وندور متصل به PO و گیت آزادسازی FAT/Shipment |
+| `/api/intake/unified` | `GET` / `POST` | صف یکپارچه استخراج و بازبینی ریسک‌محور برای MTC، گزارش NDT و پیشنهادهای فنی مناقصه |
+| `/api/jobs` | `GET` / `POST` | پایش صف کارها، Retry کارهای ناموفق و مشاهده وضعیت Worker در `/admin` |
 
 ---
 
-## ۶. معماری استقرار On-Premise و استراتژی جداسازی کامل PGlite از Production
+## ۵. معماری استقرار On-Premise و استراتژی جداسازی کامل PGlite از Production
 
-### استراتژی جداسازی PGlite از Production (قانون سخت)
-1. **Production = PostgreSQL 16 اجباری:** در `lib/server/db.mjs` هرگاه `NODE_ENV === "production"` و `ALLOW_PGLITE_IN_PROD !== "1"` باشد، نبود `DATABASE_URL` باعث **توقف فوری استارتاپ (Fail-Fast)** می‌شود تا هرگز سرور تولید ناخواسته روی PGlite تک‌نخی بالا نیاید.
-2. **PGlite صرفاً برای تست واحد سریع (`npm run db:test`) و دمو/توسعه محلی** باقی می‌ماند؛ به‌موازات آن در CI یک Job اجباری تمام سوئیت‌های کلیدی را روی `postgres:16` واقعی اجرا می‌کند.
-3. **قفل میگریشن امن:** در `lib/db/migrate.mjs` پیش از اجرای میگریشن، `pg_advisory_lock(hashtext('epc_db_migrate'))` گرفته می‌شود و در پروداکشن `DB_AUTO_MIGRATE=off` بوده و میگریشن به‌صورت گام صریح پیش از استارت کانتینرها (`npm run db:migrate`) اجرا می‌شود.
-4. **پشتیبان‌گیری بدون قطعی (Zero-Downtime Backup):** استفاده از `pg_dump --format=custom --snapshot` + WAL Archiving (`pgBackRest`) بدون هیچ نیازی به خاموش کردن سرویس (حذف کامل `offline()` از چرخه تولید).
+### توپولوژی استقرار On-Premise
+فایل [deploy/docker/docker-compose.prod.yml](file:///home/agydev/workspaces/github/epc/deploy/docker/docker-compose.prod.yml) پایه آماده دارد (PostgreSQL 16 + PgBouncer + MinIO + Migrate + Stateless App + Worker). برای سرور لینوکس فعلی (بدون نیاز به بازسازی سرور) نیز دو سرویس هم‌زمان تعریف می‌شود:
+1. **`epc-live.service` (Stateless Next.js):** متصل به `DATABASE_URL=postgres://epc_app:...@127.0.0.1:6432/epc` (PgBouncer)، `DB_AUTO_MIGRATE=off`، `ALLOW_PGLITE_IN_PROD` **حذف‌شده**.
+2. **`epc-live-worker.service` (`tools/worker.mjs`):** سرویس systemd مستقل متصل مستقیم به PostgreSQL 16 (`127.0.0.1:5432`) با `Restart=always` جهت اجرای مداوم Outbox، MatView Refresh، DAG/AWP Recompute، تولید PDF/A-2b و ایجنت‌ها.
 
-### طرح استقرار On-Premise (`deploy/docker/docker-compose.prod.yml`)
-| سرویس | نقش و تنظیمات کلیدی |
-|---|---|
-| `caddy` | TLS داخلی/عمومی، فشرده‌سازی، هدرهای امنیتی، پروکسی به `app` و محدودیت سایز آپلود |
-| `app` (۲+ اینستنس) | Next.js 15 Stateless (`DB_AUTO_MIGRATE=off`, `STORAGE_DRIVER=s3`, اتصال از طریق `pgbouncer`) — بدون اجرای OCR/PDF/XLSX سنگین |
-| `worker` (۲+ اینستنس) | کارگر صف `job_queue` و `domain_outbox` (محدودیت هم‌زمانی جداگانه برای OCR پایتون، PDF/A Chromium/Ghostscript، CPM/DAG و ایجنت‌ها) |
-| `postgres` | PostgreSQL 16 (`shared_buffers=25% RAM`, `max_connections=200`, RLS با نقش `app_rw` غیراَبَرکاربر، بک‌آپ آنلاین PITR) |
-| `pgbouncer` | Transaction/Session Pooling امن (حالت `session` برای `SET LOCAL`/RLS یا بازنویسی `withProject` به تراکنش با `SET LOCAL` برای حالت `transaction` با تحمل ۵۰۰+ کاربر هم‌زمان) |
-| `minio` | ذخیره‌سازی S3-compatible On-Premise با Object Lock (WORM) برای نقشه‌ها، MTCها، عکس‌های پانچ و کتابچه‌های PDF/A |
-| `vllm` (اختیاری GPU) | مدل بینایی/زبانی کاملاً داخلی (Air-Gapped) بدون خروج حتی یک پیکسل از شبکه پتروشیمی |
+### برنامه مهاجرت بدون افت داده از PGlite به PostgreSQL 16 (Zero-Data-Loss Cutover)
+1. **پیش‌نیاز:** تهیه نسخه پشتیبان کامل از `/var/lib/epc-live/db` و ساخت دیتابیس `epc_prod` روی `postgresql@16-main.service` با نقش‌های کم‌دسترس `epc_owner` (میگریشن)، `app_rw` (اپلیکیشن) و `app_report` (گزارش‌دهی).
+2. **اجرای میگریشن‌ها:** `DATABASE_URL=postgres://epc_owner:...@127.0.0.1:5432/epc_prod npm run db:migrate` (اعمال هر ۱۶۵+ میگریشن با `pg_advisory_lock`).
+3. **ابزار انتقال داده (`tools/migrate-pglite-to-pg.mjs`):** توقف موقت `epc-live.service` (۵ دقیقه)، استخراج ردیف‌های جداول فعال از PGlite به ترتیب توپولوژیک کلیدهای خارجی (`pg_dump` منطقی JSON/COPY)، درج در `epc_prod` با `session_replication_role = replica` و تطبیق تعداد ردیف (`COUNT(*)`) و SHA-256 برای هر جدول.
+4. **سوئیچ نهایی:** تنظیم `DATABASE_URL` و حذف `ALLOW_PGLITE_IN_PROD=1` در `/etc/epc-live/runtime.env`، فعال‌سازی `epc-live-worker.service` و ری‌استارت `epc-live.service`.
+5. **مرز قطعی PGlite:** از آن لحظه، `PGlite` **منحصراً** برای اجرای سریع تست‌های CI/توسعه محلی (`db/test/*.mjs`) استفاده می‌شود و در محیط Production اجرای PGlite توسط `assertProductionDatabaseConfig()` مسدود می‌ماند.

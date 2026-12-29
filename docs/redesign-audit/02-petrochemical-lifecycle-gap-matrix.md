@@ -1,119 +1,101 @@
-# گزارش ۲: ماتریس تحلیل شکاف ۷ فاز چرخه عمر ساخت پتروشیمی (End-to-End Gap Matrix)
+# ۰۲ — ماتریس تحلیل شکاف کل چرخه عمر ساخت پتروشیمی (۷ فاز End-to-End)
 
-> **وضعیت‌دهی مبتنی بر کد واقعی:**
-> - **ساخته‌شده و متصل**: جداول DB، موتور قطعی دامنه، API، UI و تست واحد واقعی دارد و به سایر ماژول‌ها وصل است.
-> - **ناقص یا جزیره‌ای**: بخشی از قابلیت پیاده‌سازی شده اما حلقهٔ اتصال به چرخه کامل قطع است یا الزامات کلیدی مگاپروژه پتروشیمی را پوشش نمی‌دهد.
-> - **موجود نیست**: در کدبیس فعلی هیچ پیاده‌سازی واقعی وجود ندارد.
-
----
-
-## خلاصه اجرایی امتیاز بلوغ ۷ فاز پتروشیمی
-
-| فاز چرخه عمر | وضعیت کلی | برآورد پوشش واقعی | مهم‌ترین نقطه قوت فعلی | مهم‌ترین شکاف بحرانی |
-|---|---|---|---|---|
-| **۱. انتخاب طراح و مهندسی پایه (Pre-EPC & FEED)** | ناقص یا جزیره‌ای | **~۳۵٪** | کنترل مدارک MDR/CRS و پرتال طراح | نبود کامل PQ امتیازدار و مناقصه لایسنسور/طراح (ITB/TBE/CBE)؛ گسستگی P&ID وب از رجیسترها |
-| **۲. خرید، تدارکات و انبار (Procurement & Warehouse)** | ناقص یا جزیره‌ای | **~۶۰٪** | کاتالوگ MESC، قرنطینه MIR/MTC متصل به ITP، رزرو اسپول و VDRL/VDT | نبود AVL واقعی، نبود مایلستون‌های Expediting/گمرک، گسستگی FAT از ITP، و **قطع ردیابی Heat No پیش از سرجوش** |
-| **۳. انتخاب پیمانکار EPC، قرارداد و کنترل پروژه** | ناقص یا جزیره‌ای | **~۵۵٪** | EPS/WBS/PMS، قرارداد/صورت‌وضعیت/تغییرات VO، EVM و تقویم کاری | نبود مناقصه پیمانکار EPC، **نبود Primavera P6 `.xer`**، **نبود موتور CPM/Total Float محاسباتی**، نبود Claims/EOT و تضامین بانکی |
-| **۴. مهندسی تفصیلی و Document-to-Data** | ناقص یا جزیره‌ای | **~۵۵٪** | موتور قطعی پایپینگ + Revision Delta + خواننده بدون مدل + سبک نقشه | **نبود ایمپورت Native مهندسی (`PCF/IDF/DEXPI`)**، خواندن نقشه ۶ رشته در وضعیت `planned`، خامی ماژول SLD |
-| **۵. ساخت، نصب، کیفیت، ایمنی و میدانی** | ساخته‌شده (با شکاف AWP) | **~۷۸٪** | ASME IX WQT، B31.3 Progressive NDT، ITP H/W/R/S، e-PTW/JSA/SIMOPS، PWA آفلاین | **Workfront فقط ۲ گیت از ۷ گیت AWP (بدون CWP/IWP)**؛ نبود LOTO کامل و نبود ثبت آفلاین جوش/NDT/PTW |
-| **۶. پیش‌راه‌اندازی و راه‌اندازی (Pre-Comm & Comm)** | ساخته‌شده و متصل | **~۷۵٪** | Test Pack B31.3، Loop Check و دروازه‌های سخت MC → RFC → RFSU → Performance | **نبود Preservation Schedules**، نبود Tie-in Package/Shutdown و نبود ITRهای اندازه‌گیری ساختاریافته |
-| **۷. تحویل به بهره‌برداری و تعمیرات (Handover & O&M)** | ناقص یا جزیره‌ای | **~۵۰٪** | ISO 14224 Asset Master، دیتاشیت طراحی، PM Plan، SPIR و DCS Tag | **نبود Automated Final QC Dossier (PDF/A + QR)**، نبود بسته CFIHOS و نبود اجرای CMMS (WO/TAR/RBI) |
+- **کامیت مرجع:** `3f96c92` (`master`, `2026-12-29`)
+- **معیار طبقه‌بندی وضعیت:**
+  - `ساخته‌شده و متصل`: دیتابیس + موتور قطعی + API + رابط کاربری + تست خودکار هر پنج لایه کامل و به هم متصل هستند.
+  - `ناقص یا جزیره‌ای`: بخشی از چرخه در کد/DB/API ساخته شده، ولی یا رابط کاربری ندارد (`UI_REFS=0`)، یا به گیت بعدی متصل نیست، یا پوشش مقیاس/استاندارد کامل نیست.
+  - `موجود نیست`: قابلیت هنوز در کد پیاده‌سازی نشده است.
 
 ---
 
-## فاز ۱: انتخاب طراح و مهندسی پایه (Pre-EPC & FEED)
+## جدول جامع ممیزی زنجیره ۷گانه ساخت پتروشیمی
 
-| زیرقابلیت | وضعیت | فایل‌ها، جداول و میگریشن‌های واقعی | شکاف دقیق فنی و عملیاتی |
+### فاز ۱: انتخاب طراح و مهندسی پایه (Pre-EPC & FEED)
+
+| زیرقابلیت | وضعیت فعلی | مدارک واقعی در کد (فایل / جدول / میگریشن) | شکاف دقیق باقی‌مانده |
 |---|---|---|---|
-| ثبت شرکت‌ها، ذی‌نفعان، ارزها و بودجه | **ساخته‌شده و متصل** | `lib/db/repos/org.mjs`, `app/organization/page.jsx`, `/api/org`; جداول `company`, `company_logo`, `project_stakeholder`, `project_currency`, `project_budget` (`067`, `076`) | پوشش کامل سطح سازمان؛ فاقد ساختار Holding/Consortium برای پیمانکاران مشارکتی (JV). |
-| ارزیابی صلاحیت (PQ) طراح / لایسنسور / پیمانکار | **ناقص یا جزیره‌ای** | `lib/db/repos/contractors.mjs` (`prequalifiedOn`, `prequalifiedUntil`, `lapsedWithWork`), جدول `contractor`, ویو `reporting.dim_contractor` (`009`) | صرفاً ۲ تاریخ انقضا ذخیره می‌شود؛ فاقد پرسشنامه ارزیابی فنی/مالی/HSE، امتیازدهی وزنی، کمیته PQ، فهرست کوتاه (Shortlist) و مدارک پیوست صلاحیت. |
-| مناقصه لایسنسور و طراح FEED (ITB / TBE / CBE / Award) | **موجود نیست** | — (`lib/db/repos/tender.mjs` فقط برای MR کالا/تجهیز است و خطای `item_id`/`tag_id` می‌دهد) | نبود بسته ITB خدمات مهندسی، مقایسه وزنی TBE/CBE (در `lib/procurement/tender.mjs` صراحتاً «No weighted scoring» و بدون تسعیر ارز)، مدیریت PDP، لایسنس و Process Guarantees. |
-| کنترل مدارک FEED (MDR، رویژن، ترانسمیتال، CRS) | **ساخته‌شده و متصل** | `lib/db/repos/doc-control.mjs`, `lib/db/repos/incoming.mjs`, `lib/db/repos/intake.mjs`, `app/documents/*`; جداول `mdr_document`, `mdr_revision`, `transmittal`, `doc_review`, `doc_comment`, `intake_*` (`026`, `041`, `063`–`066`) | `mdr_document` فاقد فاز مدرک (`Basic/FEED` vs `Detail`)، وزن پیشرفت مدرک (برای S-Curve مهندسی) و Stage-Gateهای FEED (HAZOP، SIL، 3D Model Review 30/60/90%، H&MB). |
-| پرتال طراح (Designer Portal) | **ساخته‌شده و متصل** | `app/documents/designer/page.jsx`, `app/api/doc-control/designer/route.js`, `lib/db/repos/incoming.mjs` (`designerBoard`), `lib/db/repos/changes.mjs` (`052`, `056`) | `designerBoard` کل `mdr_document` پروژه را به هر دارنده مجوز `SUBMIT_DESIGN` نمایش می‌دهد و تفکیک چند-طراحه (جداسازی بر اساس شرکت طراح / قرارداد) ندارد. |
-| استخراج ساختاریافته P&ID (Line / Equipment / Instrument) | **ناقص یا جزیره‌ای** | وب: `lib/db/repos/pid.mjs`, `lib/pid/{review,registers,ocr-parse}.mjs`, `app/pid/page.jsx`؛ CLI: `lib/pid/load.mjs`, `lib/pid/legend-k110.mjs`, `tools/load-pid.mjs` | دو مسیر کاملاً گسسته: (۱) محیط وب `/pid` فقط پیش‌نویس و `linkProposals` تولید می‌کند و به جداول اصلی `tag/line/instrument` منتشر نمی‌شود + نیاز به آپلود دستی JSON خروجی OCR دارد؛ (۲) اسکریپت CLI به لجند سخت‌کدشده `K110` وابسته است و از جدول عمومی `legend_code` (`063`) نمی‌خواند. |
+| ارزیابی صلاحیت طراح/لیسانسور (PQ) | **ساخته‌شده و متصل** | `160_pre_epc_tendering_pq_avl.sql` (`pq_evaluation`), `lib/db/repos/avl.mjs`, `app/api/avl/route.js`, `app/tenders/page.jsx`, `db/test/pre-epc-tendering.mjs` | فاقد پورتال خارجی Self-Service برای بارگذاری مدارک توسط شرکت‌کنندگان (اکنون ورود داده داخلی است). |
+| مناقصه لیسانسور/طراح (ITB / TBE / CBE) | **ساخته‌شده و متصل** | `160` (`service_tender`, `tender_criterion`, `service_bid`, `exchange_rate_table`), `lib/tendering/scoring.mjs`, `lib/db/repos/service-tender.mjs`, `app/api/tenders/services/route.js`, `app/tenders/page.jsx` | عدم استخراج خودکار (Document-to-Data) جدول پیشنهادهای فنی/مالی (BOQ / Compliance Matrix) از PDF پیشنهادها به `service_bid`. |
+| پورتال طراح و کنترل مدارک پایه (MDR / Transmittal / Squad Check) | **ساخته‌شده و متصل** | `app/documents/designer/page.jsx`, `app/api/doc-control/designer/route.js`, `lib/documents/{control,review}.mjs`, `lib/db/repos/doc-control.mjs` | اتصال خودکار رد/تایید Squad Check به `domain_outbox` و قفل صدور IWP در صورت رویژن منقضی نیاز به یکپارچه‌سازی کامل دارد. |
+| استخراج ساختاریافته P&ID (Line List / Equipment List / Instrument Index) | **ناقص یا جزیره‌ای** | `lib/pid/{ocr-parse,graph,registers,dexpi-parser,review}.mjs`, `app/pid/page.jsx`, `app/api/pid/publish/route.js`, `eval/pid/` | ۱) ایمپورت `DEXPI` در Backend (`lib/pid/dexpi-parser.mjs`) ساخته شده ولی به UI `/pid` متصل نیست (`UI_REFS=0`). ۲) تبدیل خودکار خروجی تاییدشده P&ID به MR و Tag Spine نیاز به جریان تک‌کلیک دارد. |
 
 ---
 
-## فاز ۲: خرید، تدارکات و زنجیره تامین (Procurement & Warehouse)
+### فاز ۲: خرید، تدارکات و زنجیره تأمین (Procurement & Warehouse)
 
-| زیرقابلیت | وضعیت | فایل‌ها، جداول و میگریشن‌های واقعی | شکاف دقیق فنی و عملیاتی |
+| زیرقابلیت | وضعیت فعلی | مدارک واقعی در کد (فایل / جدول / میگریشن) | شکاف دقیق باقی‌مانده |
 |---|---|---|---|
-| فهرست سازندگان مجاز (AVL) | **موجود نیست** | `lib/db/repos/procurement.mjs` (`upsertVendor`), `app/procurement/Vendors.jsx`, جدول `vendor` (`051`) | جدول `vendor` فقط دفترچه تماس است؛ هیچ وضعیت تأیید (`approved/conditional/suspended/blacklisted`)، ارتباط با کلاس MESC/تجهیز، انقضای تأییدیه یا قفل منع صدور RFQ/PO ندارد. |
-| MR، بازنگری، RFQ، TBE/CBE و Award → PO | **ناقص یا جزیره‌ای** | `lib/db/repos/tender.mjs`, `lib/procurement/tender.mjs`, `app/procurement/Tender.jsx`; جداول `material_requisition`, `mr_line`, `mr_revision`, `bid`, `mr_award` (`038`, `050`) | نبود پرتال وندور؛ مقایسه قیمت فقط روی `total_price` کل (نه ردیف‌به‌ردیف/Line-item CBE)، بدون تسعیر ارز، بدون جدول انحراف فنی (TBE Clarification/Deviation) و بدون شرایط تجاری (Incoterms/Payment/Warranty). |
-| PO، تسریع (Expediting)، حمل و رسید | **ناقص یا جزیره‌ای** | `lib/db/repos/procurement.mjs`, `app/procurement/page.jsx`; جداول `purchase_order`, `po_line`, `po_forecast`, `shipment`, `shipment_line` (`025`, `100`) | فقط یک تاریخ `forecast_on` دارد؛ فاقد مایلستون‌های ساخت (KOM، خرید مواد اولیه، ساخت، رنگ، بسته‌بندی، Ex-Works)، لجستیک و گمرک (B/L، ترخیص، LC/تضامین) و تطبیق سه‌جانبه (3-Way Match: PO / MRR / Invoice). |
-| FAT و بازرسی ثالث (TPI) | **ناقص یا جزیره‌ای** | `lib/db/repos/procurement.mjs` (`recordFat`), جدول `fat_record` (`025`, `050`) | قفل حمل پیش از FAT و VDRL خوب است، اما `fat_record.inspector` متن آزاد است و به `itp`/`inspection_request` (که نقش `tpi` را دارد!)، فراخوان TPI (Call-Off)، نفر-روز TPI و انتقال FAT Punch به `punch_item` وصل نیست. |
-| VDRL و VDT (داده سازنده ISO 14224) | **ساخته‌شده و متصل** | `lib/db/repos/procurement.mjs`, `lib/db/repos/tender.mjs`; جداول `vendor_document`, `vendor_doc_submission`, `vdt_template`, `vdt_submission` (`025`, `038`) | `vendor_doc_submission` فاقد پیوست فایل واقعی (`file_uri`/`sha256`) است و ثبت آن توسط وندور از طریق پرتال خارجی ممکن نیست. |
-| کاتالوگ MESC، انبار، قرنطینه MIR/MTC، رزرو و ITP/IR | **ساخته‌شده و متصل** | `lib/db/repos/{mesc,warehouse,reserve,spool-material,bom-allocation}.mjs`, `app/warehouse/*`; جداول `mesc_*`, `material_item/lot/movement/requirement/reservation`, `stock_count*`, `bom_allocation*` (`019`, `034`, `039`, `040`, `044`, `044b`, `045`, `097`, `100`–`104`) | اتصال MIR/MTC به ITP/IR و قفل `material_override` عالی است؛ اما `material_lot` فقط متن `mtc_ref` دارد (بدون فایل PDF گواهی MTC و رکورد PMI)، فاقد انبار چندمکانه (Warehouse Transfer) و کنترل تاریخ انقضا/Shelf-Life (رنگ/الکترود) است. |
-| ردیابی کامل `Heat Number` از MTC تا سرجوش | **ناقص یا جزیره‌ای** | `lib/db/repos/warehouse.mjs` (`heatTrace`), `lib/db/repos/joint.mjs` (`jointHistory`) | ردیابی در سطح `material_lot.heat_no` ← `material_movement.spool_id` متوقف می‌شود! جداول `weld` و `weld_execution` ستون `heat_no_1` / `heat_no_2` (طرف A/B جوش) و `consumable_heat_no` (الکترود/فیلر) ندارند و `bom_allocation` به `material_lot` وصل نیست. |
+| MR، ارزیابی وندور (AVL) و مناقصه وندور | **ساخته‌شده و متصل** | `160` (`avl_entry`), `lib/db/repos/avl.mjs` (گیت سخت AVL قبل از صدور PO در `procurement.mjs`), `lib/procurement/{procurement,tender}.mjs`, `app/procurement/page.jsx`, `app/tenders/page.jsx` | گیت AVL روی صدور PO فعال است؛ اما امتیازدهی پویا از عملکرد تحویل واقعی وندور (Vendor Slip Score) هنوز به‌طور خودکار در رتبه AVL بازخورد نمی‌شود. |
+| PO، پیگیری ساخت (Expediting)، FAT و TPI | **ناقص یا جزیره‌ای** | `162_expediting_tpi_and_preservation.sql` (`po_milestone`), `lib/db/repos/preservation-loto.mjs` (جریان خودکار FAT→Punch), `app/api/preservation/route.js`, `db/test/preservation-loto.mjs` | **۰ ارجاع در UI** برای مدیریت `po_milestone`، ثبت گزارش بازدید TPI و اتصال مستقیم به صفحه `/procurement`. |
+| کنترل مدارک وندور (VDRL) | **ناقص یا جزیره‌ای** | `lib/db/repos/doc-control.mjs`, `app/documents/page.jsx` | ارتباط ساختاری بین ردیف‌های PO/MR و فهرست اجباری VDRL (گیت آزادسازی پیش‌پرداخت/تولید تا تأیید مدارک کلیدی وندور) هنوز صریح نیست. |
+| انبار MESC، قرنطینه MIR/MTC و اتصال به ITP/IR | **ساخته‌شده و متصل** | `lib/warehouse/{mesc,mto,reserve,stock}.mjs`, `lib/db/repos/{warehouse,incoming,material-inspection}.mjs`, `app/warehouse/page.jsx`, `db/test/{material-atomic,material-concurrency}.mjs` | استخراج خودکار جدول شیمیایی/مکانیکی و `Heat Number` از PDF گواهینامه MTC (EN 10204 3.1) در صف بازبینی هنوز به صورت دستی یا الگویی محدود است. |
+| ردیابی کامل `Heat Number` تا سرجوش و Recall Impact | **ناقص یا جزیره‌ای** | `161_weld_heat_traceability_and_cfihos.sql` (`weld_execution.heat_no_a/b`, `consumable_heat_no`), `lib/db/repos/cfihos.mjs`, `db/test/weld-heat-cfihos.mjs` | لایه دیتابیس و کوئری Recall Impact ساخته و تست شده، اما نمایش گرافیکی «گزارش فراخوان شماره ذوب (Heat Recall)» و قفل خودکار اسپول‌های متأثر در UI هنوز اضافه نشده است. |
 
 ---
 
-## فاز ۳: انتخاب پیمانکار EPC، قراردادها، EPS/WBS/PMS و کنترل پروژه
+### فاز ۳: انتخاب پیمانکار EPC و مدیریت قرارداد
 
-| زیرقابلیت | وضعیت | فایل‌ها، جداول و میگریشن‌های واقعی | شکاف دقیق فنی و عملیاتی |
+| زیرقابلیت | وضعیت فعلی | مدارک واقعی در کد (فایل / جدول / میگریشن) | شکاف دقیق باقی‌مانده |
 |---|---|---|---|
-| مناقصه انتخاب پیمانکار EPC / پیمانکار جزء | **موجود نیست** | — (پیمانکاران مستقیم در `contractors.mjs` و `contracts.mjs` ثبت می‌شوند) | نبود بسته ITB پیمانکاری، BOQ مناقصه، ارزیابی فنی/مالی پیمانکاران (TBE/CBE)، مذاکره و ابلاغ برنده (LOA) متصل به ایجاد خودکار `contract`. |
-| قرارداد، الحاقیه، BOQ، صورت‌وضعیت (IPC) و مالی | **ساخته‌شده و متصل** | `lib/db/repos/{contracts,finance,org,changes}.mjs`, `app/contracts/*`, `app/finance/page.jsx`; جداول `contract*`, `pay_statement*`, `work_order` (`053`, `056`, `067`) | (۱) `contract_amendment` به صورت خودکار `contract.value` و `contract_line.qty` را به‌روز نمی‌کند (ریسک خطای هشدار سقف قرارداد)؛ (۲) نبود مدیریت ضمانت‌نامه‌های بانکی (پیش‌پرداخت/حسن انجام کار/کسور)، تعدیل (Escalation) و جرایم تأخیر (LD). |
-| ادعاهای قراردادی (Claims / EOT / Prolongation) | **موجود نیست** (جزیره‌ای) | هشدار: `lib/db/repos/claims.mjs` (`055`) مربوط به **اعلام کار اجرایی سایت** است، نه ادعای قراردادی؛ فقط جدول ساده `activity_delay` (`074`) وجود دارد | نبود ماژول رسمی Claim / لایحه تأخیرات (EOT)، تحلیل اثر تأخیر (TIA)، دسته‌بندی تأخیر مجاز/غیرمجاز/هم‌زمان و اتصال حکم نهایی به الحاقیه (`contract_amendment`) و صورت‌وضعیت. |
-| ساختار WBS / EPS / PMS و تقویم کاری | **ساخته‌شده و متصل** | `lib/db/repos/{eps,eps-activities,planning,pms,contract-calendars}.mjs`, `app/eps/*`; جداول `eps_pms`, `eps_version`, `wbs_node`, `wbs_activity`, `activity_plan`, `scope_rule` (`062`, `073`–`075`, `083`, `091`–`092`, `124`, `135`, `141`, `150`) | دو ساختار موازی قدیمی (`pms_import`/`schedule_import` در `062`) و جدید (`eps_pms`/`eps_version` در `073`) هنوز هر دو در `kpi.mjs` زنده هستند و باید یکپارچه شوند. |
-| ورود/خروج برنامه زمان‌بندی (`MSP XML` و `Primavera P6 .xer`) | **ناقص یا جزیره‌ای** | `lib/controls/mspdi.mjs`, `lib/db/repos/eps-import.mjs`, `lib/eps/import.mjs` | **پشتیبانی از Primavera P6 `.xer` (ورود و خروج) اصلاً وجود ندارد** (فقط MS Project XML و Excel). همچنین هیچ خروجی استاندارد زمان‌بندی (`.xer` یا MSPDI XML) وجود ندارد. |
-| موتور CPM، `Total Float` محاسباتی و مسیر بحرانی | **ناقص یا جزیره‌ای** | `lib/eps/activities.mjs` (`freeFloat`), `lib/eps/costs.mjs`, ستون‌های `total_float_hr_cnt`/`free_float_hr_cnt` (`091`) | موتور **Forward/Backward Pass** برای محاسبه `ES/EF/LS/LF`، `Total Float` و مسیر بحرانی (`Critical Path`) وجود ندارد؛ `total_float_hr_cnt` صرفاً عدد دستی/ورودی است و با تغییر تاریخ یا روابط (`FS/SS/FF/SF + lag`) بازمحاسبه نمی‌شود. |
-| کنترل پروژه (EVM، ریسک، HR، KPI) | **ساخته‌شده و متصل** | `lib/db/repos/{controls,hr,kpi}.mjs`, `lib/controls/evm.mjs`, `app/controls/page.jsx`, `app/hr/page.jsx`, `app/reports/page.jsx` (`021`, `037`, `053`, `077`) | EVM تک‌ارزی است (تجمیع چندارزی ریال/یورو/دلار با نرخ تسعیر پایه ندارد) و فاقد تحلیل ریسک کمی زمان‌بندی (SRA / Monte Carlo). |
+| مناقصه EPC، TBE/CBE چندارزی، LOA→قرارداد خودکار | **ساخته‌شده و متصل** | `160` (`service_tender`, `service_bid`, `exchange_rate_table`), `lib/db/repos/service-tender.mjs`, `app/tenders/page.jsx`, `db/test/pre-epc-tendering.mjs` | تکمیل شده؛ تنها اتصال خروجی PDF قرارداد و آرشیو پاکت‌های مهروموم‌شده در MinIO باقی است. |
+| قرارداد، الحاقیه‌ها، ضمانت‌نامه‌ها (Bonds) و ادعاها (Claims) | **ساخته‌شده و متصل** | `160` (`contract_bond`, `contract_claim`), `lib/db/repos/{contracts,contract-claims}.mjs`, `app/contracts/page.jsx`, `lib/contracts/{metrics,statement}.mjs` | اتصال خودکار ادعای تأخیر (EOT Claim) به خروجی موتور CPM / Delay Analysis در `/eps/activities` (تب `overall`) تکمیل شود. |
+| ساختار EPS/PMS/WBS/Activities/Planning و P6 `.xer` | **ناقص یا جزیره‌ای** | `lib/eps/{wbs,activities,planning,calendar,xer}.mjs`, `app/eps/*`, `app/api/eps/xer/route.js`, `db/test/{eps,planning,eps-xer}.mjs` | **ایمپورت/اکسپورت Primavera P6 `.xer`** در Backend کامل و تست شده، اما دکمه انتخاب فرمت `.xer` در `app/eps/page.jsx` (`ImportPlan`) هنوز وصل نشده (`UI_REFS=0`). |
+| صورت‌وضعیت (IPC) و کارکرد تاییدشده | **ساخته‌شده و متصل** | `lib/contracts/statement.mjs`, `lib/db/repos/claims.mjs`, `app/work-approval/page.jsx`, `lib/agents/commercial-ipc-auditor.mjs` | پیوند سه‌طرفه کارکرد تاییدشده (QC Accepted) ← گزارش روزانه ← صورت‌وضعیت وجود دارد؛ نمایش مغایرت لحظه‌ای با بودجه WBS قابل غنی‌سازی است. |
 
 ---
 
-## فاز ۴: مهندسی تفصیلی و تبدیل اسناد به داده دیجیتال (Document-to-Data)
+### فاز ۴: مهندسی تفصیلی و تبدیل اسناد به داده دیجیتال (Document-to-Data)
 
-| زیرقابلیت | وضعیت | فایل‌ها، جداول و میگریشن‌های واقعی | شکاف دقیق فنی و عملیاتی |
+| زیرقابلیت | وضعیت فعلی | مدارک واقعی در کد (فایل / جدول / میگریشن) | شکاف دقیق باقی‌مانده |
 |---|---|---|---|
-| رشته پایپینگ (ایزومتریک، BOM، برش، اسپول، ساپورت، سرجوش) | **ساخته‌شده و متصل** | `lib/engine.js`, `lib/standards.js`, `lib/register/*`, `lib/db/repos/piping-*.mjs`, `app/piping/*`, `tools/iso-read.py`, `lib/db/repos/drawing-styles.mjs` (`001`–`005`, `094`–`098`, `105`–`106`, `120`–`121`) | کامل‌ترین رشته پلتفرم؛ شکاف باز: هویت پایدار اسپول با UID سراسری بین رویژن‌ها (`EPC-04`) و نبود نمونه طلایی خطوط فرایندی آلیاژی/PWHT. |
-| ۶ رشته دیگر (سیویل، سازه، تجهیزات، برق، ابزاردقیق، رنگ و عایق) | **ناقص یا جزیره‌ای** (اجرا متصل؛ استخراج نقشه `planned`) | `lib/platform/modules.mjs`, `lib/db/repos/{civil,structural,equipment,electrical,instrumentation,coating}.mjs`, `app/{civil,structural,equipment,electrical,instrumentation,coating}/page.jsx` (`013`–`017`) | موتورهای قواعد قطعی اجرا (ACI 318، AISC 303/360، API 686، IEC 60364-6، ISA 5.1، ISO 19840/B31.3) **همگی ساخته و متصل‌اند**؛ اما استخراج خودکار از نقشه‌های مهندسی (فونداسیون، شاپ سازه، GA تجهیز، Loop/Hook-up، دیاگرام تک‌خطی) در وضعیت `planned` است و ورودی‌ها دستی/اکسل هستند. |
-| هوشمندی SLD (برق) | **ناقص یا جزیره‌ای** | `lib/sld/envelope.mjs`, `lib/db/repos/sld.mjs`, `app/api/sld/{route.js,review/route.js}` | صرفاً Intake و نگهداری پاکت خام پیش‌نویس (`pass_name='sld'`) دارد؛ بدون استخراج، بدون تحلیل توپولوژی، بدون صفحه UI (`/sld`) و بدون انتقال به رجیستر کابل/تجهیز. |
-| ایمپورت Native فرمت‌های مهندسی (`PCF / IDF / DEXPI / SPI / EPLAN`) | **موجود نیست** | بررسی `lib/import-templates.mjs` و کل `lib/` | **هیچ پارسر فرمت بومی CAD/CAE** (PCF/IDF پایپینگ، DEXPI Proteus XML برای P&ID، خروجی‌های SmartPlant/AVEVA/EPLAN) پیاده‌سازی نشده؛ کل تبدیل اسناد متکی به PDF/OCR/VLM و Excel است. |
-| موتور مقایسه رویژن (`Revision Delta`) و بازبینی `edit-hotspots` | **ساخته‌شده و متصل** | `lib/db/repos/{revisions,revision-lifecycle,review}.mjs`, `lib/register/{diff,match}.mjs`, `app/api/revisions/carry/route.js`, `app/api/reports/edit-hotspots/route.js` (`005`, `105`–`106`) | تطبیق جوش‌ها، حفظ تاریخچه جوش/NDT روی `weld_uid`، هشدار دوباره‌کاری اسپول (`rework` vs `safe`) و `Controlled Carry-Forward` پیاده‌سازی شده؛ نیاز به تعمیم الگوی `Revision Delta` به P&ID، کابل، ابزاردقیق و MTO تجهیزات. |
+| پوشش دیسیپلین‌ها (سیویل، استراکچر، تجهیزات، پایپینگ، رنگ، برق، ابزاردقیق) | **ساخته‌شده و متصل** | `lib/{civil,structural,equipment,engine,coating,electrical,instrumentation}/`, `app/{civil,structural,equipment,piping,coating,electrical,instrumentation}/page.jsx` | مدل داده و موتور قواعد هر ۷ دیسیپلین فعال است؛ اما پایپ‌لاین OCR/VLM عمدتاً برای ایزومتریک و P&ID/SLD بلوغ بالا دارد و برای دیتاشیت برق/ابزاردقیق و نقشه فونداسیون سیویل در سطح intake اولیه (`lib/intake/`) است. |
+| ایمپورت Native مهندسی (`PCF/IDF/DEXPI`) در کنار OCR و VLM | **ناقص یا جزیره‌ای** | `lib/piping/pcf-parser.mjs`, `lib/pid/dexpi-parser.mjs`, `lib/db/repos/native-engineering.mjs`, `app/api/piping/pcf/route.js`, `db/test/native-engineering.mjs` | پارسرهای PCF/IDF و DEXPI ساخته و تست شده‌اند ولی **به رابط کاربری `/piping` و `/pid` متصل نیستند (`UI_REFS=0`)** و ایمپورت `ISO 15926 / SmartPlant SPI / ETAP` هنوز وجود ندارد. |
+| موتور مقایسه رویژن (`Revision Delta`) با حفظ تاریخچه جوش/تست و هشدار دوباره‌کاری | **ساخته‌شده و متصل** | `lib/revision/revision-diff.mjs`, `lib/register/{diff,match}.mjs`, `lib/db/repos/revisions.mjs`, `db/test/{revisions,revision-lifecycle}.mjs` | برای پایپینگ کاملاً متصل است؛ تعمیم Revision Delta خودکار به P&ID (تغییر تگ/خط)، SLD (تغییر کابل/پانل) و Loop Diagram نیاز به تکمیل دارد. |
+| صف بازبینی ریسک‌محور و حلقه بازخورد `edit-hotspots` | **ساخته‌شده و متصل** | `app/api/review-queue/route.js`, `app/api/reports/edit-hotspots/route.js`, `lib/review/{payload-diff,payload-hash}.mjs` | محدود به `extraction_run` ایزومتریک است؛ باید به صف استخراج یکپارچه تمام اسناد (MTC، NDT، دیتاشیت، پیشنهاد مناقصه) تعمیم یابد. |
 
 ---
 
-## فاز ۵: ساخت، نصب، کیفیت، ایمنی و عملیات میدانی
+### فاز ۵: ساخت، نصب، کیفیت و ایمنی (Construction, QA/QC, HSE)
 
-| زیرقابلیت | وضعیت | فایل‌ها، جداول و میگریشن‌های واقعی | شکاف دقیق فنی و عملیاتی |
+| زیرقابلیت | وضعیت فعلی | مدارک واقعی در کد (فایل / جدول / میگریشن) | شکاف دقیق باقی‌مانده |
 |---|---|---|---|
-| ITP (`H/W/R/S`) و Inspection Request (IR) | **ساخته‌شده و متصل** | `lib/inspection/itp.mjs`, `lib/db/repos/inspection.mjs`, `/inspection`; جداول `itp`, `itp_activity`, `inspection_request`, `inspection_result` (`030`, `034`, `044b`, `045`) | قفل سخت `assertStepReleased` روی کل رشته‌ها و انبار فعال است؛ فاقد برنامه نمونه‌برداری نظارتی کارفرما (Owner Surveillance Sampling Plan). |
-| صلاحیت جوشکار (WQT/WPS) و NDT تدریجی B31.3 | **ساخته‌شده و متصل** | `lib/qualification/{asme-ix,check}.mjs`, `lib/ndt/{b31-3,requirement,sampling,compliance}.mjs`, `lib/db/repos/{execution,piping-hub,joint-ndt}.mjs` (`003`, `004`, `042`, `043`) | مسدودسازی ASME IX با بند دقیق + تداوم ۶ ماهه QW-322.1 + قرعه‌کشی ثبت‌شده B31.3 §341.3.4 و ماتریس NDT سازه/تجهیز کامل است؛ فاقد ثبت جزئیات فیلر/الکترود و پیش‌گرم/PWHT Chart پیوست. |
-| NCR و Punch List (A/B/C) | **ساخته‌شده و متصل** | `lib/quality/quality.mjs`, `lib/db/repos/quality.mjs`, `app/quality/page.jsx`, `app/qc/page.jsx` (`022`, `029`) | تفکیک `verifier ≠ clearer`، تاریخچه تغییر دسته، ارفاق مهندسی، تشدید و عکس میدانی کامل است. |
-| گزارش روزانه کارگاه متصل به PMS | **ساخته‌شده و متصل** | `lib/db/repos/{daily-report,contract-reports}.mjs`, `app/daily-reports/page.jsx`, `app/contract-reports/page.jsx`, `app/eps/progress/*` (`070`, `152`–`154`) | ورژن‌بندی مرحله‌ای و تغذیه مستقیم پیشرفت `wbs_activity` در `eps_pms` فعال است. |
-| HSE (e-PTW، تست گاز، JSA، SIMOPS، صلاحیت خدمه) | **ساخته‌شده و متصل** | `lib/hse/{hse,safework}.mjs`, `lib/db/repos/{hse,hse-safework}.mjs`, `app/hse/page.jsx` (`020`, `047`) | IOGP، LTIF/TRIR، تست گاز تازه، SIMOPS، JSA و بازرسی داربست/جرثقیل فعال است؛ شکاف: **ماژول مستقل LOTO / Isolation Certificate / Blind List** (فقط رشته متنی `isolation_ref` دارد) و گزارش ماهانه استاندارد IOGP. |
-| کار میدانی آفلاین (Offline-First PWA + QR) | **ساخته‌شده و متصل** (دامنه محدود) | `public/sw.js`, `lib/client/offline-store.mjs`, `lib/field/{qr,ops}.mjs`, `lib/db/repos/field.mjs`, `app/field/page.jsx`, `app/labels/page.jsx` (`028`, `029`) | IndexedDB + Sync تکرارپذیر (`op_id` یکتا) + عکس فشرده بدون EXIF کار می‌کند؛ شکاف: **ثبت آفلاین جوش/تخصیص جوشکار، NDT و e-PTW/تست گاز پشتیبانی نمی‌شود** و مدیریت تعارض تعاملی (Merge UI) ندارد. |
-| جبهه کار هوشمند (**AWP / CWP / IWP — 7-Gate**) | **ناقص یا جزیره‌ای** | `lib/workfront.mjs`, `lib/db/repos/workfront.mjs`, `app/workfront/page.jsx` | **فقط ۲ دروازه از ۷ دروازه AWP فعال است** (پیش‌نیاز فیزیکی + موجودی/ETA متریال). موجودیت‌های `CWP / EWP / IWP`، سقف نفرساعت IWP، موجودی ۳ هفته کار بدون مانع (3-Week Constraint-Free Backlog) و ۵ گیت دیگر (IFC، ITP/WQT، e-PTW/SIMOPS، اکیپ/تجهیزات، قرارداد/WO) پیاده‌سازی نشده‌اند. |
+| ITP (H/W/R/S)، صلاحیت جوشکار (WQT/WPS)، NDT تدریجی B31.3 | **ساخته‌شده و متصل** | `lib/inspection/itp.mjs`, `lib/qualification/{asme-ix,check}.mjs`, `lib/ndt/{b31-3,compliance,joints,sampling}.mjs`, `app/{inspection,ndt-joints,piping/welding}/page.jsx` | کنترل کامل در سطح DB و UI؛ افزودن OCR خودکار گزارش RT/UT (فایل PDF شرکت بازرسی NDT) به `ndt_record` به حذف ورود دستی کمک بزرگ می‌کند. |
+| NCR، پانچ و گزارش روزانه کارگاه متصل به PMS | **ساخته‌شده و متصل** | `lib/quality/quality.mjs`, `app/quality/page.jsx`, `app/contract-reports/page.jsx`, `app/eps/progress/page.jsx`, `165` | کاملاً متصل است (از جمله نمایش دوگانه احجام مرحله ۱ و مراحل بعدی با رنگ مرحله در `3f96c92`). |
+| ایمنی (e-PTW، تست گاز، JSA، SIMOPS، LOTO) | **ناقص یا جزیره‌ای** | `lib/hse/{hse,safework}.mjs`, `app/hse/page.jsx`, `162` (`loto_certificate`, `loto_point`), `lib/db/repos/preservation-loto.mjs`, `lib/agents/hse-simops-watchdog.mjs` | LOTO در Backend و گیت e-PTW ساخته شده، ولی **رابط کاربری LOTO و نقشه مکانی SIMOPS** در `app/hse/page.jsx` هنوز متصل نیست (`UI_REFS=0`). |
+| کار میدانی آفلاین (Offline-First PWA + QR) | **ناقص یا جزیره‌ای** | `app/field/page.jsx`, `lib/field/{ops,qr}.mjs`, `lib/client/offline-store.mjs`, `04ceed0` (`weld_assign`, `ndt_shot`, `ptw_gas_test`), `db/test/{field,field-extended}.mjs` | عملیات اصلی جوش/NDT/تست گاز آفلاین اضافه شده، اما **همگام‌سازی آفلاین عکس/پیوست حجیم (Chunked IndexedDB)**، چک‌لیست آفلاین ITP/Preservation/Loop-Check و چاپ دسته‌ای برچسب QR روی کل تگ‌ها هنوز کامل نیست. |
 
 ---
 
-## فاز ۶: پیش‌راه‌اندازی و راه‌اندازی (Pre-Commissioning & Commissioning)
+### فاز ۶: پیش‌راه‌اندازی و راه‌اندازی (Pre-Comm & Comm)
 
-| زیرقابلیت | وضعیت | فایل‌ها، جداول و میگریشن‌های واقعی | شکاف دقیق فنی و عملیاتی |
+| زیرقابلیت | وضعیت فعلی | مدارک واقعی در کد (فایل / جدول / میگریشن) | شکاف دقیق باقی‌مانده |
 |---|---|---|---|
-| سیستم‌بندی (Systemization) و اولویت تحویل | **ساخته‌شده و متصل** | `lib/db/repos/spine.mjs`, `app/subsystems/page.jsx`; جداول `unit`, `subsystem`, `tag`, `line` (`007`) | مدل `unit → subsystem → tag/line` با `handover_seq` و `target_mc_date` کامل است. |
-| Test Packs (B31.3) و Loop Checks | **ساخته‌شده و متصل** | `lib/completions/completions.mjs`, `lib/db/repos/{completions,instrumentation}.mjs` (`016`, `023`) | محاسبه فشار هیدرو/پنوماتیک B31.3، دروازه‌های سخت پیش از تست، پذیرش دونفره و امضای یکباره لوپ فعال است. |
-| گواهی‌های MC → RFC → RFSU → Performance Test | **ساخته‌شده و متصل** | `lib/completions/{completions,precom,performance}.mjs`, `lib/db/repos/{completions,precom,performance}.mjs`, `app/completions/page.jsx`, `app/precom/page.jsx` (`023`, `032`, `048`) | دروازه‌های سخت (صفر Punch A/B، صفر NCR، تست‌ها، چک‌لیست‌ها، پذیرش دونفره و بازگشت `reopened`) کامل است؛ شکاف: چک‌لیست‌های `precom_attempt` صرفاً `pass/fail` هستند و فرم ITR با فیلدهای اندازه‌گیری عددی (مثل لرزش/دمای یاتاقان در Solo Run) + گواهی PAC/FAC و Start-up Log ندارند. |
-| برنامه حفاظت و نگهداری پیش از راه‌اندازی (**Preservation**) | **موجود نیست** | — | هیچ جدول، برنامه دوره‌ای (تزریق ازت، چرخش شفت، سیلیکاژل، مگر دوره‌ای) یا قفل بررسی وضعیت Preservation پیش از MC/RFC وجود ندارد. |
-| مدیریت Tie-in پروژه (Shutdown / Hot-Tap / Cold-Cut) | **ناقص یا جزیره‌ای** | `lib/sheet/tie-in.mjs` (فقط ارجاع بین سرجوش‌های ایزومتریک) | رجیستر Tie-in Package پروژه، پنجره توقف (Shutdown Window)، ایزولاسیون و تاییدیه بهره‌برداری وجود ندارد. |
+| سیستم‌بندی (Systemization) و Test Pack | **ساخته‌شده و متصل** | `app/subsystems/page.jsx`, `app/precom/page.jsx`, `lib/completions/precom.mjs`, `lib/db/repos/precom.mjs` | کامل؛ قابلیت نمایش گرافیکی نقشه Test Pack روی ایزو/P&ID قابل ارتقاست. |
+| حفاظت تجهیزات (`Preservation`) و گیت MC | **ناقص یا جزیره‌ای** | `162` (`preservation_plan`, `preservation_record`), `lib/db/repos/preservation-loto.mjs`, `app/api/preservation/route.js`, `db/test/preservation-loto.mjs` | گیت MC در Backend پیاده‌سازی و تست شده، ولی **UI مدیریت برنامه و رکوردهای Preservation** در `/precom` پیاده‌سازی نشده (`UI_REFS=0`). |
+| Loop Check و گواهی‌های MC / RFC / RFSU / Performance Test | **ساخته‌شده و متصل** | `lib/completions/{completions,performance}.mjs`, `lib/db/repos/completions.mjs`, `app/completions/page.jsx`, `app/instrumentation/page.jsx` | گیت‌های سخت مهندسی MC/RFC/RFSU برقرارند؛ اتصال دکمه «صدور خودکار کتابچه کیفیت (Dossier)» در لحظه MC و نمایش اثر تاخیر تا RFSU (Blast Radius UI) در `/completions` باقی است. |
 
 ---
 
-## فاز ۷: تحویل به بهره‌برداری و تعمیرات (Handover & O&M)
+### فاز ۷: تحویل به بهره‌برداری و تعمیرات (Handover & O&M)
 
-| زیرقابلیت | وضعیت | فایل‌ها، جداول و میگریشن‌های واقعی | شکاف دقیق فنی و عملیاتی |
+| زیرقابلیت | وضعیت فعلی | مدارک واقعی در کد (فایل / جدول / میگریشن) | شکاف دقیق باقی‌مانده |
 |---|---|---|---|
-| استاندارد ISO 14224، دیتاشیت طراحی، SPIR و نگاشت DCS | **ساخته‌شده و متصل** (بخشی از CFIHOS) | `lib/cmms/{handover,maintenance}.mjs`, `lib/db/repos/{handover,maintenance,asset}.mjs`, `app/handover/page.jsx`, `app/asset/page.jsx` (`027`, `036`, `046`) | کلاس‌های ISO 14224، Functional Location، اتصال دیتاشیت به MDR، PM Plan، SPIR با Interchangeability و جدول استاتیک `asset_dcs_tag` ساخته شده‌اند؛ شکاف‌ها: (۱) در `asset.mjs` هنوز `cmms` و `vendor` به صفحه `/asset` وصل نشده‌اند؛ (۲) `asset_master` فقط `discipline='equipment'` است (ابزاردقیق و ولوهای کنترلی را پوشش نمی‌دهد)؛ (۳) مدل کامل **CFIHOS RDL** و بسته تبادل چندفایلی CFIHOS موجود نیست. |
-| کتابچه نهایی کیفیت خودکار (**Automated Final QC Dossier — PDF/A + QR**) | **موجود نیست** | `lib/reports/print.mjs` (`060` — فقط چاپ HTML/مرورگر فرم روزانه/تحویل)؛ `lib/client/pdf.mjs` فقط خواننده PDF است | هیچ موتور سرور-ساید برای تولید خودکار **Final QC / MC / RFC Dossier به فرمت PDF/A-2b** (تجمیع خودکار MDR، رجیستر جوش/NDT، MTC، ITP/IR، Test Pack، گواهی‌ها با فهرست Bookmark) و **QR اصالت‌سنجی رمزنگاری‌شده** وجود ندارد. |
-| بهره‌برداری و تعمیرات (CMMS: WO / PM Execution / Overhaul / RBI) | **موجود نیست** (فقط خروجی CSV آماده تحویل) | `lib/db/repos/maintenance.mjs` (تعریف `pm_task`، `spare_part`، `calibration_plan` و خروجی CSV هش‌دار) | اجرای واقعی CMMS شامل دستور کار تعمیرات (WO)، ثبت خرابی بر اساس Failure Mode ISO 14224، برنامه‌ریزی تعمیرات اساسی (**TAR / Overhaul**)، **RBI (API 580/581)** و کانکتور استاندارد REST/IDoc به SAP PM / Maximo وجود ندارد. |
+| هم‌راستایی `CFIHOS 1.5` و `ISO 14224` + دیتاشیت و `SPIR` | **ساخته‌شده و متصل** | `161` (`cfihos_class`, `cfihos_property`, `asset_property_value`), `lib/cmms/{cfihos-export,handover}.mjs`, `app/handover/page.jsx`, `app/maintenance/page.jsx`, `db/test/{weld-heat-cfihos,cmms-cfihos}.mjs` | هسته مدل داده و خروجی JSON/CSV استاندارد CFIHOS 1.5 ساخته شده؛ اما تکمیل خودکار SPIR از PO/Vendor Docs و اتصال تگ‌های DCS/Historian هنوز وجود ندارد. |
+| تگ‌های DCS / Historian (پایش زنده پس از RFSU) | **موجود نیست** | — (فقط جدول `instrument` و Loop Check وجود دارد) | نبود نگاشت `DCS Point / OPC-UA / PI Tag` و Ingestion داده تله‌متری برای پایش کارکرد تجهیزات دوار پس از راه‌اندازی. |
+| کتابچه نهایی کیفیت (`Automated Final QC Dossier` با PDF/A و QR) | **ناقص یا جزیره‌ای** | `163_digital_attestation_and_dossier.sql`, `lib/dossier/compiler.mjs`, `lib/security/attestation.mjs`, `app/api/dossier/route.js`, `app/verify/[code]/page.jsx` | ۱) **فقدان UI تولید/مشاهده کتابچه (`UI_REFS=0`)**. ۲) خروجی فعلی Manifest JSON امضاشده با Ed25519 است، نه فایل باینری **PDF/A-2b** با فونت تعبیه‌شده، QR چاپی و ادغام فایل‌های MTC/RT. ۳) راستی‌آزمایی QR بدون لاگین (Public Verify Token) هنوز فعال نیست. |
+| تصمیم معماری CMMS (اتصال به SAP PM/Maximo یا اجرای بومی WO/PM/Overhaul/RBI) | **ناقص یا جزیره‌ای** | `164_cmms_operations_optional.sql` (`cmms_work_order`, `cmms_failure_report`, `turnaround_event`, `rbi_assessment`, `cmms_sync_log`), `lib/cmms/{connector,maintenance}.mjs`, `lib/db/repos/cmms-ops.mjs`, `app/maintenance/page.jsx` | **معماری دوگانه (Hybrid)** پیاده شده (اجرای بومی WO/PM/TAR/RBI + آداپتور JSON برای SAP PM و Maximo)، اما آداپتورها فاقد اتصال احراز هویت‌شده OAuth2/OData/IDoc و مدیریت Retry از طریق `job_queue` هستند. |
 
 ---
 
-## لایه فرابخشی: بدون کاغذ، SLA، امضای حقوقی و برج کنترل هوشمند
+## جمع‌بندی کمی وضعیت ۷ فاز (در کامیت `3f96c92`)
 
-| زیرقابلیت | وضعیت | فایل‌ها، جداول و میگریشن‌های واقعی | شکاف دقیق فنی و عملیاتی |
-|---|---|---|---|
-| میز کار، گردش‌کار، SLA و جانشینی | **ساخته‌شده و متصل** (با نقص اجرایی) | `lib/db/repos/{desk,workflows,reports,notifications}.mjs`, `lib/reports/workflow.mjs` (`058`, `079`, `087`–`088`, `143`–`154`) | (۱) ددلاین‌ها تنبل (Lazy on read) و تقویمی هستند (بدون اتصال به تقویم کاری قرارداد و بدون ایمیل/پیامک هشدار پیش از سررسید)؛ (۲) نبود تفویض اختیار خودخدمت (Self-Service OOO)؛ (۳) عدم اتصال موتور گردش‌کار به MR/PO Award، الحاقیه قرارداد، IPC و NCR. |
-| امضای دیجیتال حقوقی (Paperless & Legally Auditable) | **ناقص یا جزیره‌ای** | `lib/db/repos/signatures.mjs` (`059` — تصویر امضا), `report_version.content_hash`, `report.approved_hash` | هش SHA-256 محتوا عالی است، اما **امضای رمزنگاری‌شده نامتقارن (Ed25519/PKI یا PAdES روی PDF/A)**، مهر زمان (RFC 3161 TSA)، احراز هویت دومرحله‌ای (OTP/PIN) هنگام امضای اسناد مالی/تأیید نهایی و صفحه عمومی/داخلی استعلام QR اصالت سند وجود ندارد. |
-| برج کنترل هوشمند (`lib/agents/`) و هوشمندی پیش‌بینانه | **ناقص یا جزیره‌ای** | `lib/agents/{registry,orchestrator,executor,eval,events}.mjs` + ۹ عامل (`151`) | (۱) **باگ واقعی در `workflow-sla-watchdog.mjs:41`**: محاسبه رکود از `rep.created_at` به‌جای زمان ورود به مرحله جاری (`arrivedAt`)؛ (۲) `emitAgentEvent` در هیچ مسیر API صدا زده نمی‌شود؛ (۳) سطح `L3` در `agents-cron.mjs` به‌دلیل `userId == null` هرگز اجرا نمی‌شود؛ (۴) اقدامات اجرایی محدود به ۲ مورد (کامنت و اعلان)؛ (۵) **نبود موتور گراف وابستگی (Unified DAG)**، **نبود Blast Radius تا RFSU** و **نبود Smart Material Reservation Swap**. |
+| فاز | ساخته‌شده و متصل | ناقص یا جزیره‌ای (عمدتاً شکاف UI/PDF/Cutover) | موجود نیست |
+|---|---:|---:|---:|
+| ۱. Pre-EPC و FEED | 3 | 1 | 0 |
+| ۲. خرید، تدارکات و انبار | 2 | 3 | 0 |
+| ۳. پیمانکار EPC و قرارداد | 3 | 1 | 0 |
+| ۴. مهندسی تفصیلی (Doc-to-Data) | 2 | 2 | 0 |
+| ۵. ساخت، کیفیت و ایمنی | 2 | 2 | 0 |
+| ۶. پیش‌راه‌اندازی و راه‌اندازی | 2 | 1 | 0 |
+| ۷. تحویل به بهره‌برداری و O&M | 1 | 2 | 1 (DCS/Historian) |
+| **جمع کل (۲۸ زیرقابلیت)** | **۱۵ (۵۴٪)** | **۱۲ (۴۳٪)** | **۱ (۳٪)** |
