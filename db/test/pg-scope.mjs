@@ -168,5 +168,35 @@ test("13. concurrent withContract() blocks isolate contract rows via PostgreSQL 
   equal(after.c || "", "", "app.contract_id cleared on pooled connections");
 });
 
+test("14. report_recovery enforces RESTRICTIVE contract_isolation under app_rw (migration 166)", async () => {
+  const { rows: [c1] } = await withProject(db, A, () => db.query(
+    `INSERT INTO contract (project_id, contract_no, title, kind, counterparty, currency) VALUES ($1,'PG-RC1','RC1','main','E','IRR') RETURNING id`, [A]));
+  const { rows: [c2] } = await withProject(db, A, () => db.query(
+    `INSERT INTO contract (project_id, contract_no, title, kind, counterparty, currency) VALUES ($1,'PG-RC2','RC2','subcontract','S','IRR') RETURNING id`, [A]));
+  const fakeRep1 = globalThis.crypto.randomUUID();
+  const fakeRep2 = globalThis.crypto.randomUUID();
+  const fakeType = globalThis.crypto.randomUUID();
+  await withProject(db, A, async () => {
+    await db.query(
+      `INSERT INTO report_recovery (project_id, contract_id, report_id, report_type_id, report_no, delete_mode, snapshot_json)
+       VALUES ($1,$2,$4,$6,'RC-001','cancelled','{}'::jsonb), ($1,$3,$5,$6,'RC-002','hard_deleted','{}'::jsonb)`,
+      [A, c1.id, c2.id, fakeRep1, fakeRep2, fakeType],
+    );
+  });
+  const seenC1 = await withContract(db, A, c1.id, () => db.query("SELECT report_no FROM report_recovery ORDER BY report_no"));
+  const seenC2 = await withContract(db, A, c2.id, () => db.query("SELECT report_no FROM report_recovery ORDER BY report_no"));
+  equal(seenC1.rows.map((r) => r.report_no), ["RC-001"], "contract 1 sees only its own recovery records");
+  equal(seenC2.rows.map((r) => r.report_no), ["RC-002"], "contract 2 sees only its own recovery records");
+  await throws(
+    () => withContract(db, A, c1.id, () => db.query(
+      `INSERT INTO report_recovery (project_id, contract_id, report_id, report_type_id, report_no, delete_mode, snapshot_json)
+       VALUES ($1,$2,$3,$4,'RC-LEAK','cancelled','{}'::jsonb)`,
+      [A, c2.id, globalThis.crypto.randomUUID(), fakeType],
+    )),
+    "row-level security",
+    "cannot insert recovery record for another contract under RESTRICTIVE RLS",
+  );
+});
+
 await run();
 await db.close();

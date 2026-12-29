@@ -224,7 +224,7 @@ const READ = /reporting\.current_run|(FROM|JOIN|UPDATE|INTO)\s+extraction_run\b|
 /** Every source file that reads or writes the shared run tables, with why it is safe. A file not listed here fails the test: review it, then add it. */
 const REVIEWED = {
   // guarded: restricted to isometric DOCUMENTS through lib/db/run-scope.mjs (the file must import it)
-  guarded: ["app/api/overview/route.js", "app/api/runs/[id]/route.js", "app/api/runs/route.js", "lib/db/repos/joint.mjs", "lib/db/repos/log.mjs", "lib/db/repos/piping-hub.mjs",
+  guarded: ["app/api/overview/route.js", "app/api/runs/[id]/route.js", "app/api/runs/route.js", "lib/db/repos/joint.mjs", "lib/db/repos/log.mjs", "lib/db/repos/native-engineering.mjs", "lib/db/repos/piping-hub.mjs",
     "lib/db/repos/piping-reports.mjs", "lib/db/repos/review.mjs", "lib/db/repos/revision-lifecycle.mjs", "lib/db/repos/revisions.mjs", "lib/db/repos/runs.mjs"],
   // safe by construction: they reach runs only through spool / weld / document-scoped rows that exist for isometric runs alone, or by an unambiguous drawing number
   viaRegisterRows: ["app/api/warehouse/route.js", "lib/contracts/metrics.mjs", "lib/db/repos/assumptions.mjs", "lib/db/repos/coating.mjs", "lib/db/repos/field.mjs", "lib/db/repos/line-list.mjs",
