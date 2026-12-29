@@ -75,7 +75,39 @@ export function Hl({ text, q }) {
   return <>{splitHits(text, q).map((p, i) => (p.hit ? <mark key={i} style={{ background: "#ffe14d", color: "#111", padding: 0 }}>{p.text}</mark> : <span key={i}>{p.text}</span>))}</>;
 }
 
-export default function ActivityGrid({ data, columns: own, defaultCols, storeKey, selected, onSelect, onOpen = null, keep = null, onVisible = null, gantt = true, toolbar = null, persist = true, ops = null, customKey = null, planningDates = false, onEditIdentifiers, onEditActivityNo }) {
+function RowLockIcon({ editable }) {
+  const { t } = usePrefs();
+  return editable ? (
+    <svg
+      width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#16a34a" strokeWidth="2.4"
+      strokeLinecap="round" strokeLinejoin="round" aria-label={t("ep.lock.open")} title={t("ep.lock.openTip")}
+      data-row-lock="open"
+      style={{ display: "inline-block", verticalAlign: "-2px", marginInlineEnd: 4, flexShrink: 0 }}
+    >
+      <rect x="4" y="11" width="16" height="10" rx="2" />
+      <path d="M8 11V7a4 4 0 0 1 7.4-2.1" />
+    </svg>
+  ) : (
+    <svg
+      width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#dc2626" strokeWidth="2.4"
+      strokeLinecap="round" strokeLinejoin="round" aria-label={t("ep.lock.closed")} title={t("ep.lock.closedTip")}
+      data-row-lock="closed"
+      style={{ display: "inline-block", verticalAlign: "-2px", marginInlineEnd: 4, flexShrink: 0 }}
+    >
+      <rect x="4" y="11" width="16" height="10" rx="2" />
+      <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+    </svg>
+  );
+}
+
+export default function ActivityGrid({ data, columns: own, defaultCols, storeKey, selected, onSelect, onOpen = null, keep = null, onVisible = null, gantt = true, toolbar = null, persist = true, ops = null, customKey = null, planningDates = false, onEditIdentifiers, onEditActivityNo, rowEditable = null }) {
+  const isRowEditable = (r) => {
+    if (!rowEditable || r.kind === "draft") return true;
+    if (typeof rowEditable === "function") return !!rowEditable(r);
+    if (rowEditable instanceof Set) return rowEditable.has(r.id);
+    if (Array.isArray(rowEditable)) return rowEditable.includes(r.id);
+    return true;
+  };
   const all = useMemo(() => flatRows(data.roots), [data]);
   const { t, locale } = usePrefs();
   // the project's own columns (owner's requirements 2026-10-22, item 7): shown after the page's, unless unticked; a row's value kept by its id
@@ -454,9 +486,9 @@ export default function ActivityGrid({ data, columns: own, defaultCols, storeKey
               return (
                 <tr key={r.id} data-row={r.item.code || (r.kind === "draft" ? "__draft" : "")} data-kind={r.kind} data-row-id={r.id} tabIndex={r.kind === "draft" ? undefined : 0} className={[isSel ? "sel" : "", ed ? "p6-editing" : ""].join(" ").trim() || undefined}
                   {...dragProps(r, ed)}
-                  onClick={(e) => { if (e.target.closest("input,select,button,textarea")) return; if (r.kind === "draft" || ed) return; e.currentTarget.focus(); ops ? open(r) : onSelect && onSelect(r); }}
-                  onDoubleClick={onOpen ? (e) => { if (e.target.closest("input,select,button,textarea") || r.kind !== "act") return; onOpen(r); } : undefined}
-                  onContextMenu={ops && r.kind !== "draft" ? (e) => { e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY, row: r }); } : undefined}
+                  onClick={(e) => { if (e.target.closest("input,select,button,textarea")) return; if (r.kind === "draft" || ed) return; e.currentTarget.focus(); (ops && isRowEditable(r)) ? open(r) : onSelect && onSelect(r); }}
+                  onDoubleClick={onOpen ? (e) => { if (e.target.closest("input,select,button,textarea") || r.kind !== "act" || !isRowEditable(r)) return; onOpen(r); } : undefined}
+                  onContextMenu={ops && r.kind !== "draft" && isRowEditable(r) ? (e) => { e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY, row: r }); } : undefined}
                   style={{ height: ROW, background: r.kind === "node" ? tint(r.color) : undefined, fontWeight: r.kind === "node" ? 600 : undefined,
                     ...(ops?.drop && r.kind === "node" ? { cursor: "grab", ...dnd.look(r) } : {}) }}>
                   {ops && <td className="p6-pick">{r.kind !== "draft" && <input type="checkbox" aria-label={t("gr.pickRow", { code: r.item.code })}
@@ -470,6 +502,7 @@ export default function ActivityGrid({ data, columns: own, defaultCols, storeKey
                         ? <button type="button" className="p6-tog" aria-label={t(closed.has(r.id) ? "ep.g.open" : "ep.close")} onClick={(e) => { e.stopPropagation(); flip(r.id); }}
                           style={{ visibility: hasKids.has(r.id) ? "visible" : "hidden" }}>{closed.has(r.id) ? "▸" : "▾"}</button>
                         : <span className="p6-tog" aria-hidden="true">·</span>)}
+                      {rowEditable && r.kind !== "draft" && c.key === "code" && <RowLockIcon editable={isRowEditable(r)} />}
                       {ed && field(c.key)?.type === "select" ? (
                         <select className="p6-in" data-field={c.key} aria-label={t(c.title)} value={ed.values[c.key] ?? ""} onChange={(e) => setEditing({ ...ed, values: { ...ed.values, [c.key]: e.target.value } })}>
                           <option value="">—</option>{field(c.key).options.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
@@ -491,7 +524,18 @@ export default function ActivityGrid({ data, columns: own, defaultCols, storeKey
           </table>
           {rows.length === 0 && <p className="empty-note">{t("ep.g.noRows")}</p>}
           {menu && typeof document !== "undefined" && createPortal(
-            <FloatBox className="p6-menu card" role="menu" aria-label={t("gr.menu")} style={{ left: menu.x, top: menu.y }} onClose={() => setMenu(null)} onClick={(e) => e.stopPropagation()} data-row-menu>
+            <FloatBox
+              className="p6-menu card"
+              role="menu"
+              aria-label={t("gr.menu")}
+              style={{
+                left: Math.max(8, Math.min(menu.x, (window.innerWidth || 1200) - 260)),
+                top: Math.max(8, Math.min(menu.y, (window.innerHeight || 800) - 240)),
+              }}
+              onClose={() => setMenu(null)}
+              onClick={(e) => e.stopPropagation()}
+              data-row-menu
+            >
               {fieldsOf(menu.row).length > 0 && <button type="button" role="menuitem" onClick={() => { setMenu(null); open(menu.row); }}>{t("gr.edit")}</button>}
               {ops.create && <button type="button" role="menuitem" onClick={() => { const n = nodeOf(menu.row); setMenu(null); if (n) addUnder(n); }}>{t("gr.addChild", { name: nodeOf(menu.row)?.item.name || "" })}</button>}
               {ops.reorder && (ops.reorderable ? ops.reorderable(menu.row) : menu.row.kind === "node") && <>

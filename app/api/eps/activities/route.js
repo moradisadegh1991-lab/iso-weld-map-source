@@ -247,6 +247,7 @@ export async function POST(request) {
           reportId: b.requestReportId || b.reportId || null,
           formKey,
           action,
+          entityId: b.activityId || null,
         });
       }
       if (reqCtx && kind.endsWith("-remove")) {

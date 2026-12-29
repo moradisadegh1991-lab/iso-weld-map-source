@@ -99,7 +99,14 @@ export default function PlanningPage() {
     { key: "pDays", title: t("ep.pl.days"), width: 60, mono: true, get: (r, x) => (plan.get(r.id) ? x.fmt(plan.get(r.id).days) : "") },
     { key: "pFinish", title: t("ep.pl.finish"), width: 90, mono: true, get: (r, x) => (plan.get(r.id) ? x.day(plan.get(r.id).end_on) : "") },
     { key: "pBefore", title: t("ep.pl.doneBefore"), width: 90, mono: true, get: (r, x) => (plan.get(r.id) ? x.fmt(plan.get(r.id).done_before, 10) : "") },
-    { key: "pPlanned", title: t("ep.pl.planned"), width: 90, mono: true, get: (r, x) => (plan.get(r.id) ? x.fmt(plan.get(r.id).volume_plan, 10) : "") },
+    { key: "pPlanned", title: t("ep.pl.planned"), width: 130, mono: true, get: (r, x) => {
+      const pr = plan.get(r.id);
+      if (!pr) return "";
+      if (pr.stageChanged && pr.stage1VolumePlan != null) {
+        return <><b style={{ color: pr.stageColor || "var(--cy)" }}>{x.fmt(pr.volume_plan, 10)}</b> <span className="sm muted">({t("ep.stage1Val", { v: x.fmt(pr.stage1VolumePlan, 10) })})</span></>;
+      }
+      return x.fmt(pr.volume_plan, 10);
+    } },
     // the version's cost and float, read from its planning rows (item 4)
     ...PLAN_COST_COLUMNS.map((c) => ({ ...c, get: (r, x) => (plan.get(r.id)?.[c.field.col] != null ? x.fmt(plan.get(r.id)[c.field.col], 4) : "") })),
   ], [plan, t]);
@@ -163,6 +170,7 @@ export default function PlanningPage() {
       <div style={{ height }}>
         <ActivityGrid planningDates data={tree.data} columns={columns} defaultCols={["code", "activityNo", "name", "unit", "volActual", "done", "inPlan", "pStart", "pDays", "pFinish", "pBefore", "pPlanned"]}
           storeKey="p6-planning" selected={sel?.id} onSelect={(r) => setSel(r)} onVisible={setVisible}
+          rowEditable={selectedRequest ? (r) => (canEditHere || canCreateHere) && (!selectedRequest.allowedScopeIds || selectedRequest.allowedScopeIds.includes(r.id)) : null}
           onEditIdentifiers={canEditHere ? (row) => {
             const p = plan.get(row.id);
             if (p) setIdentifierEdit({ versionId, activity: p, planId: p.id });
@@ -180,6 +188,10 @@ export default function PlanningPage() {
           value={plan.get(selectedActivityId).calendar_id} inherited={tree.data.version.calendar?.name}
           disabled={!canEditHere || busy} onChange={(calendarId) => post({ kind: "plan-edit", id: plan.get(selectedActivityId).id, calendarId }, () => t("ep.cal.saved"))} />}
         <PlanningActivityHistory data={history.data} selected={sel} loading={history.busy} error={history.error}
+          canEdit={canEditHere}
+          canDelete={baseMay && reqAllowsDelete}
+          onEditRow={(r) => post({ kind: "plan-edit", id: r.id, startOn: r.startOn, endOn: r.endOn, days: r.days, doneBefore: r.doneBefore, volumePlan: r.volumePlan, description: r.description }, () => t("ep.hist.saved"))}
+          onDeleteRow={(r) => post({ kind: "plan-remove", id: r.id, ids: [r.id] }, () => t("ep.hist.removed"))}
           onEditIdentifiers={canEditHere && selectedActivityId && plan.has(selectedActivityId) ? () => {
             setIdentifierEdit({ versionId, activity: plan.get(selectedActivityId), planId: plan.get(selectedActivityId).id });
           } : undefined}

@@ -95,7 +95,15 @@ export default function DailyReportPreviewPage() {
   const one = (r) => (r.kind === "act" && mine.get(r.id)?.length === 1 ? mine.get(r.id)[0] : null);
   const progress = useMemo(() => periodColumns(tree.data?.roots || [], lines.data?.lines || [], appliedDays), [tree.data, lines.data, d0, selectedDays]);
   const columns = useMemo(() => [...COLUMNS,
-    { key: "dQty", title: t("ep.dp.qty"), width: 95, mono: true, get: (r, x) => { const l = mine.get(r.id); return l ? x.fmt(l.reduce((s, y) => s + Number(y.qty || 0), 0), 10) : ""; } },
+    { key: "dQty", title: t("ep.dp.qty"), width: 130, mono: true, get: (r, x) => {
+      const l = mine.get(r.id);
+      if (!l) return "";
+      const effSum = l.reduce((s, y) => s + Number(y.qty || 0), 0);
+      const changed = l.find((y) => y.stageChanged);
+      if (!changed) return x.fmt(effSum, 10);
+      const st1Sum = l.reduce((s, y) => s + Number(y.stage1Qty != null ? y.stage1Qty : (y.qty || 0)), 0);
+      return <><b style={{ color: changed.stageColor || "var(--cy)" }}>{x.fmt(effSum, 10)}</b> <span className="sm muted">({t("ep.stage1Val", { v: x.fmt(st1Sum, 10) })})</span></>;
+    } },
     { key: "dMark", title: t("ep.dp.mark"), width: 90, get: (r) => (one(r)?.mark || (mine.get(r.id)?.length > 1 ? t("ep.dp.lines", { n: mine.get(r.id).length }) : "")) },
     { key: "dNotes", title: t("ep.dp.notes"), width: 160, get: (r) => one(r)?.notes || "" },
     ...[["TPP", "planTotal"], ["TPA", "actualTotal"], ["CPP", "planDay"], ["CPA", "actualDay"]].map(([key, label]) => ({

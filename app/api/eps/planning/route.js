@@ -121,7 +121,7 @@ export async function POST(request) {
         "plan-add": () => plan.addToPlan(db, a),
         "plan-identifiers": () => plan.changePlanIdentifiers(db, a),
         "plan-edit": () => plan.savePlanRow(db, a),
-        "plan-remove": () => plan.removePlanRows(db, a),
+        "plan-remove": () => plan.removePlanRows(db, { ...a, ids: Array.isArray(b.ids) ? b.ids : (b.id ? [b.id] : []) }),
         "plan-copy": () => plan.copyPlan(db, { ...a, replace: b.replace === true || b.replace === "true" }),
         req: () => plan.saveRequirement(db, a),
         "req-remove": () => plan.removeRequirement(db, a),
@@ -142,6 +142,8 @@ export async function POST(request) {
       if (wantsRequest) {
         const action = ["plan-remove", "req-remove", "comment-remove"].includes(kind) ? "delete"
           : ["plan-add", "plan-copy", "plan-import"].includes(kind) ? "create" : "update";
+        const planIds = Array.isArray(b.ids) ? b.ids : (b.id ? [b.id] : []);
+        const targetEntityId = b.activityId || (Array.isArray(b.activityIds) && b.activityIds.length === 1 ? b.activityIds[0] : null);
         reqCtx = await assertRequestWriteAccess(db, {
           projectId,
           contractId,
@@ -149,11 +151,12 @@ export async function POST(request) {
           reportId: b.reportId || null,
           formKey: "planning",
           action,
+          entityId: targetEntityId,
         });
         if (kind === "plan-edit" && b.id) {
           beforeRows = (await db.query("SELECT * FROM activity_plan WHERE id = $1 AND project_id = $2", [b.id, projectId])).rows;
-        } else if (kind === "plan-remove" && Array.isArray(b.ids) && b.ids.length) {
-          beforeRows = (await db.query("SELECT * FROM activity_plan WHERE id = ANY($1::uuid[]) AND project_id = $2", [b.ids, projectId])).rows;
+        } else if (kind === "plan-remove" && planIds.length) {
+          beforeRows = (await db.query("SELECT * FROM activity_plan WHERE id = ANY($1::uuid[]) AND project_id = $2", [planIds, projectId])).rows;
         } else if (kind === "plan-identifiers" && b.id) {
           beforeRows = (await db.query("SELECT * FROM activity_plan WHERE id = $1 AND project_id = $2", [b.id, projectId])).rows;
         } else if (kind === "req-remove" && b.id) {

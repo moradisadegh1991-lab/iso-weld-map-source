@@ -1,6 +1,6 @@
 "use client";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { DUTY_PLANNING_FORMS } from "../../lib/eps/duty-forms.mjs";
-import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { usePlatform, useProjectData } from "../../lib/client/platform.mjs";
 import { useConfirm } from "../ui/ConfirmDialog";
@@ -8,6 +8,7 @@ import Fold from "../../components/ui/Fold";
 import TreeEditor from "../../components/ui/TreeEditor";
 import TableKit from "../../components/ui/TableKit";
 import TileTabs from "../ui/TileTabs";
+import { FieldAdvancedConfig } from "../forms/FieldSchemaEditor";
 import { usePrefs } from "../../lib/client/prefs.mjs";
 
 /**
@@ -485,6 +486,10 @@ export default function ReportSetup({ rolesOnly = false }) {
                 <div className="field"><label htmlFor="wf-parent">{tr("rs.parent")}</label>
                   <select id="wf-parent" value={nw.parentId} onChange={(e) => setNw({ ...nw, parentId: e.target.value })}>
                     <option value="">{tr("rs.root")}</option>{data.workflows.filter((w) => w.id !== nw.id && (!contractId || !w.contractId || w.contractId === contractId)).map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}</select></div>
+                <div className="field"><label htmlFor="wf-docno">شماره سند</label><input id="wf-docno" dir="ltr" value={nw.docNo || ""} onChange={(e) => setNw({ ...nw, docNo: e.target.value })} placeholder="DOC-WF-001" /></div>
+                <div className="field"><label htmlFor="wf-revno">شماره بازنگری</label><input id="wf-revno" dir="ltr" value={nw.revisionNo || ""} onChange={(e) => setNw({ ...nw, revisionNo: e.target.value })} placeholder="Rev 0" /></div>
+                <div className="field"><label htmlFor="wf-revdate">تاریخ بازنگری</label><input id="wf-revdate" type="date" value={nw.revisionDate || ""} onChange={(e) => setNw({ ...nw, revisionDate: e.target.value })} /></div>
+                <div className="field"><label htmlFor="wf-reqname">نام درخواست‌کننده</label><input id="wf-reqname" value={nw.requesterName || ""} onChange={(e) => setNw({ ...nw, requesterName: e.target.value })} /></div>
               </div>
               <button className="btn" type="submit">{tr("rs.saveNode")}</button>
             </form>
@@ -747,14 +752,18 @@ const SUBFORM_TITLES = {
   headers: "تعریف سربرگ‌ها",
 };
 const FIELD_TYPE_LABELS = {
+  short_text: "متن کوتاه",
+  long_text: "متن بلند (قابل تغییر اندازه)",
   text: "متن",
-  number: "عدد",
+  number: "عدد صحیح",
+  decimal: "عدد اعشاری",
   date: "تاریخ",
   select: "انتخابی",
   listbox: "لیست‌باکس",
   combobox: "کمبوباکس",
   check: "بله / خیر",
   attachment: "پیوست‌ها",
+  conditional: "شرطی (قواعد / فرمول)",
 };
 
 function Workflow({ wf, data, post, perm, tr, contractId = null, mayEditTree = false, onEditNode = null }) {
@@ -874,6 +883,16 @@ function Workflow({ wf, data, post, perm, tr, contractId = null, mayEditTree = f
                     ? <>{tr("rs.currentContractEditable")} <span className="mono sm">({wf.contractNo || currentContract?.contract_no})</span></>
                     : tr("rs.projectWorkflow")}
               </td>
+            </tr>
+            <tr>
+              <th>شماره سند</th>
+              <td className="mono">{wf.docNo || "—"}</td>
+              <th>شماره بازنگری / تاریخ بازنگری</th>
+              <td className="mono">{wf.revisionNo || "—"} {wf.revisionDate ? `(${wf.revisionDate})` : ""}</td>
+            </tr>
+            <tr>
+              <th>نام درخواست‌کننده</th>
+              <td colSpan={3}>{wf.requesterName || "—"}</td>
             </tr>
             <tr>
               <th>{tr("rs.forms")}</th>
@@ -1192,6 +1211,9 @@ const BLANK_WF_FIELD = { label: "", key: "", type: "text", required: false, opti
 const BLANK_WF_SUBFORM = { title: "", key: "", fields: [] };
 
 function WorkflowHeadersSubform({ wf, fieldTypes, canEdit, post }) {
+  const { projectId } = usePlatform();
+  const [openAdv, setOpenAdv] = useState({});
+  const [openSfAdv, setOpenSfAdv] = useState({});
   const [fields, setFields] = useState(() =>
     (Array.isArray(wf.headerFields) ? wf.headerFields : []).map((f) => ({
       ...BLANK_WF_FIELD,
@@ -1213,6 +1235,7 @@ function WorkflowHeadersSubform({ wf, fieldTypes, canEdit, post }) {
   const [coverEnabled, setCoverEnabled] = useState(!!wf.coverEnabled);
   const mergedFieldTypes = { ...FIELD_TYPE_LABELS, ...(fieldTypes || {}) };
   const put = (i, k, v) => setFields((prev) => prev.map((x, j) => (j === i ? { ...x, [k]: v } : x)));
+  const putFull = (i, nextObj) => setFields((prev) => prev.map((x, j) => (j === i ? nextObj : x)));
   const move = (i, d) => setFields((prev) => {
     const next = [...prev];
     const [item] = next.splice(i, 1);
@@ -1230,6 +1253,9 @@ function WorkflowHeadersSubform({ wf, fieldTypes, canEdit, post }) {
   const putSfField = (si, fi, k, v) => setSubforms((prev) => prev.map((s, j) => (
     j === si ? { ...s, fields: s.fields.map((f, idx) => (idx === fi ? { ...f, [k]: v } : f)) } : s
   )));
+  const putSfFieldFull = (si, fi, nextObj) => setSubforms((prev) => prev.map((s, j) => (
+    j === si ? { ...s, fields: s.fields.map((f, idx) => (idx === fi ? nextObj : f)) } : s
+  )));
   const addSfField = (si) => setSubforms((prev) => prev.map((s, j) => (
     j === si ? { ...s, fields: [...s.fields, { ...BLANK_WF_FIELD }] } : s
   )));
@@ -1244,7 +1270,7 @@ function WorkflowHeadersSubform({ wf, fieldTypes, canEdit, post }) {
     }}>
       <h2>تعریف سربرگ‌های گردش کار</h2>
       <p className="sm muted">
-        فیلدهای سربرگ برای ایجاد و ویرایش درخواست‌های این گردش کار در «درخواست‌های من». فیلدهای لیست‌باکس و کمبوباکس داده‌های قبلی ثبت‌شده در همین گردش کار را نیز خلاصه و پیشنهاد می‌کنند.
+        فیلدهای سربرگ برای ایجاد و ویرایش درخواست‌های این گردش کار در «درخواست‌های من». فیلدهای لیست‌باکس و کمبوباکس، شماره‌گذاری خودکار و فیلدهای شرطی در بخش تنظیمات هر ردیف قابل پیکربندی هستند.
       </p>
       <label className="sm" style={{ display: "flex", gap: 6, alignItems: "center", marginBottom: 8 }}>
         <input type="checkbox" disabled={!canEdit} checked={coverEnabled} onChange={(e) => setCoverEnabled(e.target.checked)} />
@@ -1258,7 +1284,7 @@ function WorkflowHeadersSubform({ wf, fieldTypes, canEdit, post }) {
               <th>عنوان</th>
               <th>کلید (لاتین)</th>
               <th>نوع</th>
-              <th>گزینه‌ها</th>
+              <th>گزینه‌ها / تنظیمات</th>
               <th>لازم</th>
               <th />
             </tr>
@@ -1267,33 +1293,54 @@ function WorkflowHeadersSubform({ wf, fieldTypes, canEdit, post }) {
             {fields.length === 0 && (
               <tr><td colSpan={7} className="muted sm">هنوز فیلد سربرگی تعریف نشده است.</td></tr>
             )}
-            {fields.map((x, i) => (
-              <tr key={i} data-wf-header-row>
-                <td className="mono">{i + 1}</td>
-                <td><input aria-label={`عنوان سربرگ ${i + 1}`} disabled={!canEdit} value={x.label} onChange={(e) => put(i, "label", e.target.value)} required /></td>
-                <td><input aria-label={`کلید سربرگ ${i + 1}`} dir="ltr" disabled={!canEdit} value={x.key} placeholder={`h${i + 1}`} onChange={(e) => put(i, "key", e.target.value)} style={{ width: 90 }} /></td>
-                <td>
-                  <select aria-label={`نوع سربرگ ${i + 1}`} disabled={!canEdit} value={x.type} onChange={(e) => put(i, "type", e.target.value)}>
-                    {Object.entries(mergedFieldTypes).map(([k, lbl]) => <option key={k} value={k}>{lbl}</option>)}
-                  </select>
-                </td>
-                <td>
-                  {["select", "listbox", "combobox"].includes(x.type)
-                    ? <input aria-label={`گزینه‌های سربرگ ${i + 1}`} disabled={!canEdit} value={x.options} placeholder="با ، جدا کنید (اختیاری برای لیست‌باکس/کمبوباکس)" onChange={(e) => put(i, "options", e.target.value)} />
-                    : <span className="muted">—</span>}
-                </td>
-                <td><input type="checkbox" aria-label={`لازم سربرگ ${i + 1}`} disabled={!canEdit} checked={!!x.required} onChange={(e) => put(i, "required", e.target.checked)} /></td>
-                <td style={{ whiteSpace: "nowrap" }}>
-                  {canEdit && (
-                    <>
-                      <button className="btn ghost sm" type="button" disabled={i === 0} onClick={() => move(i, -1)} aria-label="بالا">▲</button>
-                      <button className="btn ghost sm" type="button" disabled={i === fields.length - 1} onClick={() => move(i, 1)} aria-label="پایین">▼</button>
-                      <button className="btn ghost sm" type="button" onClick={() => setFields(fields.filter((_, j) => j !== i))}>حذف</button>
-                    </>
+            {fields.map((x, i) => {
+              const hasAdv = ["short_text", "text", "number", "decimal", "select", "listbox", "combobox", "conditional"].includes(x.type);
+              const advOpen = !!openAdv[i];
+              return (
+                <React.Fragment key={i}>
+                  <tr data-wf-header-row>
+                    <td className="mono">{i + 1}</td>
+                    <td><input aria-label={`عنوان سربرگ ${i + 1}`} disabled={!canEdit} value={x.label} onChange={(e) => put(i, "label", e.target.value)} required /></td>
+                    <td><input aria-label={`کلید سربرگ ${i + 1}`} dir="ltr" disabled={!canEdit} value={x.key} placeholder={`h${i + 1}`} onChange={(e) => put(i, "key", e.target.value)} style={{ width: 90 }} /></td>
+                    <td>
+                      <select aria-label={`نوع سربرگ ${i + 1}`} disabled={!canEdit} value={x.type} onChange={(e) => put(i, "type", e.target.value)}>
+                        {Object.entries(mergedFieldTypes).map(([k, lbl]) => <option key={k} value={k}>{lbl}</option>)}
+                      </select>
+                    </td>
+                    <td>
+                      <div className="row" style={{ gap: 4, alignItems: "center" }}>
+                        {["select", "listbox", "combobox"].includes(x.type) && (
+                          <input aria-label={`گزینه‌های سربرگ ${i + 1}`} disabled={!canEdit} value={Array.isArray(x.options) ? x.options.join("، ") : (x.options || "")} placeholder="با ، جدا کنید" onChange={(e) => put(i, "options", e.target.value)} style={{ minWidth: 100 }} />
+                        )}
+                        {hasAdv && (
+                          <button type="button" className={`btn ghost sm${advOpen ? " on" : ""}`} onClick={() => setOpenAdv((p) => ({ ...p, [i]: !p[i] }))}>
+                            {advOpen ? "بستن تنظیمات" : "تنظیمات"}
+                          </button>
+                        )}
+                        {!hasAdv && <span className="muted">—</span>}
+                      </div>
+                    </td>
+                    <td><input type="checkbox" aria-label={`لازم سربرگ ${i + 1}`} disabled={!canEdit} checked={!!x.required} onChange={(e) => put(i, "required", e.target.checked)} /></td>
+                    <td style={{ whiteSpace: "nowrap" }}>
+                      {canEdit && (
+                        <>
+                          <button className="btn ghost sm" type="button" disabled={i === 0} onClick={() => move(i, -1)} aria-label="بالا">▲</button>
+                          <button className="btn ghost sm" type="button" disabled={i === fields.length - 1} onClick={() => move(i, 1)} aria-label="پایین">▼</button>
+                          <button className="btn ghost sm" type="button" onClick={() => setFields(fields.filter((_, j) => j !== i))}>حذف</button>
+                        </>
+                      )}
+                    </td>
+                  </tr>
+                  {advOpen && (
+                    <tr>
+                      <td colSpan={7}>
+                        <FieldAdvancedConfig field={x} onChange={(next) => putFull(i, next)} projectId={projectId} siblingFields={fields} />
+                      </td>
+                    </tr>
                   )}
-                </td>
-              </tr>
-            ))}
+                </React.Fragment>
+              );
+            })}
           </tbody>
         </table>
       </div>
@@ -1309,7 +1356,7 @@ function WorkflowHeadersSubform({ wf, fieldTypes, canEdit, post }) {
           <div>
             <h3 style={{ margin: 0 }}>زیرفرم‌های سفارشی گردش کار ({subforms.length})</h3>
             <p className="sm muted" style={{ margin: "2px 0 8px" }}>
-              هر زیرفرم به صورت یک تایل افقی مجزا در صفحهٔ لیست درخواست‌ها نمایش داده می‌شود و می‌تواند چندین فیلد (از جمله پیوست‌ها) داشته باشد.
+              هر زیرفرم به صورت یک تایل افقی مجزا در صفحهٔ لیست درخواست‌ها نمایش داده می‌شود و می‌تواند چندین فیلد (از جمله پیوست‌ها و شرطی) داشته باشد.
             </p>
           </div>
           {canEdit && (
@@ -1349,31 +1396,53 @@ function WorkflowHeadersSubform({ wf, fieldTypes, canEdit, post }) {
                 <div className="tablewrap">
                   <table className="dtable sm">
                     <thead>
-                      <tr><th>#</th><th>عنوان فیلد</th><th>کلید</th><th>نوع</th><th>گزینه‌ها</th><th>لازم</th><th /></tr>
+                      <tr><th>#</th><th>عنوان فیلد</th><th>کلید</th><th>نوع</th><th>گزینه‌ها / تنظیمات</th><th>لازم</th><th /></tr>
                     </thead>
                     <tbody>
                       {sf.fields.length === 0 && <tr><td colSpan={7} className="muted sm">فیلدی تعریف نشده است.</td></tr>}
-                      {sf.fields.map((fld, fi) => (
-                        <tr key={fi}>
-                          <td className="mono">{fi + 1}</td>
-                          <td><input required disabled={!canEdit} value={fld.label} onChange={(e) => putSfField(si, fi, "label", e.target.value)} /></td>
-                          <td><input dir="ltr" disabled={!canEdit} value={fld.key} placeholder={`f${fi + 1}`} style={{ width: 84 }} onChange={(e) => putSfField(si, fi, "key", e.target.value)} /></td>
-                          <td>
-                            <select disabled={!canEdit} value={fld.type} onChange={(e) => putSfField(si, fi, "type", e.target.value)}>
-                              {Object.entries(mergedFieldTypes).map(([k, lbl]) => <option key={k} value={k}>{lbl}</option>)}
-                            </select>
-                          </td>
-                          <td>
-                            {["select", "listbox", "combobox"].includes(fld.type)
-                              ? <input disabled={!canEdit} value={fld.options} placeholder="با ، جدا کنید" onChange={(e) => putSfField(si, fi, "options", e.target.value)} />
-                              : <span className="muted">—</span>}
-                          </td>
-                          <td><input type="checkbox" disabled={!canEdit} checked={!!fld.required} onChange={(e) => putSfField(si, fi, "required", e.target.checked)} /></td>
-                          <td>
-                            {canEdit && <button className="btn ghost sm" type="button" onClick={() => removeSfField(si, fi)}>حذف</button>}
-                          </td>
-                        </tr>
-                      ))}
+                      {sf.fields.map((fld, fi) => {
+                        const sfKey = `${si}:${fi}`;
+                        const hasAdv = ["short_text", "text", "number", "decimal", "select", "listbox", "combobox", "conditional"].includes(fld.type);
+                        const advOpen = !!openSfAdv[sfKey];
+                        return (
+                          <React.Fragment key={fi}>
+                            <tr>
+                              <td className="mono">{fi + 1}</td>
+                              <td><input required disabled={!canEdit} value={fld.label} onChange={(e) => putSfField(si, fi, "label", e.target.value)} /></td>
+                              <td><input dir="ltr" disabled={!canEdit} value={fld.key} placeholder={`f${fi + 1}`} style={{ width: 84 }} onChange={(e) => putSfField(si, fi, "key", e.target.value)} /></td>
+                              <td>
+                                <select disabled={!canEdit} value={fld.type} onChange={(e) => putSfField(si, fi, "type", e.target.value)}>
+                                  {Object.entries(mergedFieldTypes).map(([k, lbl]) => <option key={k} value={k}>{lbl}</option>)}
+                                </select>
+                              </td>
+                              <td>
+                                <div className="row" style={{ gap: 4, alignItems: "center" }}>
+                                  {["select", "listbox", "combobox"].includes(fld.type) && (
+                                    <input disabled={!canEdit} value={Array.isArray(fld.options) ? fld.options.join("، ") : (fld.options || "")} placeholder="با ، جدا کنید" onChange={(e) => putSfField(si, fi, "options", e.target.value)} style={{ minWidth: 90 }} />
+                                  )}
+                                  {hasAdv && (
+                                    <button type="button" className={`btn ghost sm${advOpen ? " on" : ""}`} onClick={() => setOpenSfAdv((p) => ({ ...p, [sfKey]: !p[sfKey] }))}>
+                                      {advOpen ? "بستن تنظیمات" : "تنظیمات"}
+                                    </button>
+                                  )}
+                                  {!hasAdv && <span className="muted">—</span>}
+                                </div>
+                              </td>
+                              <td><input type="checkbox" disabled={!canEdit} checked={!!fld.required} onChange={(e) => putSfField(si, fi, "required", e.target.checked)} /></td>
+                              <td>
+                                {canEdit && <button className="btn ghost sm" type="button" onClick={() => removeSfField(si, fi)}>حذف</button>}
+                              </td>
+                            </tr>
+                            {advOpen && (
+                              <tr>
+                                <td colSpan={7}>
+                                  <FieldAdvancedConfig field={fld} onChange={(next) => putSfFieldFull(si, fi, next)} projectId={projectId} siblingFields={sf.fields} />
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

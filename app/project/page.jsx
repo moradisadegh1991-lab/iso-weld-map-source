@@ -1,9 +1,11 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { usePlatform, useProjectData } from "../../lib/client/platform.mjs";
 import { can, ACTIONS } from "../../lib/authz.mjs";
 import { ERECTION_STANDARDS } from "../../lib/structural/steel.mjs";
 import TableKit from "../../components/ui/TableKit";
+import { RequestSelector } from "../../components/eps/RequestSelector";
+import ChangeRequestHistoryTable from "../../components/eps/ChangeRequestHistoryTable";
 import Tabs from "../../components/ui/Tabs";
 import StakeholderRoles from "../../components/contracts/StakeholderRoles";
 
@@ -515,50 +517,371 @@ function UnitsCard({ projectId, call, editable, projectGrade }) {
   );
 }
 
+function highlightSearch(text, query) {
+  const s = String(text ?? "");
+  const q = String(query ?? "").trim();
+  if (!q) return s;
+  const idx = s.toLowerCase().indexOf(q.toLowerCase());
+  if (idx < 0) return s;
+  return (
+    <>
+      {s.slice(0, idx)}
+      <mark style={{ background: "#fde047", color: "#111", padding: "0 2px", borderRadius: 2 }}>
+        {s.slice(idx, idx + q.length)}
+      </mark>
+      {highlightSearch(s.slice(idx + q.length), q)}
+    </>
+  );
+}
+
 /**
- * The code of every form whose numbers the platform issues, and the number
- * each will take next. A project may name a form its own way (DMW-PTW);
- * an empty code goes back to the platform's default.
+ * Hierarchical Form Codes & Auto-Numbering tree (Item 16):
+ * - Tree structure with description & version columns, click any row to edit
+ * - Live search with yellow highlight + descendants of matching/selected rows
+ * - Dynamic level buttons (سطح ۱..N) & expand/collapse toggles
+ * - Workflow-gated via top RequestSelector + bottom ChangeRequestHistoryTable
  */
 function FormCodesCard({ projectId, call, editable }) {
   const { data, error, reload } = useProjectData((id) => `/api/numbering?projectId=${id}`, []);
-  const [draft, setDraft] = useState({});
+  const [selectedRequest, setSelectedRequest] = useState(null);
+  const [query, setQuery] = useState("");
+  const [collapsed, setCollapsed] = useState({});
+  const [selectedId, setSelectedId] = useState(null);
+  const [editing, setEditing] = useState(null); // { mode: 'edit'|'create', id, form, parentId, title, code, version, description }
+  const [changeRefresh, setChangeRefresh] = useState(0);
   const [msg, setMsg] = useState(null);
-  async function save(form) {
-    setMsg(null);
+  const [ok, setOk] = useState(null);
+
+  const forms = data?.forms || [];
+  const canCreate = !!selectedRequest?.canCreate;
+  const canEdit = !!selectedRequest?.canEdit;
+  const canDelete = !!selectedRequest?.canDelete;
+
+  // Build tree structure and compute depths
+  const { roots, byId, maxDepth } = useMemo(() => {
+    const map = new Map();
+    for (const f of forms) map.set(f.id, { ...f, children: [], depth: 0 });
+    const top = [];
+    for (const n of map.values()) {
+      if (n.parentId && map.has(n.parentId) && n.parentId !== n.id) {
+        map.get(n.parentId).children.push(n);
+      } else {
+        top.push(n);
+      }
+    }
+    let maxD = 1;
+    const assignDepth = (nodes, d) => {
+      for (const n of nodes) {
+        n.depth = d;
+        if (d > maxD) maxD = d;
+        assignDepth(n.children, d + 1);
+      }
+    };
+    assignDepth(top, 1);
+    return { roots: top, byId: map, maxDepth: maxD };
+  }, [forms]);
+
+  const applyLevel = (lvl) => {
+    const next = {};
+    const walk = (nodes) => {
+      for (const n of nodes) {
+        if (n.children.length > 0 && n.depth >= lvl) next[n.id] = true;
+        walk(n.children);
+      }
+    };
+    walk(roots);
+    setCollapsed(next);
+  };
+
+  // Flatten tree with search filter (matched nodes + their ancestors + their descendants + selected node's descendants)
+  const visibleRows = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const matchText = (n) => `${n.title || ""} ${n.code || ""} ${n.description || ""} ${n.version || ""}`.toLowerCase().includes(q);
+    const out = [];
+    const walk = (nodes, forceShow = false) => {
+      let any = false;
+      for (const n of nodes) {
+        const directMatch = !q || matchText(n);
+        const includeSubtree = forceShow || (q && directMatch) || (selectedId === n.id);
+        const childBuf = [];
+        const walkChildren = (list, fShow) => {
+          let cAny = false;
+          for (const ch of list) {
+            const cMatch = !q || matchText(ch);
+            const cForce = fShow || (q && cMatch) || (selectedId === ch.id);
+            const idx = childBuf.length;
+            childBuf.push(ch);
+            const subHit = walkChildren(ch.children, cForce);
+            if (!cForce && !subHit) childBuf.splice(idx, 1);
+            else cAny = true;
+          }
+          return cAny;
+        };
+        const subHasMatch = !q ? true : walkChildren(n.children, includeSubtree);
+        if (directMatch || forceShow || subHasMatch) {
+          any = true;
+          out.push({ node: n, directMatch: !!(q && directMatch) });
+          if (!collapsed[n.id] || q) {
+            walk(n.children, includeSubtree);
+          }
+        }
+      }
+      return any;
+    };
+    walk(roots, false);
+    return out;
+  }, [roots, query, collapsed, selectedId]);
+
+  const selectedNode = selectedId ? byId.get(selectedId) || null : null;
+
+  async function submitEdit(e) {
+    e.preventDefault();
+    if (!editing) return;
+    setMsg(null); setOk(null);
     try {
-      await call("/api/numbering", { method: "POST", body: JSON.stringify({ projectId, form, code: draft[form] ?? "" }) });
-      setDraft((d) => { const n = { ...d }; delete n[form]; return n; }); reload();
-    } catch (e) { setMsg(e.message); }
+      await call("/api/numbering", {
+        method: "POST",
+        body: JSON.stringify({
+          projectId,
+          kind: editing.mode === "create" ? "create" : "save",
+          reportId: selectedRequest?.id || null,
+          requireRequest: true,
+          id: editing.mode === "edit" ? editing.id : null,
+          form: editing.mode === "edit" ? editing.form : null,
+          parentId: editing.parentId || null,
+          title: editing.title,
+          code: editing.code,
+          version: editing.version,
+          description: editing.description,
+        }),
+      });
+      setOk(editing.mode === "create" ? "کد فرم جدید با موفقیت ایجاد شد." : "تغییرات ذخیره شد.");
+      setEditing(null);
+      setChangeRefresh((n) => n + 1);
+      reload();
+    } catch (err) {
+      setMsg(err.message);
+    }
   }
+
+  async function removeNode(node) {
+    if (!window.confirm(`حذف ردیف «${node.title} (${node.code})»؟`)) return;
+    setMsg(null); setOk(null);
+    try {
+      await call("/api/numbering", {
+        method: "POST",
+        body: JSON.stringify({
+          projectId,
+          kind: "remove",
+          reportId: selectedRequest?.id || null,
+          requireRequest: true,
+          id: node.dbId || node.id,
+          form: node.form,
+        }),
+      });
+      setOk("ردیف حذف شد.");
+      if (editing?.id === node.id) setEditing(null);
+      setChangeRefresh((n) => n + 1);
+      reload();
+    } catch (err) {
+      setMsg(err.message);
+    }
+  }
+
   return (
-    <div className="card">
+    <div className="card" data-tab="numbering" data-tab-title="کد فرم‌ها و شماره‌گذاری خودکار">
       <h2>کد فرم‌ها و شماره‌گذاری خودکار</h2>
       <p className="muted sm">
-        هر رکوردی که پلتفرم صادر می‌کند شماره‌اش را از کد فرم و شمارهٔ بعدی همان فرم می‌گیرد (مثلاً PTW-0001)؛
-        فیلد شماره را در فرم خالی بگذارید. شمارهٔ دستی نگه داشته می‌شود و هرگز دوباره صادر نمی‌شود.
-        شماره‌هایی که از بیرون می‌آیند (ترانسمیتال طراح، شمارهٔ ذوب، تگ و خط نقشه) خودکار نیستند.
+        ساختار درختی کد فرم‌ها و شماره‌گذاری خودکار پروژه. برای ایجاد، ویرایش یا حذف ردیف‌ها ابتدا یک درخواست فعال مرتبط با این صفحه انتخاب کنید.
       </p>
-      {error && <p className="err">{error}</p>}
-      {msg && <p className="err">{msg}</p>}
-      {data && (
-        <table className="dtable">
-          <thead><tr><th>فرم</th><th>کد</th><th>صادرشده</th><th>شمارهٔ بعدی</th>{editable && <th />}</tr></thead>
-          <tbody>{data.forms.map((f) => (
-            <tr key={f.form} data-form={f.form}>
-              <td>{f.title}</td>
-              <td>{editable
-                ? <input aria-label={`کد فرم ${f.title}`} dir="ltr" style={{ width: 110 }} value={draft[f.form] ?? f.code}
-                         onChange={(e) => setDraft({ ...draft, [f.form]: e.target.value })} />
-                : <span className="mono">{f.code}</span>}
-                {f.own && <span className="muted sm"> (پیش‌فرض {f.defaultCode})</span>}</td>
-              <td className="mono">{f.issued}</td>
-              <td className="mono">{f.scoped ? <span className="muted sm">به ازای هر ساب‌سیستم: 70-01-{f.code}001</span> : f.next}</td>
-              {editable && <td><button className="btn ghost" type="button" disabled={draft[f.form] === undefined} onClick={() => save(f.form)}>ذخیره</button></td>}
-            </tr>
-          ))}</tbody>
-        </table>
+
+      <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 10 }}>
+        <RequestSelector
+          projectId={projectId}
+          formKey="numbering"
+          allowNoContract
+          value={selectedRequest?.id || ""}
+          onChange={setSelectedRequest}
+          label="درخواست‌های ایجاد شده"
+        />
+        <input
+          type="search"
+          placeholder="جستجو در عنوان، کد، نسخه یا توضیحات…"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          style={{ minWidth: 230, flex: "1 1 200px" }}
+        />
+        <div className="row" style={{ gap: 4, flexWrap: "wrap" }} role="group" aria-label="سطوح درخت">
+          {Array.from({ length: maxDepth }, (_, i) => i + 1).map((lvl) => (
+            <button key={lvl} type="button" className="btn ghost sm" onClick={() => applyLevel(lvl)}>
+              سطح {lvl}
+            </button>
+          ))}
+          <button type="button" className="btn ghost sm" onClick={() => setCollapsed({})}>باز کردن همه</button>
+        </div>
+        <button
+          type="button"
+          className="btn sm"
+          disabled={!canCreate}
+          title={!canCreate ? "برای افزودن ردیف، یک درخواست فعال با مجوز ایجاد انتخاب کنید." : undefined}
+          onClick={() => setEditing({ mode: "create", id: null, form: null, parentId: selectedId || "", title: "", code: "", version: "Rev.00", description: "" })}
+        >
+          + کد فرم جدید
+        </button>
+      </div>
+
+      {!selectedRequest && (
+        <p className="sm muted" style={{ marginBottom: 8 }}>
+          نمایش فقط‌خواندنی است؛ برای ویرایش یا افزودن کد فرم، یک درخواست فعال از لیست «درخواست‌های ایجاد شده» انتخاب کنید.
+        </p>
       )}
+      {error && <p className="err">{error}</p>}
+      {msg && <p className="err" role="alert">{msg}</p>}
+      {ok && <p className="okmsg" role="status">{ok}</p>}
+
+      {editing && (
+        <form onSubmit={submitEdit} style={{ padding: 10, border: "1px solid var(--cy)", borderRadius: 6, marginBottom: 10, background: "var(--panel)" }}>
+          <h3 style={{ marginTop: 0 }}>{editing.mode === "create" ? "افزودن کد فرم جدید" : `ویرایش «${editing.title}»`}</h3>
+          <div className="grid2">
+            <div className="field">
+              <label htmlFor="fc-title">عنوان / نام فرم</label>
+              <input id="fc-title" required value={editing.title} onChange={(e) => setEditing({ ...editing, title: e.target.value })} />
+            </div>
+            <div className="field">
+              <label htmlFor="fc-code">کد فرم</label>
+              <input id="fc-code" dir="ltr" required value={editing.code} onChange={(e) => setEditing({ ...editing, code: e.target.value })} />
+            </div>
+            <div className="field">
+              <label htmlFor="fc-ver">نسخه</label>
+              <input id="fc-ver" dir="ltr" value={editing.version} onChange={(e) => setEditing({ ...editing, version: e.target.value })} placeholder="Rev.00" />
+            </div>
+            <div className="field">
+              <label htmlFor="fc-parent">گره والد</label>
+              <select id="fc-parent" value={editing.parentId || ""} onChange={(e) => setEditing({ ...editing, parentId: e.target.value })}>
+                <option value="">— ریشه (سطح ۱) —</option>
+                {forms.filter((x) => x.id !== editing.id).map((x) => (
+                  <option key={x.id} value={x.id}>{x.code} — {x.title}</option>
+                ))}
+              </select>
+            </div>
+            <div className="field" style={{ gridColumn: "1 / -1" }}>
+              <label htmlFor="fc-desc">توضیحات</label>
+              <input id="fc-desc" value={editing.description} onChange={(e) => setEditing({ ...editing, description: e.target.value })} />
+            </div>
+          </div>
+          <div className="row" style={{ gap: 6, marginTop: 8 }}>
+            <button type="submit" className="btn sm" disabled={editing.mode === "create" ? !canCreate : !canEdit}>ذخیره</button>
+            <button type="button" className="btn ghost sm" onClick={() => setEditing(null)}>انصراف</button>
+          </div>
+        </form>
+      )}
+
+      {data && (
+        <div className="tablewrap">
+          <table className="dtable sm" data-form-codes-tree>
+            <thead>
+              <tr>
+                <th>فرم / عنوان</th>
+                <th>کد</th>
+                <th>نسخه</th>
+                <th>توضیحات</th>
+                <th>صادرشده</th>
+                <th>شمارهٔ بعدی</th>
+                <th>عملیات</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visibleRows.length === 0 ? (
+                <tr><td colSpan={7} className="muted">ردیفی مطابق جستجو یافت نشد.</td></tr>
+              ) : visibleRows.map(({ node: f, directMatch }) => {
+                const hasKids = f.children.length > 0;
+                const isCol = !!collapsed[f.id];
+                const isSel = selectedId === f.id;
+                return (
+                  <tr
+                    key={f.id}
+                    data-form={f.form}
+                    className={isSel ? "sel" : undefined}
+                    style={{ cursor: "pointer", background: directMatch ? "rgba(253, 224, 71, 0.16)" : undefined }}
+                    onClick={() => {
+                      setSelectedId(f.id);
+                      if (canEdit) {
+                        setEditing({
+                          mode: "edit",
+                          id: f.id,
+                          form: f.form,
+                          parentId: f.parentId || "",
+                          title: f.title || "",
+                          code: f.code || "",
+                          version: f.version || "Rev.00",
+                          description: f.description || "",
+                        });
+                      }
+                    }}
+                  >
+                    <td style={{ paddingInlineStart: 8 + (f.depth - 1) * 20 }}>
+                      {hasKids ? (
+                        <button
+                          type="button"
+                          className="btn ghost sm"
+                          style={{ padding: "0 4px", marginInlineEnd: 4 }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setCollapsed((prev) => ({ ...prev, [f.id]: !prev[f.id] }));
+                          }}
+                        >
+                          {isCol ? "▸" : "▾"}
+                        </button>
+                      ) : <span style={{ display: "inline-block", width: 20 }} />}
+                      <b>{highlightSearch(f.title, query)}</b>
+                    </td>
+                    <td className="mono" dir="ltr">
+                      {highlightSearch(f.code, query)}
+                      {f.own && !f.isCustom && <span className="muted sm"> (پیش‌فرض {f.defaultCode})</span>}
+                    </td>
+                    <td className="mono" dir="ltr">{highlightSearch(f.version || "Rev.00", query)}</td>
+                    <td className="sm">{highlightSearch(f.description || "—", query)}</td>
+                    <td className="mono">{f.issued}</td>
+                    <td className="mono">{f.scoped ? <span className="muted sm">70-01-{f.code}001</span> : f.next}</td>
+                    <td className="row" style={{ gap: 4, whiteSpace: "nowrap" }} onClick={(e) => e.stopPropagation()}>
+                      {canCreate && (
+                        <button
+                          type="button"
+                          className="btn ghost sm"
+                          onClick={() => setEditing({ mode: "create", id: null, form: null, parentId: f.id, title: "", code: "", version: "Rev.00", description: "" })}
+                        >
+                          + زیرمجموعه
+                        </button>
+                      )}
+                      {canDelete && (f.isCustom || f.own) && (
+                        <button
+                          type="button"
+                          className="btn ghost sm"
+                          style={{ color: "var(--bad)" }}
+                          onClick={() => removeNode(f)}
+                        >
+                          حذف
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <div style={{ marginTop: 14, paddingTop: 10, borderTop: "1px solid var(--rule)" }}>
+        <ChangeRequestHistoryTable
+          projectId={projectId}
+          formKey="numbering"
+          entityId={selectedNode?.dbId || null}
+          title="تاریخچهٔ تغییرات کد فرم‌ها و شماره‌گذاری خودکار"
+          emptyText={selectedNode ? "برای این کد فرم هنوز تغییر تأییدشده‌ای از طریق گردش کار ثبت نشده است." : "یک ردیف از درخت بالا انتخاب کنید تا تاریخچهٔ تغییرات آن نمایش داده شود."}
+          refreshKey={changeRefresh}
+        />
+      </div>
     </div>
   );
 }

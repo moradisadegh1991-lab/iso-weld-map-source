@@ -31,7 +31,11 @@ export const COLUMNS = [
   { key: "unit", title: "ep.unit", width: 55, get: (r) => r.item.unit || "" },
   { key: "volPlan", title: "ep.col.volPlan", width: 85, mono: true, get: (r, x) => x.fmt(r.kind === "act" ? r.item.volumePlan : r.item.volume_plan) },
   { key: "volActual", title: "ep.col.volActual", width: 85, mono: true, get: (r, x) => x.fmt(r.kind === "act" ? r.item.volumeActual : r.item.volume_actual) },
-  { key: "done", title: "ep.done", width: 85, mono: true, get: (r, x) => (r.kind === "act" ? x.fmt(r.item.done) : "") },
+  { key: "done", title: "ep.done", width: 110, mono: true, get: (r, x) => (r.kind === "act"
+    ? (r.item.stageChanged
+      ? <span title={x.t("ep.stage1Val", { v: x.fmt(r.item.stage1Done) })}><b style={{ color: r.item.stageColor || "var(--cy)" }}>{x.fmt(r.item.done)}</b> <span className="sm muted">({x.fmt(r.item.stage1Done)})</span></span>
+      : x.fmt(r.item.done))
+    : "") },
   { key: "pct", title: "ep.col.pct", width: 75, mono: true, get: (r, x) => (r.item.pct == null ? (r.kind === "act" ? "?" : "") : x.fmt(r.item.pct)) },
   { key: "remain", title: "ep.remain", width: 85, mono: true, get: (r, x) => (r.kind === "act" ? x.fmt(r.item.remain) : "") },
   { key: "status", title: "ep.status", width: 80, get: (r, x) => (r.kind === "act" ? x.statusOf(r.item) : "") },

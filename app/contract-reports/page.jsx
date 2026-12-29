@@ -334,7 +334,18 @@ function Section({ kind, v, labels, editable, first, ops, filter = null, only = 
             ...line.lines.map((l) => (
               <tr key={`${line.id}-${l.seq}`} style={{ color: l.color || "var(--bad)", textDecoration: l.removed ? "line-through" : undefined }}>
                 <td /><td className="sm"><b>{l.stage}</b>{l.removed && t("dr.removedRow")}</td>
-                {cols.map((f) => <td key={f[0]}><Cell f={f} value={l.values[f[0]]} v={v} row={l.values} /></td>)}<td />
+                {cols.map((f) => {
+                  const isNum = f[2] === "num" || f[2] === "calc";
+                  const stageVal = f[2] === "calc" ? calc(f[0], l.values) : l.values[f[0]];
+                  const baseVal = line.base ? (f[2] === "calc" ? calc(f[0], baseVals) : baseVals[f[0]]) : null;
+                  const showStage1 = isNum && baseVal != null && baseVal !== "" && Number(baseVal) !== Number(stageVal);
+                  return (
+                    <td key={f[0]}>
+                      <Cell f={f} value={l.values[f[0]]} v={v} row={l.values} />
+                      {showStage1 && <span className="sm muted" style={{ marginInlineStart: 4, color: "var(--muted)" }}>({t("ep.stage1Val", { v: fmt(baseVal) })})</span>}
+                    </td>
+                  );
+                })}<td />
               </tr>)),
             editing === line.id && <tr key={`${line.id}-edit`}><td colSpan={cols.length + 3}>
               <RowForm kind={kind} v={v} initial={first ? baseVals : { ...line.effective }} label={first ? t("dr.save") : t("dr.recordStage", { stage: stageName })}
@@ -524,6 +535,9 @@ function ActivitiesTreeTable({ lines = [], activityInfo = {}, companies = [], t 
             }
             itemIdx += 1;
             const { l, e, a } = row;
+            const stage1Qty = l.base?.qty;
+            const latestStageLine = (l.lines || []).find((x) => !x.removed && x.values?.qty != null) || null;
+            const stageChanged = latestStageLine && stage1Qty != null && Number(stage1Qty) !== Number(e.qty);
             return (
               <tr key={l.id} data-tree-activity={l.id} style={{ textDecoration: e.removed ? "line-through" : undefined }}>
                 <td className="mono">{itemIdx}</td>
@@ -532,7 +546,14 @@ function ActivitiesTreeTable({ lines = [], activityInfo = {}, companies = [], t 
                 </td>
                 <td>{e.areaText || companies?.find((c) => c.id === e.areaId)?.name || "—"}</td>
                 <td>{e.mark || "—"}</td>
-                <td className="mono">{e.qty ?? "—"}</td>
+                <td className="mono">
+                  {stageChanged ? (
+                    <>
+                      <b style={{ color: latestStageLine.color || "var(--cy)" }}>{e.qty ?? "—"}</b>{" "}
+                      <span className="sm muted">({t("ep.stage1Val", { v: stage1Qty })})</span>
+                    </>
+                  ) : (e.qty ?? "—")}
+                </td>
                 <td>{a.unit || "—"}</td>
                 <td className="sm">{e.notes || ""}</td>
                 <td className="sm">{l.lines.map((x) => <div key={x.seq} style={{ color: x.color || undefined }}>{x.stage}: {x.removed ? t("dr.removedWord") : x.values.qty}</div>)}</td>

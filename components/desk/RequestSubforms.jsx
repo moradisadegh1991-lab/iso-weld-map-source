@@ -7,44 +7,22 @@ import { Workflow, Actions, History } from "../reports/WorkflowPanel";
 import ChangeRequestHistoryTable from "../eps/ChangeRequestHistoryTable";
 import TileTabs from "../ui/TileTabs";
 import { FileAttachmentsList, AttachmentFieldInput, FileTypeIcon, fullFileName } from "../ui/FileAttachments";
+import RichFieldInput from "../forms/RichFieldInput";
 
-function HeaderFieldInput({ f, value, onChange, history = [], idPrefix, onUploadFile, fileUrl }) {
-  const opts = [...new Set([...(f.options || []), ...(history || [])].filter(Boolean))];
-  const id = `${idPrefix}-${f.key}`;
-  if (f.type === "attachment") {
-    return <AttachmentFieldInput value={Array.isArray(value) ? value : []} onChange={onChange} onUploadFile={onUploadFile} fileUrl={fileUrl} />;
-  }
-  if (f.type === "select" || f.type === "listbox") {
-    return (
-      <select id={id} required={!!f.required} value={value ?? ""} onChange={(e) => onChange(e.target.value)}>
-        <option value="">— انتخاب —</option>
-        {opts.map((o) => <option key={o} value={o}>{o}</option>)}
-      </select>
-    );
-  }
-  if (f.type === "combobox") {
-    const dlId = `${id}-list`;
-    return (
-      <>
-        <input id={id} list={dlId} required={!!f.required} value={value ?? ""} onChange={(e) => onChange(e.target.value)} placeholder="انتخاب یا تایپ…" />
-        <datalist id={dlId}>
-          {opts.map((o) => <option key={o} value={o} />)}
-        </datalist>
-      </>
-    );
-  }
-  if (f.type === "check") {
-    return <input id={id} type="checkbox" checked={!!value} onChange={(e) => onChange(e.target.checked)} />;
-  }
+function HeaderFieldInput({ f, value, onChange, history = [], idPrefix, onUploadFile, fileUrl, projectId, contractId = null, contextValues = {}, siblingRows = [] }) {
   return (
-    <input
-      id={id}
-      type={f.type === "date" ? "date" : "text"}
-      dir={f.type === "number" || f.type === "date" ? "ltr" : undefined}
-      inputMode={f.type === "number" ? "decimal" : undefined}
-      required={!!f.required}
-      value={value ?? ""}
-      onChange={(e) => onChange(e.target.value)}
+    <RichFieldInput
+      f={f}
+      value={value}
+      onChange={onChange}
+      projectId={projectId}
+      contractId={contractId}
+      history={history}
+      siblingRows={siblingRows}
+      contextValues={contextValues}
+      idPrefix={idPrefix}
+      onUploadFile={onUploadFile}
+      fileUrl={fileUrl}
     />
   );
 }
@@ -110,18 +88,25 @@ export function WorkflowRequestManager({
     }
   };
 
-  const removeReq = async (req) => {
-    const reason = window.prompt(`دلیل حذف (لغو) درخواست ${req.reportNo}:`, "حذف درخواست");
-    if (reason === null) return;
+  const [deleteDialog, setDeleteDialog] = useState(null); // { req, reason, hardDelete }
+
+  const removeReq = (req) => {
+    setDeleteDialog({ req, reason: "حذف درخواست", hardDelete: false });
+  };
+
+  const confirmDeleteReq = async () => {
+    if (!deleteDialog?.req) return;
+    const { req, reason, hardDelete } = deleteDialog;
     setBusy(true);
     setMsg(null);
     setOk(null);
     try {
       await call("/api/desk", {
         method: "POST",
-        body: JSON.stringify({ projectId, kind: "delete-request", reportId: req.id, comment: reason }),
+        body: JSON.stringify({ projectId, kind: "delete-request", reportId: req.id, comment: reason || "حذف درخواست", hardDelete: !!hardDelete }),
       });
-      setOk(`درخواست ${req.reportNo} لغو شد.`);
+      setOk(hardDelete ? `درخواست ${req.reportNo} به همراه تاریخچه به‌طور کامل از سیستم حذف شد (تا ۲۴ ساعت قابل بازیابی است).` : `درخواست ${req.reportNo} لغو شد (تا ۲۴ ساعت قابل بازیابی است).`);
+      setDeleteDialog(null);
       onRefresh();
     } catch (e) {
       setMsg(e.message);
@@ -185,6 +170,29 @@ export function WorkflowRequestManager({
       {msg && <p className="err" role="alert">{msg}</p>}
       {ok && <p className="okmsg" role="status">{ok}</p>}
 
+      {deleteDialog && (
+        <div role="dialog" aria-modal="true" style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.45)", zIndex: 90, display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
+          <div className="card" style={{ maxWidth: 460, width: "100%", display: "grid", gap: 10 }}>
+            <h3 style={{ margin: 0 }}>حذف / لغو درخواست {deleteDialog.req.reportNo}</h3>
+            <div className="field">
+              <label htmlFor="del-req-reason">دلیل حذف یا لغو</label>
+              <input id="del-req-reason" value={deleteDialog.reason} onChange={(e) => setDeleteDialog({ ...deleteDialog, reason: e.target.value })} />
+            </div>
+            <label className="sm" style={{ display: "flex", gap: 8, alignItems: "center", padding: "8px 10px", border: "1px solid var(--bad, #c62828)", borderRadius: 6, background: "rgba(198,40,40,.06)" }}>
+              <input type="checkbox" checked={deleteDialog.hardDelete} onChange={(e) => setDeleteDialog({ ...deleteDialog, hardDelete: e.target.checked })} />
+              <span><strong>حذف کامل درخواست از سیستم</strong> (به همراه تمام تاریخچه؛ در غیر این صورت وضعیت «لغو شد» ثبت می‌شود)</span>
+            </label>
+            <p className="sm muted" style={{ margin: 0 }}>در هر دو حالت، امکان بازیابی این درخواست تا ۲۴ ساعت از بخش «درخواست‌های قابل بازیابی» وجود دارد.</p>
+            <div className="row" style={{ gap: 8, justifyContent: "flex-end" }}>
+              <button type="button" className="btn ghost sm" disabled={busy} onClick={() => setDeleteDialog(null)}>انصراف</button>
+              <button type="button" className="btn sm" style={{ background: "var(--bad, #c62828)", color: "#fff" }} disabled={busy} onClick={confirmDeleteReq}>
+                {deleteDialog.hardDelete ? "تأیید حذف کامل" : "تأیید لغو درخواست"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {formOpen && (editing || workflow.canCreate) && (
         <form onSubmit={submitForm} style={{ marginTop: 10, padding: 10, background: "var(--panel)", borderRadius: 6, border: "1px solid var(--rule)" }}>
           <h3 style={{ marginTop: 0 }}>{editing ? `ویرایش درخواست ${editing.reportNo}` : "ایجاد درخواست جدید"}</h3>
@@ -200,13 +208,16 @@ export function WorkflowRequestManager({
               </div>
             )}
             {(workflow.headerFields || []).map((f) => (
-              <div className="field" key={f.key}>
+              <div className="field" key={f.key} style={f.type === "long_text" ? { gridColumn: "1 / -1" } : undefined}>
                 <label htmlFor={`wfr-h-${f.key}`}>{f.label}{f.required ? " *" : ""}</label>
                 <HeaderFieldInput
                   f={f}
                   value={header[f.key]}
                   onChange={(val) => setHeader((prev) => ({ ...prev, [f.key]: val }))}
                   history={workflow.fieldHistory?.[f.key] || []}
+                  projectId={projectId}
+                  contractId={contractId}
+                  contextValues={header}
                   idPrefix="wfr-h"
                 />
               </div>
@@ -295,8 +306,7 @@ export function RequestHorizontalSubforms({ request, onParentRefresh }) {
     setOk(null);
     try {
       const r = await call("/api/desk", { method: "POST", body: JSON.stringify({ projectId, reportId: request.id, ...body }) });
-      reload();
-      onParentRefresh?.();
+      await Promise.all([Promise.resolve(reload()), Promise.resolve(onParentRefresh?.())]);
       if (done) setOk(typeof done === "function" ? done(r) : done);
       return r;
     } catch (e) {
@@ -421,12 +431,12 @@ export function RequestHorizontalSubforms({ request, onParentRefresh }) {
       content: !isTracked ? (
         <div className="row" style={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
           <span className="sm muted">دسترسی به فرم «{fm.label}» در گردش کار این درخواست فعال است.</span>
-          <Link href={`${fm.href}?report=${encodeURIComponent(request.id)}`} className="btn sm">باز کردن {fm.label}</Link>
+          <Link href={`${fm.href}?report=${encodeURIComponent(request.id)}&requestId=${encodeURIComponent(request.id)}`} className="btn sm">باز کردن {fm.label}</Link>
         </div>
       ) : (
         <>
           <div className="row" style={{ justifyContent: "flex-end", alignItems: "center" }}>
-            <Link href={fm.href} className="btn ghost sm">باز کردن فرم</Link>
+            <Link href={`${fm.href}?requestId=${encodeURIComponent(request.id)}`} className="btn ghost sm">باز کردن فرم</Link>
           </div>
           {items.length === 0 ? (
             <p className="empty-note sm">تغییری در این درخواست برای این فرم ثبت نشده است.</p>
@@ -708,10 +718,11 @@ export function RequestHorizontalSubforms({ request, onParentRefresh }) {
         badge: sfRows.length,
         attrs: { "data-desk-custom-subform": sf.key },
         content: (
-          <CustomSubformPanel
+            <CustomSubformPanel
             subform={sf}
             rows={sfRows}
             editable={!!data.editable}
+            projectId={projectId}
             fileUrl={fileUrl}
             onUploadFile={uploadAttachmentMeta}
             onSave={(nextRows) => postDesk({ kind: "save-subform", subformKey: sf.key, rows: nextRows }, `زیرفرم «${sf.title}» ذخیره شد.`)}
@@ -781,7 +792,7 @@ export function RequestHorizontalSubforms({ request, onParentRefresh }) {
   );
 }
 
-function CustomSubformPanel({ subform, rows = [], editable = false, fileUrl, onUploadFile, onSave }) {
+function CustomSubformPanel({ subform, rows = [], editable = false, projectId = null, fileUrl, onUploadFile, onSave }) {
   const [draft, setDraft] = useState(null);
   const [busy, setBusy] = useState(false);
   const fields = Array.isArray(subform?.fields) ? subform.fields : [];
@@ -812,6 +823,13 @@ function CustomSubformPanel({ subform, rows = [], editable = false, fileUrl, onU
     }
     if (f.type === "check") return val ? "✓" : "—";
     if (val === null || val === undefined || val === "") return "—";
+    if (f.type === "decimal" && Number.isFinite(Number(val))) {
+      const dec = Number.isInteger(Number(f.decimals)) ? Number(f.decimals) : 2;
+      return <span className="mono" dir="ltr">{Number(val).toLocaleString("en-US", { minimumFractionDigits: dec, maximumFractionDigits: Math.max(dec, 4) })}</span>;
+    }
+    if (f.type === "long_text") {
+      return <div style={{ resize: "horizontal", overflow: "auto", minWidth: 160, maxWidth: 600, whiteSpace: "pre-wrap" }}>{String(val)}</div>;
+    }
     return String(val);
   };
 
@@ -831,7 +849,14 @@ function CustomSubformPanel({ subform, rows = [], editable = false, fileUrl, onU
           <thead>
             <tr>
               <th>#</th>
-              {fields.map((f) => <th key={f.key}>{f.label}{f.required ? " *" : ""}</th>)}
+              {fields.map((f) => (
+                <th
+                  key={f.key}
+                  style={f.type === "long_text" ? { resize: "horizontal", overflow: "auto", minWidth: 180 } : undefined}
+                >
+                  {f.label}{f.required ? " *" : ""}
+                </th>
+              ))}
               {draft && <th />}
             </tr>
           </thead>
@@ -849,6 +874,9 @@ function CustomSubformPanel({ subform, rows = [], editable = false, fileUrl, onU
                           f={f}
                           value={row[f.key]}
                           onChange={(val) => setCell(ri, f.key, val)}
+                          projectId={projectId}
+                          contextValues={row}
+                          siblingRows={activeRows}
                           idPrefix={`csf-${subform.key}-${ri}`}
                           onUploadFile={onUploadFile}
                           fileUrl={fileUrl}

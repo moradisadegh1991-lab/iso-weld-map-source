@@ -13,6 +13,8 @@ import { groupsOf } from "../../../lib/reports/workflow.mjs";
 import { deskOf, assigneesOf, buildAccessibleForms } from "../../../lib/db/repos/desk.mjs";
 import { notificationsOf } from "../../../lib/db/repos/notifications.mjs";
 import { requestFormChanges, decidePendingDelete } from "../../../lib/db/repos/request-changes.mjs";
+import { nextNumber } from "../../../lib/db/repos/numbering.mjs";
+import { evaluateConditionalRules } from "../../../lib/forms/conditional-engine.mjs";
 import { getStore } from "../../../lib/storage/index.mjs";
 import { sniffImage } from "../../../lib/quality/photo.mjs";
 import { logEvent } from "../../../lib/db/repos/log.mjs";
@@ -228,7 +230,8 @@ export async function GET(request) {
         allowType: (type) => !type.form || (companyFormAllowed(membership, type.form_company_id) && formAllowed(membership, type.code)),
       });
       const n = await notificationsOf(db, { projectId, userId: user.id });
-      return Response.json({ ...desk, notifications: { unread: n.unread, awaitingReply: n.awaitingReply } });
+      const recoverable = await reports.listRecoverableRequests(db, { projectId });
+      return Response.json({ ...desk, recoverable, notifications: { unread: n.unread, awaitingReply: n.awaitingReply } });
     });
   } catch (e) { return errorResponse(e); }
 }
@@ -284,6 +287,7 @@ async function ensureTypeForWorkflow(db, { projectId, workflowId }) {
 function validateHeader(headerFields = [], input = {}) {
   const out = {};
   for (const f of headerFields || []) {
+    if (f.type === "conditional") continue; // computed below after all base values are populated
     const raw = input?.[f.key];
     if (f.type === "attachment") {
       const arr = Array.isArray(raw) ? raw.filter((x) => x && (x.fileId || x.id || x.name)) : [];
@@ -293,18 +297,23 @@ function validateHeader(headerFields = [], input = {}) {
     }
     const empty = raw === undefined || raw === null || String(raw).trim() === "";
     if (empty || (f.type === "check" && raw === false)) {
-      if (f.required && f.type !== "check") throw bad(`فیلد سربرگ «${f.label}» الزامی است.`);
+      if (f.required && f.type !== "check" && !f.autoNumberCode) throw bad(`فیلد سربرگ «${f.label}» الزامی است.`);
       out[f.key] = f.type === "check" ? false : null;
       continue;
     }
-    if (f.type === "number") {
+    if (f.type === "number" || f.type === "decimal") {
       const n = Number(String(raw).replace(/[٬,]/g, ""));
       if (!Number.isFinite(n)) throw bad(`فیلد «${f.label}» باید عدد باشد.`);
-      out[f.key] = n;
+      out[f.key] = f.type === "decimal" ? Number(n.toFixed(f.decimals || 4)) : n;
     } else if (f.type === "check") {
       out[f.key] = raw === true || raw === "true" || raw === 1 || raw === "1";
     } else {
       out[f.key] = String(raw).trim();
+    }
+  }
+  for (const f of headerFields || []) {
+    if (f.type === "conditional") {
+      out[f.key] = evaluateConditionalRules(f.conditionalRules || [], { fields: out, ...out });
     }
   }
   return out;
@@ -403,17 +412,34 @@ export async function POST(request) {
         if (!w) throw notFound();
         const type = await ensureTypeForWorkflow(db, { projectId, workflowId });
         const effContractId = contractId || w.contract_id || type.form_contract_id || null;
-        const cleanHeader = validateHeader(Array.isArray(w.header_fields) ? w.header_fields : [], header);
+        const wfFields = Array.isArray(w.header_fields) ? w.header_fields : [];
+        const cleanHeader = validateHeader(wfFields, header);
+        let autoReportNo = null;
+        for (const f of wfFields) {
+          if (f.autoNumberCode && !cleanHeader[f.key]) {
+            const gen = await nextNumber(db, { projectId, form: f.autoNumberCode });
+            cleanHeader[f.key] = gen;
+            if (!autoReportNo) autoReportNo = gen;
+          }
+        }
         const row = await reports.createReport(db, {
           projectId,
           reportTypeId: type.id,
           reportDate: reportDate || new Date().toISOString().slice(0, 10),
           title: String(title || "").trim() || w.name,
+          reportNo: autoReportNo,
           content: { schema: "wf1", header: cleanHeader },
           userId: user.id,
           contractId: effContractId,
         });
         return Response.json({ ok: true, row });
+      }
+
+      if (kind === "restore-request") {
+        const { recoveryId } = body;
+        if (!recoveryId) throw bad("recoveryId is required");
+        const res = await reports.restoreDeletedRequest(db, { projectId, recoveryId, userId: user.id });
+        return Response.json({ ok: true, ...res });
       }
 
       const { reportId } = body;
@@ -442,8 +468,12 @@ export async function POST(request) {
       }
 
       if (kind === "delete-request" || kind === "cancel") {
+        if (body.hardDelete) {
+          const res = await reports.hardDeleteReport(db, { projectId, reportId, comment: body.comment || "حذف کامل درخواست از سیستم", userId: user.id });
+          return Response.json({ ok: true, ...res });
+        }
         await reports.cancelReport(db, { projectId, reportId, comment: body.comment || "حذف درخواست از میز کار", userId: user.id });
-        return Response.json({ ok: true });
+        return Response.json({ ok: true, cancelled: true });
       }
 
       if (kind === "add-note") {

@@ -7,6 +7,7 @@ import { localToday } from "../../../components/ui/WorkDate";
 import { Workflow, Actions, History } from "../../../components/reports/WorkflowPanel";
 import TileTabs from "../../../components/ui/TileTabs";
 import { AttachmentFieldInput, FileTypeIcon, fullFileName } from "../../../components/ui/FileAttachments";
+import RichFieldInput from "../../../components/forms/RichFieldInput";
 
 import TableKit from "../../../components/ui/TableKit";
 /**
@@ -34,21 +35,32 @@ const shown = (f, v, fileUrl) => {
       </span>
     );
   }
-  return v === null || v === undefined || v === "" ? "—" : f.type === "check" ? (v ? "✓" : "—")
-    : f.type === "number" ? Number(v).toLocaleString("fa-IR") : String(v);
+  if (v === null || v === undefined || v === "") return "—";
+  if (f.type === "check") return v ? "✓" : "—";
+  if (f.type === "decimal" && Number.isFinite(Number(v))) {
+    const dec = Number.isInteger(Number(f.decimals)) ? Number(f.decimals) : 2;
+    return <span className="mono" dir="ltr">{Number(v).toLocaleString("en-US", { minimumFractionDigits: dec, maximumFractionDigits: Math.max(dec, 4) })}</span>;
+  }
+  if (f.type === "number") return Number(v).toLocaleString("fa-IR");
+  if (f.type === "long_text") return <div style={{ resize: "horizontal", overflow: "auto", minWidth: 160, maxWidth: 600, whiteSpace: "pre-wrap" }}>{String(v)}</div>;
+  return String(v);
 };
 
-function Input({ f, value, on, id, onUploadFile, fileUrl }) {
-  if (f.type === "attachment") return <AttachmentFieldInput value={Array.isArray(value) ? value : []} onChange={on} onUploadFile={onUploadFile} fileUrl={fileUrl} />;
-  if (f.type === "select" || f.type === "listbox") return <select id={id} aria-label={f.label} value={value ?? ""} onChange={(e) => on(e.target.value)}>
-    <option value="">—</option>{(f.options || []).map((o) => <option key={o} value={o}>{o}</option>)}</select>;
-  if (f.type === "combobox") {
-    const dlId = `${id || f.key}-list`;
-    return <><input id={id} aria-label={f.label} list={dlId} value={value ?? ""} onChange={(e) => on(e.target.value)} /><datalist id={dlId}>{(f.options || []).map((o) => <option key={o} value={o} />)}</datalist></>;
-  }
-  if (f.type === "check") return <input id={id} aria-label={f.label} type="checkbox" checked={!!value} onChange={(e) => on(e.target.checked)} />;
-  return <input id={id} aria-label={f.label} type={f.type === "date" ? "date" : "text"} dir={f.type === "number" || f.type === "date" ? "ltr" : undefined}
-    inputMode={f.type === "number" ? "decimal" : undefined} value={value ?? ""} onChange={(e) => on(e.target.value)} />;
+function Input({ f, value, on, id, onUploadFile, fileUrl, projectId = null, contractId = null, contextValues = {}, siblingRows = [] }) {
+  return (
+    <RichFieldInput
+      f={f}
+      value={value}
+      onChange={on}
+      idPrefix={id || "fi"}
+      projectId={projectId}
+      contractId={contractId}
+      contextValues={contextValues}
+      siblingRows={siblingRows}
+      onUploadFile={onUploadFile}
+      fileUrl={fileUrl}
+    />
+  );
 }
 
 export default function FormReportsPage() {
@@ -134,7 +146,7 @@ function NewReport({ T, projectId, contractId, code, call, post, open }) {
         <div className="field"><label htmlFor="nf-t">عنوان (خالی: نام فرم و تاریخ)</label><input id="nf-t" value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} /></div>
         {def.header.map((h) => (
           <div className="field" key={h.key}><label htmlFor={`nf-h-${h.key}`}>{h.label}{h.required && " *"}</label>
-            <Input id={`nf-h-${h.key}`} f={h} value={f.header[h.key]} on={(v) => setF({ ...f, header: { ...f.header, [h.key]: v } })} /></div>))}
+            <Input id={`nf-h-${h.key}`} f={h} value={f.header[h.key]} projectId={projectId} contractId={contractId} contextValues={f.header} on={(v) => setF({ ...f, header: { ...f.header, [h.key]: v } })} /></div>))}
       </div>
       {def.source === "claims" && (
         <label className="sm" style={{ display: "flex", gap: 6, alignItems: "center", margin: "8px 0" }}>
@@ -235,15 +247,15 @@ function ReportView({ projectId, contractId, id, call, users, readOnly = false, 
             <div className={editing && canEditContent ? "grid2" : "sm"} style={editing && canEditContent ? undefined : { display: "flex", gap: 16, flexWrap: "wrap", marginBottom: 8 }}>
               {def.header.map((h) => editing && canEditContent
                 ? <div className="field" key={h.key}><label htmlFor={`eh-${h.key}`}>{h.label}</label>
-                  <Input id={`eh-${h.key}`} f={h} value={c.header[h.key]} onUploadFile={uploadFormFile} fileUrl={fileUrl} on={(val) => setDraft({ ...c, header: { ...c.header, [h.key]: val } })} /></div>
+                  <Input id={`eh-${h.key}`} f={h} value={c.header[h.key]} projectId={projectId} contractId={contractId} contextValues={c.header} onUploadFile={uploadFormFile} fileUrl={fileUrl} on={(val) => setDraft({ ...c, header: { ...c.header, [h.key]: val } })} /></div>
                 : <span key={h.key}>{h.label}: <b>{shown(h, c.header[h.key], fileUrl)}</b></span>)}
             </div>)}
           <div className="tablewrap"><TableKit name="forms-code-2"><table className="dtable">
-            <thead><tr><th>ردیف</th>{def.columns.map((x) => <th key={x.key}>{x.label}{x.bind && <span className="sm muted" title="از کار تحویل‌گرفته"> ⇄</span>}</th>)}{editing && (canDeleteRow || c.rows.some((r) => r._new)) && <th />}</tr></thead>
+            <thead><tr><th>ردیف</th>{def.columns.map((x) => <th key={x.key} style={x.type === "long_text" ? { resize: "horizontal", overflow: "auto", minWidth: 180 } : undefined}>{x.label}{x.bind && <span className="sm muted" title="از کار تحویل‌گرفته"> ⇄</span>}</th>)}{editing && (canDeleteRow || c.rows.some((r) => r._new)) && <th />}</tr></thead>
             <tbody>{c.rows.map((r, i) => (
               <tr key={r.id} data-form-row={i}>
                 <td className="mono">{i + 1}</td>
-                {def.columns.map((x) => <td key={x.key}>{editing && (canEditContent || r._new) ? <Input f={x} value={r[x.key]} onUploadFile={uploadFormFile} fileUrl={fileUrl} on={(val) => setRow(i, x.key, val)} /> : shown(x, r[x.key], fileUrl)}</td>)}
+                {def.columns.map((x) => <td key={x.key}>{editing && (canEditContent || r._new) ? <Input f={x} value={r[x.key]} projectId={projectId} contractId={contractId} contextValues={{ ...c.header, ...r }} siblingRows={c.rows} onUploadFile={uploadFormFile} fileUrl={fileUrl} on={(val) => setRow(i, x.key, val)} /> : shown(x, r[x.key], fileUrl)}</td>)}
                 {editing && (canDeleteRow || c.rows.some((row) => row._new)) && (
                   <td>{(canDeleteRow || r._new) && <button className="btn ghost sm" type="button" onClick={() => setDraft({ ...c, rows: c.rows.filter((_, j) => j !== i) })}>حذف</button>}</td>)}
               </tr>))}</tbody>
@@ -277,6 +289,10 @@ function ReportView({ projectId, contractId, id, call, users, readOnly = false, 
                                         <Input
                                           f={fld}
                                           value={sr[fld.key]}
+                                          projectId={projectId}
+                                          contractId={contractId}
+                                          contextValues={{ ...c.header, ...sr }}
+                                          siblingRows={sfRows}
                                           onUploadFile={uploadFormFile}
                                           fileUrl={fileUrl}
                                           on={(val) => setDraft({

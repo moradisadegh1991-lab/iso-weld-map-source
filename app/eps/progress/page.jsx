@@ -137,6 +137,7 @@ export default function ProgressPage() {
       <div style={{ height }}>
         <ActivityGrid data={data} columns={columns} defaultCols={["code", "name", "unit", "volActual", "done", "pct", "dayPlan", "dayActual", "remain", "start", "finish"]}
           storeKey="p6-progress" selected={sel?.id} onSelect={(r) => setSel(r)} onVisible={setVisible}
+          rowEditable={rep ? (r) => !!(data.may.edit && rep.may?.edit) : null}
           onOpen={(r) => { setSel(r); if (canAdd) add([r.id]); else setMsg(rep ? t("ep.pg.needQty") : t("pg.noReport")); }} />
       </div>
       {grip}
