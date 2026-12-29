@@ -34,7 +34,7 @@ const W = (id, no, c1) => ({ id, kind: "weld-shop", no, attrs: { c1 } });
 let docSeq = 0;
 /** A fresh revision with `n` reserved weld lines. */
 async function reserved(n) {
-  const { document: D } = await docs.registerDocument(db, { projectId: P, docNo: `ISO-C-${++docSeq}`, revision: "0", sheetNo: "1/1", fileSha256: String(docSeq).padStart(64, "c"), storageUri: `local://c${docSeq}` });
+  const { document: D } = await inP(() => docs.registerDocument(db, { projectId: P, docNo: `ISO-C-${++docSeq}`, revision: "0", sheetNo: "1/1", fileSha256: String(docSeq).padStart(64, "c"), storageUri: `local://c${docSeq}` }));
   await inP(() => ll.saveIsoBom(db, { projectId: P, documentId: D.id, bom: BOM, createdBy: U.id }));
   const items = Array.from({ length: n }, (_, i) => W(`w${i}`, String(i + 1), "2"));
   await inP(() => db.transaction((tx) => al.syncAllocations(tx, { projectId: P, documentId: D.id, demands: ledgerDemands(items, BOM), userId: U.id })));
