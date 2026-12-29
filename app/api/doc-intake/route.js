@@ -41,13 +41,17 @@ export async function POST(request) {
     const { db, user, membership } = await authenticate(request, { projectId });
     if (!membership) return Response.json({ error: "not found" }, { status: 404 });
     assertCan(membership, ACTIONS.CONTROL_DOCUMENTS);
+    // Run file storage fetch + PDF/XLSX parsing outside withProject so pool slots are not held during I/O & CPU parsing
+    if (kind === "read") {
+      const store = await getStore();
+      const r = await intake.readRevisionDecoupled(db, { projectId, revisionId: body.revisionId, store, userId: user.id });
+      await withProject(db, projectId, () =>
+        logEvent(db, { projectId, section: "documents", entityType: "doc_intake", label: "خواندن مدرک", action: "recorded", comment: `${r.run.status} · ${r.items.length} ردیف`, userId: user.id })
+      );
+      return Response.json({ ok: true, status: r.run.status, items: r.items.length });
+    }
     return await withProject(db, projectId, async () => {
       const log = (label, action, comment = null) => logEvent(db, { projectId, section: "documents", entityType: "doc_intake", label, action, comment, userId: user.id });
-      if (kind === "read") {
-        const r = await intake.readRevision(db, { projectId, revisionId: body.revisionId, store: await getStore(), userId: user.id });
-        await log("خواندن مدرک", "recorded", `${r.run.status} · ${r.items.length} ردیف`);
-        return Response.json({ ok: true, status: r.run.status, items: r.items.length });
-      }
       if (kind === "decide") {
         const r = await intake.decide(db, { projectId, itemIds: body.itemIds || [], decision: body.decision, reason: body.reason, userId: user.id });
         await log("تغییرات خوانده‌شده از مدرک", body.decision === "applied" ? "approved" : "returned", `${r.done} ردیف${body.reason ? ` — ${body.reason}` : ""}`);
