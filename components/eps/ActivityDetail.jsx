@@ -354,7 +354,9 @@ function Reports({ d, post, send, readOnly = false, acts = [], reportList = [], 
               ? <button type="button" className="btn ghost sm" onClick={beginEdit}>{l.areaName || "—"}</button> : l.areaName || "—"}</td>
             <td>{mine ? <input aria-label="Mark" value={edit.mark || ""} onChange={(e) => setEdit({ ...edit, mark: e.target.value })} style={{ width: 80 }} /> : l.mark || "—"}</td>
             <td>{a.unit || "—"}</td>
-            <td className="mono">{mine ? <input aria-label={t("ep.qty")} dir="ltr" value={edit.qty} onChange={(e) => setEdit({ ...edit, qty: e.target.value })} style={{ width: 90 }} /> : <b>{fmt(l.qty, 4)}</b>}</td>
+            <td className="mono">{mine ? <input aria-label={t("ep.qty")} dir="ltr" value={edit.qty} onChange={(e) => setEdit({ ...edit, qty: e.target.value })} style={{ width: 90 }} />
+              : l.stageChanged ? <><b style={{ color: l.stageColor || "var(--cy)" }}>{fmt(l.qty, 4)}</b> <span className="sm muted">({t("ep.stage1Val", { v: fmt(l.stage1Qty, 4) })})</span></>
+                : <b>{fmt(l.qty, 4)}</b>}</td>
             <td className="mono">{m?.edit && reportList.length ? <button type="button" className="btn ghost sm" onClick={() => pick("toReportId", l.reportId, l)}>
               {l.reportNo}</button>
               : <Link href={`/contract-reports?id=${l.reportId}`}>{l.reportNo}</Link>}</td><td className="mono">{day(l.date)}</td>

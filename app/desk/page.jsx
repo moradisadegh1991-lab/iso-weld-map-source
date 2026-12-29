@@ -246,6 +246,47 @@ function RequestLists({ data, t, date, dateTime, num, reload }) {
       </section>
     </div>
     {selected && <RequestHorizontalSubforms key={selected.id} request={selected} onParentRefresh={reload} />}
+    {(data.recoverable || []).length > 0 && (
+      <section className="card" data-desk-recoverable style={{ marginTop: 12 }}>
+        <h2>{t("dk.rec.title")}</h2>
+        <div className="tablewrap">
+          <table className="dtable sm">
+            <thead>
+              <tr><th>{t("dk.rec.no")}</th><th>{t("dk.rec.name")}</th><th>{t("dk.rec.mode")}</th><th>{t("dk.rec.reason")}</th><th>{t("dk.rec.by")}</th><th>{t("dk.rec.expires")}</th><th /></tr>
+            </thead>
+            <tbody>
+              {data.recoverable.map((rec) => (
+                <tr key={rec.id}>
+                  <td className="mono">{rec.report_no}</td>
+                  <td>{rec.title || "—"}</td>
+                  <td><span className={`pill ${rec.delete_mode === "hard_deleted" ? "bad" : "warn"}`}>{rec.delete_mode === "hard_deleted" ? t("dk.rec.hard") : t("dk.rec.cancelled")}</span></td>
+                  <td className="sm">{rec.reason || "—"}</td>
+                  <td className="sm">{rec.deleted_by_name || "—"}</td>
+                  <td className="mono sm">{dateTime(rec.expires_at)}</td>
+                  <td>
+                    <button
+                      type="button"
+                      className="btn ghost sm"
+                      onClick={async () => {
+                        await fetch("/api/desk", {
+                          method: "POST",
+                          credentials: "same-origin",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({ projectId, kind: "restore-request", recoveryId: rec.id }),
+                        });
+                        reload();
+                      }}
+                    >
+                      {t("dk.rec.restore")}
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    )}
   </>;
 }
 

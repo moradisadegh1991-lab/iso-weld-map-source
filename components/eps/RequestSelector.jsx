@@ -2,17 +2,19 @@
 import { useEffect, useMemo, useState } from "react";
 import { useProjectData } from "../../lib/client/platform.mjs";
 
-export function useEligibleRequests({ projectId, contractId, formKey, includeClosed = false, matchTiles = null }) {
+export function useEligibleRequests({ projectId, contractId, formKey, includeClosed = false, matchTiles = null, allowNoContract = false }) {
   const tilesParam = Array.isArray(matchTiles) && matchTiles.length ? `&matchTiles=${encodeURIComponent(matchTiles.join(","))}` : "";
   const closedParam = includeClosed ? "&includeClosed=1" : "";
+  const enabled = !!contractId || allowNoContract || formKey === "numbering";
+  const cParam = contractId ? `&contractId=${contractId}` : "";
   const { data, error, reload } = useProjectData(
-    (id) => (contractId ? `/api/eps/request-changes?projectId=${id}&contractId=${contractId}&formKey=${encodeURIComponent(formKey)}&mode=eligible${closedParam}${tilesParam}` : null),
-    [contractId, formKey, includeClosed, tilesParam]
+    (id) => (enabled ? `/api/eps/request-changes?projectId=${id}${cParam}&formKey=${encodeURIComponent(formKey)}&mode=eligible${closedParam}${tilesParam}` : null),
+    [contractId, formKey, includeClosed, tilesParam, allowNoContract]
   );
   const requests = useMemo(() => data?.requests || [], [data]);
   return {
     requests,
-    loading: !data && !error && !!contractId,
+    loading: !data && !error && enabled,
     error,
     reload,
   };
@@ -24,15 +26,25 @@ export function useEligibleRequests({ projectId, contractId, formKey, includeClo
  */
 export function RequestSelector({
   projectId,
-  contractId,
+  contractId = null,
   formKey,
   value,
   onChange,
   label = "درخواست‌های ایجاد شده",
+  allowNoContract = false,
 }) {
-  const { requests, loading } = useEligibleRequests({ projectId, contractId, formKey, includeClosed: false });
+  const { requests, loading } = useEligibleRequests({ projectId, contractId, formKey, includeClosed: false, allowNoContract });
 
   useEffect(() => {
+    if (!requests.length) return;
+    if (!value && typeof window !== "undefined") {
+      const sp = new URLSearchParams(window.location.search);
+      const urlReq = sp.get("requestId") || sp.get("report");
+      if (urlReq) {
+        const hit = requests.find((r) => r.id === urlReq);
+        if (hit) { onChange(hit); return; }
+      }
+    }
     if (value && !requests.some((r) => r.id === value)) {
       onChange(null);
     } else if (value) {
@@ -77,6 +89,7 @@ export function MultiRequestSelector({
   matchTiles = null,
   values = [],
   onChange,
+  onSelectRequests = null,
   label = "درخواست‌های مرتبط",
 }) {
   const { requests, loading } = useEligibleRequests({
@@ -87,6 +100,24 @@ export function MultiRequestSelector({
     matchTiles,
   });
   const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    if (!requests.length) return;
+    if (!values.length && typeof window !== "undefined") {
+      const sp = new URLSearchParams(window.location.search);
+      const urlReq = sp.get("requestId") || sp.get("report");
+      if (urlReq && requests.some((r) => r.id === urlReq)) {
+        onChange([urlReq]);
+      }
+    }
+  }, [requests]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (onSelectRequests) {
+      const selected = values.map((id) => requests.find((r) => r.id === id)).filter(Boolean);
+      onSelectRequests(selected);
+    }
+  }, [values, requests]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const toggle = (id) => {
     if (values.includes(id)) onChange(values.filter((x) => x !== id));

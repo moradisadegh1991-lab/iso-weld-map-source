@@ -260,6 +260,7 @@ export default function EpsPage() {
       ) : <>
         <div style={{ height }} data-eps-tree>
           <ActivityGrid data={tree} columns={columns} defaultCols={DEFAULT_COLS} storeKey="p6-eps" customKey="eps-board" selected={sel?.id}
+            rowEditable={selectedRequest ? (r) => (canEditHere || canCreateHere) && (!selectedRequest.allowedScopeIds || selectedRequest.allowedScopeIds.includes(r.id) || (r.kind === "act" && selectedRequest.allowedScopeIds.includes(r.item?.pms_id))) : null}
             onSelect={(r) => { setSel(r); setAdding(false); }} toolbar={toolbar} ops={ops} />
         </div>
         {grip}</>}

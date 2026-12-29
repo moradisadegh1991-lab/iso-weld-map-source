@@ -25,19 +25,83 @@ const EPS_COLUMNS = [
 const DEFAULT_COLS = ["code", "name", "type", "master", "start", "finish", "dur", "budget", "description"];
 
 export default function EpsChangePreviewPage() {
-  const { projectId, contractId, contract } = usePlatform();
+  const { projectId, contractId, contract, call } = usePlatform();
   const { t } = usePrefs();
   const [selectedRequestIds, setSelectedRequestIds] = useState([]);
+  const [selectedRequests, setSelectedRequests] = useState([]);
   const [sel, setSel] = useState(null);
+  const [msg, setMsg] = useState(null);
+  const [ok, setOk] = useState(null);
+  const [changeRefresh, setChangeRefresh] = useState(0);
   const { height, grip } = useSplit("p6-eps-preview", 320);
 
-  const { data, error } = useProjectData((id) => (contractId ? `/api/eps?projectId=${id}&contractId=${contractId}` : null), [contractId]);
+  const { data, error, reload } = useProjectData((id) => (contractId ? `/api/eps?projectId=${id}&contractId=${contractId}` : null), [contractId]);
   const changed = useProjectData(
     (id) => (contractId && selectedRequestIds.length
       ? `/api/eps/request-changes?projectId=${id}&contractId=${contractId}&formKey=pms&reportIds=${encodeURIComponent(selectedRequestIds.join(","))}`
       : null),
-    [contractId, selectedRequestIds]
+    [contractId, selectedRequestIds, changeRefresh]
   );
+
+  const activeReq = useMemo(
+    () => selectedRequests.find((r) => r.status === "open" && r.canEdit) || null,
+    [selectedRequests]
+  );
+
+  const ops = useMemo(() => {
+    if (!data?.may?.edit || !activeReq) return null;
+    const n = (v) => (v === "" || v === undefined ? null : v);
+    const pmsBody = (p, v) => ({
+      kind: "pms", id: p.id, code: p.code, title: v.name, pmsType: v.type, description: v.description,
+      registeredOn: v.registered || p.registered_on || null,
+      planStart: v.start || null, planEnd: v.finish || null,
+      actualStart: v.aStart || null, actualEnd: v.aFinish || null,
+      budgetPlan: n(v.budget), budgetActual: n(v.budgetA),
+    });
+    const verBody = (x, v) => ({
+      kind: "version", id: x.id, pmsId: x.pms_id, code: x.code, title: v.name, description: v.description,
+      registeredOn: v.registered || x.registered_on || null,
+      startOn: v.start || null, endOn: v.finish || null,
+      budgetPlan: n(v.budget), budgetActual: n(v.budgetA),
+    });
+    return {
+      fields: (row) => (row.item?._deleted ? [] : (row.kind === "node"
+        ? ["name", "type", "registered", "start", "finish", "aStart", "aFinish", "budget", "budgetA", "description"]
+        : ["name", "registered", "start", "finish", "budget", "budgetA", "description"]
+      ).map((key) => ({
+        key,
+        type: ["registered", "start", "finish", "aStart", "aFinish"].includes(key) ? "date"
+          : ["budget", "budgetA"].includes(key) ? "number" : "text",
+      }))),
+      value: (row) => {
+        const it = row.item;
+        const base = {
+          name: it.name ?? "", registered: it.registered_on ? String(it.registered_on).slice(0, 10) : "",
+          start: it.plan_start ? String(it.plan_start).slice(0, 10) : "", finish: it.plan_end ? String(it.plan_end).slice(0, 10) : "",
+          budget: it.budget_plan ?? "", budgetA: it.budget_actual ?? "", description: it.description ?? "",
+        };
+        return row.kind === "node"
+          ? { ...base, type: it.pms_type ?? "", aStart: it.actual_start ? String(it.actual_start).slice(0, 10) : "", aFinish: it.actual_end ? String(it.actual_end).slice(0, 10) : "" }
+          : base;
+      },
+      save: async (row, v) => {
+        setMsg(null); setOk(null);
+        try {
+          await call("/api/eps", {
+            method: "POST",
+            body: JSON.stringify({
+              projectId, contractId, reportId: activeReq.id, requireRequest: true,
+              ...(row.kind === "node" ? pmsBody(row.item, v) : verBody(row.item, v)),
+            }),
+          });
+          reload();
+          setChangeRefresh((x) => x + 1);
+          setOk(t("ep.bd.saved", { code: row.item.code }));
+          return true;
+        } catch (e) { setMsg(e.message); return false; }
+      },
+    };
+  }, [data?.may?.edit, activeReq, projectId, contractId, call, reload, t]);
 
   const tree = useMemo(() => {
     if (!data) return null;
@@ -118,12 +182,15 @@ export default function EpsChangePreviewPage() {
           formKey="pms"
           values={selectedRequestIds}
           onChange={setSelectedRequestIds}
+          onSelectRequests={setSelectedRequests}
           label="درخواست‌های EPS/PMS"
         />
         <span className="sub">
           {contract ? `${contract.contract_no} — ${contract.title}` : ""} · <Link href="/eps">{t("ep.link.board")}</Link>
         </span>
       </div>
+      {msg && <p className="err" role="alert">{msg}</p>}
+      {ok && <p className="okmsg toast" role="status">{ok}</p>}
       {tree.roots.length === 0 ? (
         <p className="empty-note">در درخواست‌های انتخاب‌شده تغییری روی PMS یا نسخه‌های آن ثبت نشده است.</p>
       ) : (
@@ -135,6 +202,8 @@ export default function EpsChangePreviewPage() {
             storeKey="p6-eps-preview"
             selected={sel?.id}
             onSelect={setSel}
+            ops={ops}
+            rowEditable={activeReq ? (r) => !r.item?._deleted && (!activeReq.allowedScopeIds || activeReq.allowedScopeIds.includes(r.id) || (r.kind === "act" && activeReq.allowedScopeIds.includes(r.item?.pms_id))) : null}
           />
         </div>
       )}
@@ -146,6 +215,7 @@ export default function EpsChangePreviewPage() {
           pmsId={selectedPmsId}
           includePmsChildren
           title="درخواست تغییرات"
+          refreshKey={changeRefresh}
         />
       </div>
     </div>

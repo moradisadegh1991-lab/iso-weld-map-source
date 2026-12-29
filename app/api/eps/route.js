@@ -253,6 +253,9 @@ export async function POST(request) {
       let beforeData = null;
       if (wantsRequest && metaTrack) {
         const accessFormKey = metaTrack.formKey === "version" ? "pms" : metaTrack.formKey;
+        const scopeEntityId = metaTrack.formKey === "version"
+          ? (b.pmsId || null)
+          : (b.id || b.nodeId || b.parentId || b.pmsId || null);
         reqCtx = await assertRequestWriteAccess(db, {
           projectId,
           contractId: a.contractId || null,
@@ -260,6 +263,7 @@ export async function POST(request) {
           reportId: b.reportId || null,
           formKey: accessFormKey,
           action: metaTrack.action,
+          entityId: scopeEntityId,
         });
         if (metaTrack.action !== "create") {
           if (metaTrack.formKey === "pms" && b.id) {

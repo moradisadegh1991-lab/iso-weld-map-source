@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePlatform, useProjectData } from "../../../../lib/client/platform.mjs";
 import { usePrefs } from "../../../../lib/client/prefs.mjs";
 import ActivityGrid, { useSplit } from "../../../../components/eps/ActivityGrid";
-import { COLUMNS, useVersion } from "../../../../components/eps/shared";
+import { COLUMNS, useVersion, wIn, wOut } from "../../../../components/eps/shared";
 import { MultiRequestSelector } from "../../../../components/eps/RequestSelector";
 import ChangeRequestHistoryTable from "../../../../components/eps/ChangeRequestHistoryTable";
 
@@ -22,14 +22,18 @@ function pruneNodes(roots, matchIds) {
 }
 
 export default function WbsChangePreviewPage() {
-  const { projectId, contractId } = usePlatform();
+  const { projectId, contractId, call } = usePlatform();
   const { t } = usePrefs();
   const { pmsId, versionId, picker } = useVersion(contractId, { form: "wbs" });
   const [selectedRequestIds, setSelectedRequestIds] = useState([]);
+  const [selectedRequests, setSelectedRequests] = useState([]);
   const [sel, setSel] = useState(null);
+  const [msg, setMsg] = useState(null);
+  const [ok, setOk] = useState(null);
+  const [changeRefresh, setChangeRefresh] = useState(0);
   const { height, grip } = useSplit("p6-wbs-preview", 400);
 
-  const { data, error } = useProjectData(
+  const { data, error, reload } = useProjectData(
     (id) => (pmsId ? `/api/eps?projectId=${id}&pmsId=${pmsId}${versionId ? `&versionId=${versionId}` : ""}` : null),
     [pmsId, versionId]
   );
@@ -37,8 +41,69 @@ export default function WbsChangePreviewPage() {
     (id) => (contractId && selectedRequestIds.length
       ? `/api/eps/request-changes?projectId=${id}&contractId=${contractId}&formKey=wbs&reportIds=${encodeURIComponent(selectedRequestIds.join(","))}`
       : null),
-    [contractId, selectedRequestIds]
+    [contractId, selectedRequestIds, changeRefresh]
   );
+
+  const activeReq = useMemo(
+    () => selectedRequests.find((r) => r.status === "open" && r.canEdit) || null,
+    [selectedRequests]
+  );
+
+  const mode = data?.settings?.budgetMode;
+  const ops = useMemo(() => {
+    if (!data?.may?.edit || !activeReq) return null;
+    const num = (v) => (v === "" || v === undefined ? null : v);
+    return {
+      fields: (row) => (row.kind !== "node" || row.item?._deleted ? [] : [
+        { key: "name", type: "text" },
+        ...(mode === "budget_to_wf" ? [] : [{ key: "wf", type: "number" }]),
+        ...(mode === "wf_to_budget" ? [] : [{ key: "budget", type: "number" }]),
+        { key: "budgetA", type: "number" }, { key: "unit", type: "text" },
+        { key: "volPlan", type: "number" }, { key: "volActual", type: "number" },
+        { key: "start", type: "date" }, { key: "finish", type: "date" },
+        { key: "aStart", type: "date" }, { key: "aFinish", type: "date" },
+        { key: "description", type: "text" },
+      ]),
+      value: (row) => {
+        const it = row.item;
+        const v = {
+          name: it.name ?? "", budgetA: it.budget_actual ?? "", unit: it.unit ?? "",
+          volPlan: it.volume_plan ?? "", volActual: it.volume_actual ?? "",
+          start: it.plan_start || "", finish: it.plan_end || "",
+          aStart: it.actual_start || "", aFinish: it.actual_end || "",
+          description: it.description ?? "",
+        };
+        if (mode !== "budget_to_wf") v.wf = wIn(it.wf_typed ?? it.wf);
+        if (mode !== "wf_to_budget") v.budget = it.budget_plan ?? "";
+        return v;
+      },
+      save: async (row, v) => {
+        setMsg(null); setOk(null);
+        const it = row.item;
+        try {
+          await call("/api/eps", {
+            method: "POST",
+            body: JSON.stringify({
+              projectId, pmsId, reportId: activeReq.id, requireRequest: true,
+              kind: "node", id: it.id, parentId: it.parent_id || null, code: it.code, templateId: it.template_id || null,
+              qty: it.qty ?? null, name: v.name,
+              wf: v.wf === undefined ? it.wf_typed ?? null : wOut(v.wf),
+              budgetPlan: v.budget === undefined ? it.budget_plan ?? null : num(v.budget),
+              budgetActual: num(v.budgetA), unit: v.unit,
+              volumePlan: num(v.volPlan), volumeActual: num(v.volActual),
+              planStart: v.start || null, planEnd: v.finish || null,
+              actualStart: v.aStart || null, actualEnd: v.aFinish || null,
+              description: v.description,
+            }),
+          });
+          reload();
+          setChangeRefresh((x) => x + 1);
+          setOk(t("ep.wb.saved", { code: it.code }));
+          return true;
+        } catch (e) { setMsg(e.message); return false; }
+      },
+    };
+  }, [data?.may?.edit, activeReq, mode, projectId, pmsId, call, reload, t]);
 
   const filteredData = useMemo(() => {
     if (!data) return null;
@@ -59,6 +124,7 @@ export default function WbsChangePreviewPage() {
           description: d.beforeData?.description || "",
           level: 1,
           color: d.stageColor || "#b91c1c",
+          _deleted: true,
           children: [],
           activities: [],
         });
@@ -76,6 +142,7 @@ export default function WbsChangePreviewPage() {
         formKey="wbs"
         values={selectedRequestIds}
         onChange={setSelectedRequestIds}
+        onSelectRequests={setSelectedRequests}
         label="درخواست‌های WBS"
       />
       <span className="sub">{picker} <Link href="/eps/wbs">WBS</Link> · <Link href="/eps">{t("ep.link.board")}</Link></span>
@@ -90,6 +157,8 @@ export default function WbsChangePreviewPage() {
   return (
     <div className="page">
       {head}
+      {msg && <p className="err" role="alert">{msg}</p>}
+      {ok && <p className="okmsg toast" role="status">{ok}</p>}
       {filteredData.roots.length === 0 ? (
         <p className="empty-note">در درخواست‌های انتخاب‌شده تغییری روی گره‌های WBS ثبت نشده است.</p>
       ) : (
@@ -101,6 +170,8 @@ export default function WbsChangePreviewPage() {
             storeKey="p6-wbs-preview"
             selected={sel?.id}
             onSelect={setSel}
+            ops={ops}
+            rowEditable={activeReq ? (r) => !r.item?._deleted && (!activeReq.allowedScopeIds || activeReq.allowedScopeIds.includes(r.id)) : null}
           />
         </div>
       )}
@@ -111,6 +182,7 @@ export default function WbsChangePreviewPage() {
           formKey="wbs"
           entityId={sel?.kind === "node" ? sel.id : null}
           title="درخواست تغییرات"
+          refreshKey={changeRefresh}
         />
       </div>
     </div>

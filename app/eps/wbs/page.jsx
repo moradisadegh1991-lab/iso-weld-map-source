@@ -246,6 +246,7 @@ export default function WbsPage() {
         pick={(id) => { const n = findNode(id); if (n) { setSel({ kind: "node", id, item: n }); setTab("wbs"); } }} />}
       <div style={{ height }} data-wbs-tree>
         <ActivityGrid data={nodesOnly} columns={columns} defaultCols={DEFAULT_COLS} storeKey="p6-wbs-2" customKey="eps-wbs" selected={sel?.id} onSelect={(r) => { setSel(r); setAdding(null); }}
+          rowEditable={selectedRequest ? (r) => (canEditHere || canCreateHere) && (!selectedRequest.allowedScopeIds || selectedRequest.allowedScopeIds.includes(r.id)) : null}
           toolbar={<>{toolbar}{overBtn}</>} ops={ops} />
       </div>
       {grip}

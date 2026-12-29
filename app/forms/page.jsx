@@ -1,10 +1,11 @@
 "use client";
+import React, { useEffect, useState } from "react";
 import InheritedStructure from "../../components/contracts/InheritedStructure";
-import { useEffect, useState } from "react";
 import Link from "next/link";
 import TreeEditor from "../../components/ui/TreeEditor";
 import { SECTIONS } from "../../lib/platform/navigation.mjs";
 import { usePlatform, useProjectData } from "../../lib/client/platform.mjs";
+import { FieldAdvancedConfig } from "../../components/forms/FieldSchemaEditor";
 
 /**
  * Handover forms: the employer's supervision of a section designs the forms
@@ -119,39 +120,68 @@ export default function FormsPage() {
       {data.designable.length > 0 && !f && (
         <p><button className="btn" type="button" onClick={() => newForm()}>+ طراحی فرم تازه</button></p>)}
       {data.designable.length === 0 && <p className="sm muted">طراحی فرم با مدیر پروژه، یا با عضوی است که «طرف بازرسی: کارفرما» دارد و در آن بخش کار می‌کند.</p>}
-      {f && <Designer companies={data.companies} f={f} setF={setF} L={L} sections={data.designable} save={save} busy={busy} admin={admin} contractId={contractId} />}
+      {f && <Designer companies={data.companies} f={f} setF={setF} L={L} sections={data.designable} save={save} busy={busy} admin={admin} contractId={contractId} projectId={projectId} />}
     </div>
   );
 }
 
-function FieldRows({ list, set, L, kind, source }) {
+function FieldRows({ list, set, L, kind, source, projectId }) {
+  const [openAdv, setOpenAdv] = useState({});
   const put = (i, k, v) => set(list.map((x, j) => (j === i ? { ...x, [k]: v } : x)));
+  const putFull = (i, nextObj) => set(list.map((x, j) => (j === i ? nextObj : x)));
   const move = (i, d) => { const n = [...list]; const [x] = n.splice(i, 1); n.splice(i + d, 0, x); set(n); };
+  const colSpan = kind === "column" && source ? 8 : 7;
   return (
     <div className="tablewrap"><table className="dtable">
-      <thead><tr><th>#</th><th>عنوان</th><th>کلید (لاتین)</th><th>نوع</th><th>گزینه‌ها (برای انتخابی)</th><th>لازم</th>{kind === "column" && source && <th>پر شدن خودکار از</th>}<th /></tr></thead>
-      <tbody>{list.map((x, i) => (
-        <tr key={i} data-field-row={kind}>
-          <td className="mono">{i + 1}</td>
-          <td><input aria-label={`عنوان ${i + 1}`} value={x.label} onChange={(e) => put(i, "label", e.target.value)} required /></td>
-          <td><input aria-label={`کلید ${i + 1}`} dir="ltr" value={x.key} placeholder={`${kind === "header" ? "h" : "c"}${i + 1}`} onChange={(e) => put(i, "key", e.target.value)} style={{ width: 110 }} /></td>
-          <td><select aria-label={`نوع ${i + 1}`} value={x.type} onChange={(e) => put(i, "type", e.target.value)}>
-            {Object.entries(L.fieldTypes).map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></td>
-          <td>{["select", "listbox", "combobox"].includes(x.type) ? <input aria-label={`گزینه‌ها ${i + 1}`} value={x.options} placeholder="با ، جدا کنید" onChange={(e) => put(i, "options", e.target.value)} /> : <span className="muted">—</span>}</td>
-          <td><input type="checkbox" aria-label={`لازم ${i + 1}`} checked={!!x.required} onChange={(e) => put(i, "required", e.target.checked)} /></td>
-          {kind === "column" && source && <td><select aria-label={`منبع ${i + 1}`} value={x.bind} onChange={(e) => put(i, "bind", e.target.value)}>
-            <option value="">— دستی —</option>{Object.entries(L.claimFields).map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></td>}
-          <td style={{ whiteSpace: "nowrap" }}>
-            <button className="btn ghost sm" type="button" disabled={i === 0} onClick={() => move(i, -1)} aria-label="بالا">▲</button>
-            <button className="btn ghost sm" type="button" disabled={i === list.length - 1} onClick={() => move(i, 1)} aria-label="پایین">▼</button>
-            <button className="btn ghost sm" type="button" onClick={() => set(list.filter((_, j) => j !== i))}>حذف</button></td>
-        </tr>))}</tbody></table>
+      <thead><tr><th>#</th><th>عنوان</th><th>کلید (لاتین)</th><th>نوع</th><th>گزینه‌ها / تنظیمات</th><th>لازم</th>{kind === "column" && source && <th>پر شدن خودکار از</th>}<th /></tr></thead>
+      <tbody>{list.map((x, i) => {
+        const hasAdv = ["short_text", "text", "number", "decimal", "select", "listbox", "combobox", "conditional"].includes(x.type);
+        const advOpen = !!openAdv[i];
+        return (
+          <React.Fragment key={i}>
+            <tr data-field-row={kind}>
+              <td className="mono">{i + 1}</td>
+              <td><input aria-label={`عنوان ${i + 1}`} value={x.label} onChange={(e) => put(i, "label", e.target.value)} required /></td>
+              <td><input aria-label={`کلید ${i + 1}`} dir="ltr" value={x.key} placeholder={`${kind === "header" ? "h" : "c"}${i + 1}`} onChange={(e) => put(i, "key", e.target.value)} style={{ width: 110 }} /></td>
+              <td><select aria-label={`نوع ${i + 1}`} value={x.type} onChange={(e) => put(i, "type", e.target.value)}>
+                {Object.entries(L.fieldTypes).map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></td>
+              <td>
+                <div className="row" style={{ gap: 4, alignItems: "center" }}>
+                  {["select", "listbox", "combobox"].includes(x.type) && (
+                    <input aria-label={`گزینه‌ها ${i + 1}`} value={Array.isArray(x.options) ? x.options.join("، ") : (x.options || "")} placeholder="با ، جدا کنید" onChange={(e) => put(i, "options", e.target.value)} style={{ minWidth: 110 }} />
+                  )}
+                  {hasAdv && (
+                    <button type="button" className={`btn ghost sm${advOpen ? " on" : ""}`} onClick={() => setOpenAdv((p) => ({ ...p, [i]: !p[i] }))}>
+                      {advOpen ? "بستن تنظیمات" : "تنظیمات"}
+                    </button>
+                  )}
+                  {!hasAdv && <span className="muted">—</span>}
+                </div>
+              </td>
+              <td><input type="checkbox" aria-label={`لازم ${i + 1}`} checked={!!x.required} onChange={(e) => put(i, "required", e.target.checked)} /></td>
+              {kind === "column" && source && <td><select aria-label={`منبع ${i + 1}`} value={x.bind} onChange={(e) => put(i, "bind", e.target.value)}>
+                <option value="">— دستی —</option>{Object.entries(L.claimFields).map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></td>}
+              <td style={{ whiteSpace: "nowrap" }}>
+                <button className="btn ghost sm" type="button" disabled={i === 0} onClick={() => move(i, -1)} aria-label="بالا">▲</button>
+                <button className="btn ghost sm" type="button" disabled={i === list.length - 1} onClick={() => move(i, 1)} aria-label="پایین">▼</button>
+                <button className="btn ghost sm" type="button" onClick={() => set(list.filter((_, j) => j !== i))}>حذف</button></td>
+            </tr>
+            {advOpen && (
+              <tr>
+                <td colSpan={colSpan}>
+                  <FieldAdvancedConfig field={x} onChange={(next) => putFull(i, next)} projectId={projectId} siblingFields={list} />
+                </td>
+              </tr>
+            )}
+          </React.Fragment>
+        );
+      })}</tbody></table>
       <button className="btn ghost sm" type="button" onClick={() => set([...list, { ...BLANK_FIELD }])}>+ {kind === "header" ? "فیلد سربرگ" : "ستون"}</button>
     </div>
   );
 }
 
-function Designer({ companies, f, setF, L, sections, save, busy, admin, contractId }) {
+function Designer({ companies, f, setF, L, sections, save, busy, admin, contractId, projectId }) {
   return (
     <form className="card" onSubmit={save}>
       <h2>{f.id ? `ویرایش طراحی ${f.code}` : "فرم تازه"}</h2>
@@ -182,9 +212,9 @@ function Designer({ companies, f, setF, L, sections, save, busy, admin, contract
       {f.source === "claims" && f.columns.every((c) => !c.bind) && (
         <p><button className="btn ghost sm" type="button" onClick={() => setF({ ...f, columns: WORK_COLUMNS })}>ستون‌های پیشنهادی برای کار تحویل‌گرفته</button></p>)}
       <h3>فیلدهای سربرگ <span className="sm muted">(یک بار در هر گزارش، مثل محدوده، شمارهٔ صورتجلسه، نمایندهٔ پیمانکار — همچنین قابل تعریف در <Link href="/report-setup">تنظیم گردش کار</Link>)</span></h3>
-      <FieldRows list={f.header} set={(header) => setF({ ...f, header })} L={L} kind="header" />
+      <FieldRows list={f.header} set={(header) => setF({ ...f, header })} L={L} kind="header" projectId={projectId} />
       <h3 style={{ marginTop: 12 }}>ستون‌های جدول <span className="sm muted">(هر ردیف یک کار تحویل‌شده)</span></h3>
-      <FieldRows list={f.columns} set={(columns) => setF({ ...f, columns })} L={L} kind="column" source={f.source === "claims"} />
+      <FieldRows list={f.columns} set={(columns) => setF({ ...f, columns })} L={L} kind="column" source={f.source === "claims"} projectId={projectId} />
       <h3 style={{ marginTop: 14 }}>زیرفرم‌های سفارشی فرم <span className="sm muted">(نمایش به صورت تایل‌های افقی در فرم و لیست درخواست‌ها)</span></h3>
       {(f.subforms || []).map((sf, si) => (
         <div key={si} className="card" style={{ padding: 10, marginTop: 8, background: "var(--panel)" }} data-form-subform-def={si}>
@@ -204,6 +234,7 @@ function Designer({ companies, f, setF, L, sections, save, busy, admin, contract
             set={(fields) => setF({ ...f, subforms: f.subforms.map((x, j) => (j === si ? { ...x, fields } : x)) })}
             L={L}
             kind="header"
+            projectId={projectId}
           />
         </div>
       ))}
