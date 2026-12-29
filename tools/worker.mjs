@@ -59,6 +59,16 @@ async function dispatchJob(db, job) {
     return withProject(db, projectId, () => evaluateAllIwps(db, { projectId, contractId: contractId || null }));
   }
 
+  if (kind === "dossier_compile") {
+    const { compileSubsystemDossier } = await import("../lib/dossier/compiler.mjs");
+    return withProject(db, projectId, () => compileSubsystemDossier(db, {
+      projectId,
+      subsystemId: payload.subsystemId,
+      revision: payload.revision || "0",
+      userId: job.created_by || null,
+    }));
+  }
+
   return { skipped: true, reason: `no handler wired for ${kind} in this worker` };
 }
 
