@@ -3,6 +3,7 @@ export const dynamic = "force-dynamic";
 // Hobby caps this at 60 s; Pro honours up to 300 s.
 export const maxDuration = 300;
 
+import crypto from "node:crypto";
 import { ELL90, ELL45, TEE_C } from "../../../lib/standards";
 import { createLlmRouter } from "../../../lib/llm/index.mjs";
 import { resolveEndpoints } from "../../../lib/db/repos/llm-endpoints.mjs";
@@ -391,45 +392,237 @@ const PASSES = {
 };
 
 const MAX_IMAGE_BYTES = 4_000_000;
+const UPLOAD_CACHE_TTL_MS = 10 * 60 * 1000;
+const UPLOAD_CACHE_MAX = 32;
+
+// Ephemeral user+project-scoped image cache so the client uploads tiles ONCE
+// (binary multipart/form-data) and subsequent passes (e.g. repair) reference
+// `uploadId` with zero re-upload bytes.
+const UPLOAD_CACHE = new Map();
+
+function pruneUploadCache(now = Date.now()) {
+  for (const [k, v] of UPLOAD_CACHE) {
+    if (v.expiresAt <= now) UPLOAD_CACHE.delete(k);
+  }
+  while (UPLOAD_CACHE.size > UPLOAD_CACHE_MAX) {
+    const oldestKey = UPLOAD_CACHE.keys().next().value;
+    if (oldestKey) UPLOAD_CACHE.delete(oldestKey);
+    else break;
+  }
+}
+
+function storeUpload({ projectId, userId, images, bytes }) {
+  pruneUploadCache();
+  const id = crypto.randomUUID();
+  UPLOAD_CACHE.set(id, {
+    projectId,
+    userId: userId || "anon",
+    images,
+    bytes,
+    expiresAt: Date.now() + UPLOAD_CACHE_TTL_MS,
+  });
+  return id;
+}
+
+function loadUpload(uploadId, { projectId, userId }) {
+  pruneUploadCache();
+  const entry = UPLOAD_CACHE.get(String(uploadId || ""));
+  if (!entry) return null;
+  if (entry.projectId !== projectId || entry.userId !== (userId || "anon")) return null;
+  entry.expiresAt = Date.now() + UPLOAD_CACHE_TTL_MS;
+  return entry;
+}
+
+async function parseExtractRequest(req) {
+  const ct = String(req.headers.get("content-type") || "").toLowerCase();
+  if (ct.includes("multipart/form-data")) {
+    const fd = await req.formData();
+    const projectId = String(fd.get("projectId") || "").trim();
+    const pass = fd.get("pass") ? String(fd.get("pass")) : undefined;
+    const passesRaw = fd.get("passes") ? String(fd.get("passes")) : null;
+    const passes = passesRaw ? JSON.parse(passesRaw) : null;
+    const model = fd.get("model") ? String(fd.get("model")) : undefined;
+    const secondModel = fd.get("secondModel") ? String(fd.get("secondModel")) : undefined;
+    const uploadId = fd.get("uploadId") ? String(fd.get("uploadId")) : undefined;
+    const json = fd.get("json") ? JSON.parse(String(fd.get("json"))) : undefined;
+    const issues = fd.get("issues") ? JSON.parse(String(fd.get("issues"))) : undefined;
+    const ocrContext = fd.get("ocrContext") ? JSON.parse(String(fd.get("ocrContext"))) : undefined;
+    const labels = fd.get("labels") ? JSON.parse(String(fd.get("labels"))) : [];
+
+    const files = fd.getAll("image").filter((f) => f && typeof f !== "string" && typeof f.arrayBuffer === "function");
+    let wireBytes = 0;
+    const images = [];
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      const buf = Buffer.from(await f.arrayBuffer());
+      wireBytes += buf.length;
+      images.push({
+        label: String(labels[i] || f.name || (i === 0 ? "FULL SHEET" : `TILE ${i}`)),
+        mediaType: f.type || "image/jpeg",
+        data: buf.toString("base64"),
+      });
+    }
+    return {
+      body: { projectId, pass, passes, model, secondModel, uploadId, json, issues, ocrContext, images },
+      transport: "multipart",
+      wireBytes,
+    };
+  }
+
+  const body = await req.json();
+  return { body, transport: "json", wireBytes: null };
+}
+
+async function executeOnePass({ db, user, projectId, router, list, passName, modelName, json, issues, ocrContext }) {
+  const started = Date.now();
+  let reviewContext = null;
+  if (passName === "ocr_review") {
+    try { reviewContext = ocrReviewContext(ocrContext); }
+    catch {
+      return { ok: false, status: 400, payload: { code: "INVALID_OCR_CONTEXT", error: "دادهٔ OCR نامعتبر است." } };
+    }
+  }
+  const cfg = PASSES[passName] || PASSES.meta;
+  const label = passName || "meta";
+  const client = router.clientFor(modelName);
+  if (!client.configured) {
+    return {
+      ok: false,
+      status: 400,
+      payload: {
+        error: client.id === "anthropic"
+          ? "Anthropic روی سرور تنظیم نشده: ANTHROPIC_RELAY_TOKEN یا ANTHROPIC_API_KEY را در Environment Variables بگذارید."
+          : client.id === "gemini"
+            ? "Gemini تنظیم نشده: GEMINI_RELAY_TOKEN یا GEMINI_API_KEY را روی سرور بگذارید."
+            : "سرویس سازگار با OpenAI تنظیم نشده: آدرس و کلید را در صفحهٔ ایزومتریک (ثبت کلید و آدرس سرور) ثبت کنید، یا LLM_BASE_URL را در Environment Variables بگذارید.",
+        code: "LLM_NOT_CONFIGURED",
+      },
+    };
+  }
+
+  const limit = monthlyLimit();
+  if (limit != null) {
+    const spent = await withProject(db, projectId, () => monthTokens(db, { projectId }));
+    if (spent >= limit) {
+      return {
+        ok: false,
+        status: 429,
+        payload: {
+          error: `سهمیهٔ توکن این ماه پروژه تمام شده است (${spent.toLocaleString("en-US")} از ${limit.toLocaleString("en-US")}). مدیر سامانه می‌تواند LLM_MONTHLY_TOKENS را بیشتر کند.`,
+          code: "LLM_MONTHLY_LIMIT",
+        },
+      };
+    }
+  }
+
+  const account = (fields) => withProject(db, projectId, () => recordUsage(db, {
+    projectId, userId: user?.id, provider: client.id, via: client.via || null,
+    model: fields.model || modelName || client.defaultModel, pass: label, ms: Date.now() - started, ...fields,
+  })).catch((e) => console.error("llm usage not recorded:", e.message));
+
+  const extraText = passName === "repair"
+    ? `CURRENT EXTRACTION:\n${JSON.stringify(json)}\n\nFAILED CHECKS:\n` +
+      (issues || []).map((i) => `- ${i}`).join("\n")
+    : passName === "ocr_review"
+      ? `OCR CANDIDATES (unverified):\n${JSON.stringify(reviewContext)}`
+      : null;
+
+  let out;
+  try {
+    out = await client.complete({
+      model: modelName, maxTokens: cfg.maxTokens, temperature: 0,
+      images: list, prompt: cfg.prompt, extraText,
+    });
+  } catch (e) {
+    await account({ ok: false, errorCode: e.code || "LLM_ERROR", model: e.model });
+    return { ok: false, status: e.status || 502, payload: { error: hint(e), code: e.code || "LLM_ERROR" } };
+  }
+
+  let review = null;
+  if (passName === "ocr_review" && out.text.trim() && out.stopReason !== "max_tokens") {
+    try { review = checkedOcrReview(JSON.parse(cleanJsonText(out.text))); } catch { /* partial or invalid JSON is not a review */ }
+  }
+  const cleaned0 = passName === "ocr_review" ? review : out.text.trim() ? parseLoose(cleanJsonText(out.text)) : null;
+  await account({
+    ok: !!cleaned0, usage: out.usage, model: out.model, stopReason: out.stopReason,
+    errorCode: cleaned0 ? null : out.text.trim() ? "LLM_BAD_JSON" : "LLM_EMPTY",
+  });
+
+  if (passName === "ocr_review" && !review) {
+    return {
+      ok: false,
+      status: 502,
+      payload: { code: "OCR_REVIEW_INVALID", error: "پاسخ مدل ناقص یا نامعتبر است؛ نتیجهٔ OCR بدون تغییر باقی ماند." },
+    };
+  }
+
+  if (!out.text.trim()) {
+    return {
+      ok: false,
+      status: 502,
+      payload: { error: `پاس «${label}»: مدل هیچ متنی برنگرداند (stop_reason: ${out.stopReason || "نامشخص"}).` },
+    };
+  }
+
+  const cleaned = cleanJsonText(out.text);
+  const parsed = parseLoose(cleaned);
+  if (!parsed) {
+    return {
+      ok: false,
+      status: 502,
+      payload: {
+        error: `پاس «${label}»: خروجی مدل JSON معتبری نبود` +
+          (out.stopReason === "max_tokens"
+            ? " و به سقف توکن خورد (بریده شد)."
+            : `. stop_reason: ${out.stopReason || "نامشخص"}.`),
+        raw: cleaned.slice(0, 800),
+        stopReason: out.stopReason,
+      },
+    };
+  }
+
+  return {
+    ok: true,
+    status: 200,
+    payload: {
+      data: passName === "ocr_review" ? review : parsed,
+      usage: Object.keys(out.usage || {}).length ? out.usage : null,
+      model: out.model,
+      provider: client.id,
+      ms: Date.now() - started,
+      pass: label,
+      stopReason: out.stopReason,
+      truncated: out.stopReason === "max_tokens",
+    },
+  };
+}
 
 /**
- * One extraction pass.
+ * Single-pass OR server-side parallel multi-pass extraction over ONE uploaded image set.
  *
- * This handler now knows nothing about which model answers it: it builds the
- * prompt and the images, hands them to whatever provider is configured, and
- * parses what comes back. Swapping a hosted API for a vLLM cluster inside the
- * plant is LLM_PROVIDER plus LLM_BASE_URL, with no change here.
- *
- * The API key is read from the server environment and never from the request.
- * A key travelling in a request body is a key in the browser, in every proxy
- * log along the way, and in anyone's devtools.
- *
- * Every call is accounted (lib/llm/accounting.mjs): the project it was made
- * for, who asked, the model and the tokens spent — written after the call
- * whether it succeeded or not. So a reading names its project, and a
- * project past its monthly allowance (LLM_MONTHLY_TOKENS) is refused before
- * the model is called.
+ * Supports:
+ *   - `multipart/form-data` binary tile upload (preferred — eliminates Base64 +33% bloat
+ *     and eliminates uploading the same 1.76 MB payload 4-6 times simultaneously)
+ *   - `passes: ["meta", "nodes", "welds", "sheetmarks"]` + optional `secondModel`
+ *     executed in parallel on the server over the single uploaded image set
+ *   - `uploadId` reuse for follow-up passes (e.g. `repair`) with 0 bytes re-upload
+ *   - Legacy JSON `{ pass, images, projectId }` preserved 100% for backwards compatibility
  */
 export async function POST(req) {
   const started = Date.now();
   try {
-    let body;
+    let body, transport, wireBytes;
     try {
-      body = await req.json();
+      ({ body, transport, wireBytes } = await parseExtractRequest(req));
     } catch {
-      // read first so a too-large body says so; nobody is answered anything else before authentication
       try { await authenticate(req); } catch (e) { return errorResponse(e); }
       return Response.json(
         { error: "بدنهٔ درخواست خوانده نشد. قالب و حجم درخواست را بررسی کنید." },
         { status: 413 });
     }
 
-    const { images, imageBase64, mediaType, model, pass, json, issues, projectId, ocrContext } = body || {};
+    const { images, imageBase64, mediaType, model, secondModel, pass, passes, uploadId, json, issues, projectId, ocrContext } = body || {};
 
-    // Now that the key lives on the server, an open endpoint would let anyone
-    // who can reach it spend it. Moving the key server-side without this
-    // check would have been a downgrade, not a fix. And the spending is
-    // accounted to a project, so the caller must be a member who may run it.
     let db, user, membership;
     try {
       ({ db, user, membership } = await authenticate(req, { projectId: projectId || undefined }));
@@ -439,19 +632,24 @@ export async function POST(req) {
     if (!projectId) return Response.json({ error: "projectId لازم است: مصرف مدل به حساب پروژه نوشته می‌شود." }, { status: 400 });
     if (!membership) return Response.json({ error: "not found" }, { status: 404 });
     try { assertCan(membership, ACTIONS.RUN_EXTRACTION); } catch (e) { return errorResponse(e); }
-    let reviewContext = null;
-    if (pass === "ocr_review") {
-      try { reviewContext = ocrReviewContext(ocrContext); }
-      catch { return Response.json({ code: "INVALID_OCR_CONTEXT", error: "دادهٔ OCR نامعتبر است." }, { status: 400 }); }
-    }
-    const cfg = PASSES[pass] || PASSES.meta;
-    const label = pass || "meta";
 
-    const list = Array.isArray(images) && images.length
+    let list = Array.isArray(images) && images.length
       ? images
       : imageBase64
         ? [{ label: "FULL SHEET", data: imageBase64, mediaType: mediaType || "image/jpeg" }]
         : [];
+    let resolvedUploadId = uploadId || null;
+
+    if (!list.length && uploadId) {
+      const cached = loadUpload(uploadId, { projectId, userId: user?.id });
+      if (!cached) {
+        return Response.json(
+          { error: "تصویر ذخیره‌شدهٔ موقت منقضی شده است؛ لطفاً نقشه را دوباره ارسال کنید.", code: "UPLOAD_EXPIRED" },
+          { status: 410 });
+      }
+      list = cached.images;
+    }
+
     if (!list.length) return Response.json({ error: "تصویری دریافت نشد." }, { status: 400 });
 
     const bytes = list.reduce((a, i) => a + (i.data ? i.data.length : 0), 0);
@@ -461,92 +659,73 @@ export async function POST(req) {
         { status: 413 });
     }
 
-    // the model picked decides who answers: Claude, Gemini or the in-house server
-    // the endpoints this project's admin registered stand over the server's environment
+    if (!resolvedUploadId) {
+      resolvedUploadId = storeUpload({ projectId, userId: user?.id, images: list, bytes });
+    }
+
     const { endpoints } = await withProject(db, projectId, () => resolveEndpoints(db, { projectId }));
-    const client = createLlmRouter({ endpoints }).clientFor(model);
-    if (!client.configured) {
-      return Response.json({
-        error: client.id === "anthropic"
-          ? "Anthropic روی سرور تنظیم نشده: ANTHROPIC_RELAY_TOKEN یا ANTHROPIC_API_KEY را در Environment Variables بگذارید."
-          : client.id === "gemini"
-            ? "Gemini تنظیم نشده: GEMINI_RELAY_TOKEN یا GEMINI_API_KEY را روی سرور بگذارید."
-            : "سرویس سازگار با OpenAI تنظیم نشده: آدرس و کلید را در صفحهٔ ایزومتریک (ثبت کلید و آدرس سرور) ثبت کنید، یا LLM_BASE_URL را در Environment Variables بگذارید.",
-        code: "LLM_NOT_CONFIGURED",
-      }, { status: 400 });
-    }
+    const router = createLlmRouter({ endpoints });
 
-    // the project's monthly allowance, before anything is spent
-    const limit = monthlyLimit();
-    if (limit != null) {
-      const spent = await withProject(db, projectId, () => monthTokens(db, { projectId }));
-      if (spent >= limit) {
-        return Response.json({
-          error: `سهمیهٔ توکن این ماه پروژه تمام شده است (${spent.toLocaleString("en-US")} از ${limit.toLocaleString("en-US")}). مدیر سامانه می‌تواند LLM_MONTHLY_TOKENS را بیشتر کند.`,
-          code: "LLM_MONTHLY_LIMIT",
-        }, { status: 429 });
+    // Multi-pass server-side fan-out: client uploads ONCE, server runs all passes concurrently.
+    const passList = Array.isArray(passes) && passes.length
+      ? passes.map((p) => String(p)).filter((p) => p in PASSES)
+      : null;
+
+    if (passList && passList.length) {
+      const jobs = passList.map((p) => ({ key: p, passName: p, modelName: model }));
+      if (secondModel) {
+        jobs.push({ key: "nodes2", passName: "nodes", modelName: secondModel });
+        jobs.push({ key: "meta2", passName: "meta", modelName: secondModel });
       }
-    }
-    const account = (fields) => withProject(db, projectId, () => recordUsage(db, {
-      projectId, userId: user?.id, provider: client.id, via: client.via || null,
-      model: fields.model || model || client.defaultModel, pass: label, ms: Date.now() - started, ...fields,
-    })).catch((e) => console.error("llm usage not recorded:", e.message));
 
-    const extraText = pass === "repair"
-      ? `CURRENT EXTRACTION:\n${JSON.stringify(json)}\n\nFAILED CHECKS:\n` +
-        (issues || []).map((i) => `- ${i}`).join("\n")
-      : pass === "ocr_review" ? `OCR CANDIDATES (unverified):\n${JSON.stringify(reviewContext)}` : null;
+      const settled = await Promise.all(
+        jobs.map(async (job) => {
+          const res = await executeOnePass({
+            db, user, projectId, router, list,
+            passName: job.passName, modelName: job.modelName, json, issues, ocrContext,
+          });
+          return [job.key, res];
+        }),
+      );
 
-    let out;
-    try {
-      out = await client.complete({
-        model, maxTokens: cfg.maxTokens, temperature: 0,
-        images: list, prompt: cfg.prompt, extraText,
+      const results = {};
+      let anyOk = false;
+      let firstError = null;
+      for (const [k, res] of settled) {
+        if (res.ok) {
+          anyOk = true;
+          results[k] = { ok: true, ...res.payload };
+        } else {
+          if (!firstError) firstError = res;
+          results[k] = { ok: false, status: res.status, ...res.payload };
+        }
+      }
+
+      if (!anyOk && firstError) {
+        return Response.json(
+          { ...firstError.payload, uploadId: resolvedUploadId, results },
+          { status: firstError.status || 502 },
+        );
+      }
+
+      return Response.json({
+        uploadId: resolvedUploadId,
+        results,
+        transport,
+        uploadBytes: wireBytes ?? bytes,
+        ms: Date.now() - started,
       });
-    } catch (e) {
-      // tokens unknown: a failed call is still a call
-      await account({ ok: false, errorCode: e.code || "LLM_ERROR", model: e.model });
-      return Response.json({ error: hint(e), code: e.code || "LLM_ERROR" }, { status: e.status || 502 });
     }
 
-    let review = null;
-    if (pass === "ocr_review" && out.text.trim() && out.stopReason !== "max_tokens") {
-      try { review = checkedOcrReview(JSON.parse(cleanJsonText(out.text))); } catch { /* partial or invalid JSON is not a review */ }
-    }
-    const cleaned0 = pass === "ocr_review" ? review : out.text.trim() ? parseLoose(cleanJsonText(out.text)) : null;
-    await account({ ok: !!cleaned0, usage: out.usage, model: out.model, stopReason: out.stopReason,
-      errorCode: cleaned0 ? null : out.text.trim() ? "LLM_BAD_JSON" : "LLM_EMPTY" });
-    if (pass === "ocr_review" && !review) return Response.json({ code: "OCR_REVIEW_INVALID", error: "پاسخ مدل ناقص یا نامعتبر است؛ نتیجهٔ OCR بدون تغییر باقی ماند." }, { status: 502 });
-
-    if (!out.text.trim()) {
-      return Response.json({
-        error: `پاس «${label}»: مدل هیچ متنی برنگرداند (stop_reason: ${out.stopReason || "نامشخص"}).`,
-      }, { status: 502 });
-    }
-
-    const cleaned = cleanJsonText(out.text);
-    const parsed = parseLoose(cleaned);
-    if (!parsed) {
-      return Response.json({
-        error: `پاس «${label}»: خروجی مدل JSON معتبری نبود` +
-          (out.stopReason === "max_tokens"
-            ? " و به سقف توکن خورد (بریده شد)."
-            : `. stop_reason: ${out.stopReason || "نامشخص"}.`),
-        raw: cleaned.slice(0, 800),
-        stopReason: out.stopReason,
-      }, { status: 502 });
-    }
-
-    return Response.json({
-      data: pass === "ocr_review" ? review : parsed,
-      usage: Object.keys(out.usage || {}).length ? out.usage : null,
-      model: out.model,
-      provider: client.id,
-      ms: Date.now() - started,
-      pass: label,
-      stopReason: out.stopReason,
-      truncated: out.stopReason === "max_tokens",
+    // Single pass (legacy JSON OR single multipart pass OR `uploadId` repair pass)
+    const one = await executeOnePass({
+      db, user, projectId, router, list,
+      passName: pass || "meta", modelName: model, json, issues, ocrContext,
     });
+    if (!one.ok) {
+      return Response.json(one.payload, { status: one.status || 502 });
+    }
+    return Response.json({ ...one.payload, uploadId: resolvedUploadId });
   } catch (err) {
     return Response.json(
       { error: "خطای داخلی: " + String(err?.message || err) },

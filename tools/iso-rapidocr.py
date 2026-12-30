@@ -41,12 +41,14 @@ def probe():
 
 
 def run_ocr(image_path: str, rois_path: str | None = None):
+    import os
     import cv2
     import numpy as np
+    threads = max(1, min(4, int(os.environ.get("OMP_NUM_THREADS", "2") or "2")))
     try:
         from rapidocr_onnxruntime import RapidOCR
         engine_name = "rapidocr-onnx-cpu (PP-OCRv5/v6, Apache-2.0)"
-        ocr = RapidOCR(intra_op_num_threads=1, inter_op_num_threads=1)
+        ocr = RapidOCR(intra_op_num_threads=threads, inter_op_num_threads=1)
     except ImportError:
         from rapidocr import RapidOCR  # type: ignore
         engine_name = "rapidocr-onnx-cpu (PP-OCRv5/v6, Apache-2.0)"

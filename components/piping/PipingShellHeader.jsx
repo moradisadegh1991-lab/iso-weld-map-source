@@ -87,11 +87,28 @@ export default function PipingShellHeader({ active = "intake", projectId: propPr
               key={st.id}
               href={st.href}
               aria-current={isCurrent ? "page" : undefined}
-              className={`btn sm ${isCurrent ? "" : "ghost"}`}
-              style={{ whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: 6 }}
+              className={`btn sm piping-station-tab ${isCurrent ? "piping-station-tab--active" : "ghost"}`}
+              style={{
+                whiteSpace: "nowrap",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
+                ...(isCurrent ? { color: "#ffffff", background: "#1d4ed8", borderColor: "#1d4ed8" } : {}),
+              }}
             >
-              <span>{t(st.key)}</span>
-              {count > 0 && <span className="pill warn mono" style={{ padding: "0 6px", fontSize: 11 }}>{num(count)}</span>}
+              <span style={isCurrent ? { color: "#ffffff", fontWeight: 700 } : { color: "var(--ink)" }}>{t(st.key)}</span>
+              {count > 0 && (
+                <span
+                  className="pill warn mono"
+                  style={{
+                    padding: "0 6px",
+                    fontSize: 11,
+                    ...(isCurrent ? { color: "#ffffff", borderColor: "rgba(255,255,255,.45)", background: "rgba(255,255,255,.18)" } : {}),
+                  }}
+                >
+                  {num(count)}
+                </span>
+              )}
             </a>
           );
         })}

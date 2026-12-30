@@ -37,13 +37,13 @@ import { useProjectData } from "../../lib/client/platform.mjs";
 import { loadImage } from "../../lib/client/image-prep.mjs";
 import { prepareMaskedSource } from "../../lib/client/image-redaction.mjs";
 import RedactionPreview from "../../components/RedactionPreview";
-import { isPdf, openPdf, renderPage } from "../../lib/client/pdf.mjs";
+import { isPdf, openPdf, renderPage, prepareSingleSheetUpload } from "../../lib/client/pdf.mjs";
+import { base64ToBlob, formatKb, uploadMultipartWithProgress } from "../../lib/client/upload.mjs";
 import PdfSheetPicker from "../../components/PdfSheetPicker";
 import PcfImportPanel from "../../components/piping/PcfImportPanel";
 import Iso3DViewer from "../../components/piping/Iso3DViewer";
 import PipingShellHeader from "../../components/piping/PipingShellHeader";
 import { usePrefs } from "../../lib/client/prefs.mjs";
-import { base64FromBuffer } from "../../lib/client/base64.mjs";
 import { DISCLAIMER_FA } from "../../lib/disclaimer.mjs";
 
 /**
@@ -59,6 +59,7 @@ export default function Page() {
   const [pendingCloud, setPendingCloud] = useState(null);
   const [sourceProject, setSourceProject] = useState(null);
   const [busy, setBusy] = useState("");
+  const [uploadState, setUploadState] = useState(null); // { stage: "prepare"|"upload"|"ocr"|"model", pct, bytes, label }
   const [err, setErr] = useState(null);
   const [note, setNote] = useState(null);
   const [catalogue, setCatalogue] = useState(null);
@@ -235,50 +236,101 @@ export default function Page() {
     [data, listed, strictBom, gradeElevationMm]);
   const sel = model && !model.error ? model.register.find((w) => w.no === selected) : null;
 
-  /* One serverless invocation per pass. Passes run in parallel so total wall
-     time is the slower of the two, not their sum — that is what keeps each
-     invocation inside the configured request deadline. */
-  async function callPass(pass, images, attempt = 0, extra = {}, overrideModel) {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 115000);
-    try {
-      const resp = await fetch("/api/extract", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        signal: ctrl.signal,
-        // the project the model's tokens are accounted to (lib/llm/accounting.mjs)
-        body: JSON.stringify({ pass, images, ...extra, projectId: session.projectId,
-          model: overrideModel || modelName || undefined }),
+  function buildExtractFormData({ images, pass, passes, extra = {}, overrideModel, extraSecondModel }) {
+    const fd = new FormData();
+    fd.append("projectId", String(session.projectId || ""));
+    if (pass) fd.append("pass", pass);
+    if (Array.isArray(passes) && passes.length) fd.append("passes", JSON.stringify(passes));
+    if (overrideModel || modelName) fd.append("model", overrideModel || modelName);
+    if (extraSecondModel) fd.append("secondModel", extraSecondModel);
+    if (extra.json !== undefined) fd.append("json", JSON.stringify(extra.json));
+    if (extra.issues !== undefined) fd.append("issues", JSON.stringify(extra.issues));
+    if (extra.ocrContext !== undefined) fd.append("ocrContext", JSON.stringify(extra.ocrContext));
+    if (Array.isArray(images) && images.length) {
+      const labels = [];
+      let wireBytes = 0;
+      images.forEach((img, idx) => {
+        const mediaType = img.mediaType || "image/jpeg";
+        const blob = base64ToBlob(img.data, mediaType);
+        wireBytes += blob.size;
+        labels.push(img.label || (idx === 0 ? "FULL SHEET" : `TILE ${idx}`));
+        fd.append("image", blob, `tile-${idx}.${mediaType.includes("png") ? "png" : "jpg"}`);
       });
-      const raw = await resp.text();
-      let j = null;
-      try { j = JSON.parse(raw); } catch { /* platform error page, not JSON */ }
+      fd.append("labels", JSON.stringify(labels));
+      return { fd, wireBytes };
+    }
+    return { fd, wireBytes: 0 };
+  }
 
-      if (!resp.ok || !j) {
-        const snippet = raw.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 200);
-        if (pass !== "ocr_review" && (resp.status === 504 || resp.status === 502) && attempt === 0 && !(j && j.raw)) {
-          return callPass(pass, images, 1, extra, overrideModel);
+  /* Single extraction call: uses binary multipart/form-data (eliminating Base64 +33% bloat)
+     OR references an existing server-side `uploadId` (0 bytes re-upload for repair passes). */
+  async function callPass(pass, images, attempt = 0, extra = {}, overrideModel) {
+    // Reuse server-side cached upload when `uploadId` is supplied (e.g. repair pass = ~3 KB JSON)
+    if (extra.uploadId && (!images || !images.length)) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 140_000);
+      try {
+        const resp = await fetch("/api/extract", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          signal: ctrl.signal,
+          body: JSON.stringify({
+            pass,
+            uploadId: extra.uploadId,
+            json: extra.json,
+            issues: extra.issues,
+            ocrContext: extra.ocrContext,
+            projectId: session.projectId,
+            model: overrideModel || modelName || undefined,
+          }),
+        });
+        const raw = await resp.text();
+        let j = null;
+        try { j = JSON.parse(raw); } catch { /* non-JSON error */ }
+        if (!resp.ok || !j) {
+          const snippet = raw.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 200);
+          throw Object.assign(new Error((j && j.error) || `پاس «${pass}» — پاسخ ${resp.status}: ${snippet || "خالی"}`), { status: resp.status, code: j?.code });
         }
-        throw new Error(
-          ((j && j.error) ||
-            `پاس «${pass}» \u2014 پاسخ ${resp.status}: «${snippet || "خالی"}»` +
-            (resp.status === 504
-              ? " \u2014 تابع تایم‌اوت شد. روی پلن Hobby سقف ۶۰ ثانیه است؛ دکمه «مدل سریع» را بزنید."
-              : "")) +
-          (j && j.raw ? `\n\nخروجی خام مدل:\n${j.raw}` : "")
-        );
+        return j;
+      } catch (e) {
+        if (e.name === "AbortError") throw new Error(`پاس «${pass}» بیش از ۱۴۰ ثانیه طول کشید و لغو شد.`);
+        throw e;
+      } finally {
+        clearTimeout(timer);
       }
-      return j;
+    }
+
+    const { fd, wireBytes } = buildExtractFormData({ images, pass, extra, overrideModel });
+    try {
+      return await uploadMultipartWithProgress("/api/extract", fd, {
+        timeoutMs: 145_000,
+        onUploadProgress: ({ pct }) => {
+          setUploadState({
+            stage: "upload",
+            pct,
+            bytes: wireBytes,
+            label: `در حال آپلود تصویر برای «${pass}» (${formatKb(wireBytes)}${pct != null ? ` — ${pct}%` : ""})…`,
+          });
+        },
+        onUploadComplete: () => {
+          setUploadState({
+            stage: "model",
+            pct: 100,
+            bytes: wireBytes,
+            label: `آپلود کامل شد (${formatKb(wireBytes)}) — در حال پردازش مدل روی سرور…`,
+          });
+        },
+      });
     } catch (e) {
-      if (e.name === "AbortError") throw new Error(`پاس «${pass}» بیش از ۱۱۵ ثانیه طول کشید و لغو شد.`);
-      throw e;
-    } finally {
-      clearTimeout(timer);
+      if (pass !== "ocr_review" && (e.status === 504 || e.status === 502) && attempt === 0 && !(e.body && e.body.raw)) {
+        return callPass(pass, images, 1, extra, overrideModel);
+      }
+      throw new Error(e.message + (e.body?.raw ? `\n\nخروجی خام مدل:\n${e.body.raw}` : ""));
     }
   }
 
-  async function repair(base, images) {
+  async function repair(base, images, uploadId = null) {
     const m = buildModel(base);
     const issues = m.error
       ? [m.error]
@@ -286,8 +338,20 @@ export default function Page() {
     if (!issues.length) return { data: base, ran: false };
 
     setBusy(`چک‌ها نخواندند — پاس اصلاح با ${MODELS.find((x) => x.id === repairModel)?.label || repairModel}…`);
+    setUploadState({ stage: "model", pct: 100, bytes: 0, label: "در حال اجرای پاس اصلاح روی سرور (بدون آپلود مجدد تصویر)…" });
     try {
-      const r = await callPass("repair", images, 0, { json: base, issues }, repairModel);
+      let r;
+      if (uploadId) {
+        try {
+          r = await callPass("repair", null, 0, { uploadId, json: base, issues }, repairModel);
+        } catch (e) {
+          if (e.code === "UPLOAD_EXPIRED" || e.status === 410) {
+            r = await callPass("repair", images, 0, { json: base, issues }, repairModel);
+          } else throw e;
+        }
+      } else {
+        r = await callPass("repair", images, 0, { json: base, issues }, repairModel);
+      }
       const fixed = { ...base, ...r.data };
       sanitize(fixed);
       const after = buildModel(fixed);
@@ -340,25 +404,47 @@ export default function Page() {
   }
 
   /**
-   * Everything downstream of having tiles: the two passes, the merge, the
-   * repair pass and the reporting. Shared, because a sheet rendered from a
-   * PDF and a photographed drawing differ only in how the pixels were made.
+   * Upload the prepared tiles ONCE via binary `multipart/form-data`, execute all
+   * extraction passes in parallel on the server, and reuse `uploadId` for repair.
    */
   async function runExtraction({ images, bytes, w, h, grid, long }, { prefix = "", page = null } = {}) {
     try {
-      setNote(`${prefix}${w}×${h} px → شبکه ${grid}×${grid} · ${images.length} کاشی · ${(bytes / 1e6).toFixed(2)} MB`);
+      const { fd, wireBytes } = buildExtractFormData({
+        images,
+        passes: ["meta", "nodes", "welds", "sheetmarks"],
+        extraSecondModel: secondModel || undefined,
+      });
 
-      setBusy(secondModel ? "خواندن نقشه — پنج پاس موازی (با خوانش دوم)…" : "خواندن نقشه — سه پاس موازی…");
-      const [ra, rb, rc, rs, rn2, rm2] = await Promise.allSettled([
-        callPass("meta", images),
-        callPass("nodes", images),
-        // The joint numbers printed on the sheet, when the designer printed them.
-        callPass("welds", images),
-        // every numbered marker with its place on the sheet: the marks the person starts from
-        callPass("sheetmarks", images),
-        // the second reading of the same sheet, by the second reader
-        ...(secondModel ? [callPass("nodes", images, 0, {}, secondModel), callPass("meta", images, 0, {}, secondModel)] : []),
-      ]);
+      setNote(`${prefix}${w}×${h} px → شبکه ${grid}×${grid} · ${images.length} کاشی · آپلود یکباره ${formatKb(wireBytes)}`);
+      setBusy(`در حال آپلود یکباره تصویر (${formatKb(wireBytes)})…`);
+      setUploadState({ stage: "upload", pct: 0, bytes: wireBytes, label: `در حال آپلود تصویر نقشه (${formatKb(wireBytes)})…` });
+
+      const bundle = await uploadMultipartWithProgress("/api/extract", fd, {
+        timeoutMs: 180_000,
+        onUploadProgress: ({ pct }) => {
+          const lbl = `در حال آپلود تصویر نقشه (${formatKb(wireBytes)}${pct != null ? ` — ${pct}%` : ""})…`;
+          setBusy(lbl);
+          setUploadState({ stage: "upload", pct, bytes: wireBytes, label: lbl });
+        },
+        onUploadComplete: () => {
+          const lbl = secondModel
+            ? `آپلود کامل شد (${formatKb(wireBytes)}) — در حال اجرای ۶ پاس موازی روی سرور…`
+            : `آپلود کامل شد (${formatKb(wireBytes)}) — در حال اجرای ۴ پاس موازی روی سرور…`;
+          setBusy(lbl);
+          setUploadState({ stage: "model", pct: 100, bytes: wireBytes, label: lbl });
+        },
+      });
+
+      const resMap = bundle.results || {};
+      const uploadId = bundle.uploadId || null;
+      const toSettled = (r) => r?.ok ? { status: "fulfilled", value: r } : { status: "rejected", reason: new Error(r?.error || "پاس ناموفق بود.") };
+
+      const ra = toSettled(resMap.meta);
+      const rb = toSettled(resMap.nodes);
+      const rc = toSettled(resMap.welds);
+      const rs = toSettled(resMap.sheetmarks);
+      const rn2 = secondModel ? toSettled(resMap.nodes2) : null;
+      const rm2 = secondModel ? toSettled(resMap.meta2) : null;
 
       if (ra.status === "rejected" && rb.status === "rejected") {
         throw new Error(ra.reason.message);
@@ -380,7 +466,7 @@ export default function Page() {
         merged.secondRead = { model: rn2.value.model, issues: cmp.issues };
       }
       let final = merged, rep = { ran: false };
-      if (a && b) { rep = await repair(merged, images); final = rep.data; }
+      if (a && b) { rep = await repair(merged, images, uploadId); final = rep.data; }
       sanitize(final);
       // the repair may have changed the geometry: say what still disagrees with the second reading now
       if (second2 && final.secondRead) {
@@ -437,7 +523,7 @@ export default function Page() {
       }
 
       const tok = (x) => (x && x.usage ? `${x.usage.input_tokens || "?"}/${x.usage.output_tokens || "?"}` : "?");
-      setNote(`${prefix}${w}×${h} px · شبکه ${grid}×${grid} · ${images.length} کاشی · ${(bytes / 1e6).toFixed(2)} MB · ` +
+      setNote(`${prefix}${w}×${h} px · شبکه ${grid}×${grid} · ${images.length} کاشی · آپلود یکباره ${formatKb(wireBytes)} · ` +
         `${(a || b).model} · meta ${a ? (a.ms / 1000).toFixed(1) + "s " + tok(a) : "ناموفق"} · ` +
         `nodes ${b ? (b.ms / 1000).toFixed(1) + "s " + tok(b) : "ناموفق"}` +
         (fixes.length ? ` · بررسی خوانش (چیزی تغییر داده نشد): ${fixes.join(" · ")}` : "") +
@@ -457,6 +543,7 @@ export default function Page() {
       setErr(e.message);
     } finally {
       setBusy("");
+      setUploadState(null);
     }
   }
 
@@ -494,14 +581,43 @@ export default function Page() {
   async function readLocal(index, source) {
     const epoch = localReviewEpoch.current;
     try {
-      setBusy(`خواندن برگ ${index} بدون مدل (OCR روی سرور)…`);
+      const prepLabel = `آماده‌سازی تک‌برگ ${index} (استخراج صفحه با pdf-lib)…`;
+      setBusy(prepLabel);
+      setUploadState({ stage: "prepare", pct: null, bytes: 0, label: prepLabel });
       // the sheet the rows are reviewed beside: sharp enough to read a weld number at a zoom
       const { canvas } = await renderPage(source.doc, index, { dpi: 150 });
       setPreview(canvas.toDataURL("image/jpeg", 0.8));
       setPdfPage(index);
-      const pdfBase64 = base64FromBuffer(new Uint8Array(await source.file.arrayBuffer()));
-      const r = await session.call("/api/read-local", { method: "POST",
-        body: JSON.stringify({ projectId: session.projectId, pdfBase64, page: index }) });
+
+      // Extract ONLY the selected page via pdf-lib (or optimized binary JPEG if >600 KB) —
+      // never upload the entire multi-page PDF or Base64 JSON.
+      const prepared = await prepareSingleSheetUpload(source, index, { maxPdfBytes: 600_000 });
+      const sizeStr = formatKb(prepared.bytes);
+      const fd = new FormData();
+      fd.append("projectId", String(session.projectId || ""));
+      fd.append("page", String(prepared.pageOnServer || 1));
+      fd.append("originalPage", String(index));
+      fd.append("uploadMode", prepared.mode);
+      fd.append("file", prepared.blob, prepared.filename);
+      if (prepared.imageBlob) fd.append("image", prepared.imageBlob, `sheet-${index}.jpg`);
+
+      const initUpLabel = `در حال آپلود برگ ${index} (${sizeStr})…`;
+      setBusy(initUpLabel);
+      setUploadState({ stage: "upload", pct: 0, bytes: prepared.bytes, label: initUpLabel });
+
+      const r = await uploadMultipartWithProgress("/api/read-local", fd, {
+        timeoutMs: 140_000,
+        onUploadProgress: ({ pct }) => {
+          const lbl = `در حال آپلود برگ ${index} (${sizeStr}${pct != null ? ` — ${pct}%` : ""})…`;
+          setBusy(lbl);
+          setUploadState({ stage: "upload", pct, bytes: prepared.bytes, label: lbl });
+        },
+        onUploadComplete: () => {
+          const lbl = `آپلود برگ ${index} کامل شد (${sizeStr}) — در حال پردازش OCR روی سرور…`;
+          setBusy(lbl);
+          setUploadState({ stage: "ocr", pct: 100, bytes: prepared.bytes, label: lbl });
+        },
+      });
       if (epoch !== localReviewEpoch.current) return;
       // The optional vision review is an explicit second step, after OCR.
       // Downsize locally; this data is sent only to the dedicated local-only route.
@@ -547,7 +663,10 @@ export default function Page() {
       setEditing(JSON.stringify(final, null, 2));
       setOpenRun(null);
       const traced = r.marks.filter((m) => Array.isArray(m.weldAt)).length;
-      setNote(`برگ ${index} · بدون مدل و بدون توکن · ${(r.ms / 1000).toFixed(1)}s` +
+      const vectorBadge = r.vector?.isVectorCad ? ` · Tier 1 برداری (${r.vector.pipeSegments} خط / ${r.vector.circles || 0} بالن)` : "";
+      const ocrBadge = r.rapidOcr?.available ? ` · RapidOCR ONNX (${r.rapidOcr.itemCount} متن)` : "";
+      setNote(`برگ ${index} · تک‌برگ ${sizeStr} · بدون مدل و بدون توکن · ${(r.ms / 1000).toFixed(1)}s` +
+        vectorBadge + ocrBadge +
         (r.style === "generic" ? " · سبک نقشه‌ای غیر از الگوی شناخته‌شده: جدول عنوان از روی برچسب‌هایش خوانده شد" : "") +
         ` · ${r.marks.length} نشانگر جوش` +
         (r.marks.length ? ` (${traced} با محل سرجوش روی لوله، از خط رهبرش)` : "") +
@@ -559,10 +678,10 @@ export default function Page() {
         (conv.problems.length ? ` · ${conv.problems.join(" ")}` : "") + (conv.notes.length ? ` · ${conv.notes.join(" · ")}` : ""));
     } catch (e) {
       setErr(e.message);
-      // session.call already put the same message in the model box above; once is enough
       session.setError(null);
     } finally {
       setBusy("");
+      setUploadState(null);
     }
   }
 
@@ -772,6 +891,31 @@ export default function Page() {
             )}
             <button className="ghost" disabled={!dim} onClick={loadDemo}>نمونه بدون سرور: SW 265022A</button>
           </div>
+
+          {uploadState && (
+            <div className="card" data-upload-status={uploadState.stage} style={{ padding: "10px 14px", gap: 6, borderColor: "var(--cy)" }}>
+              <div className="row" style={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                <span className="b sm" style={{ color: "var(--ink)" }}>{uploadState.label}</span>
+                <span className="pill ok mono">
+                  {uploadState.stage === "prepare"
+                    ? "۱/۳ آماده‌سازی"
+                    : uploadState.stage === "upload"
+                      ? `۲/۳ آپلود${uploadState.pct != null ? ` ${uploadState.pct}%` : ""}`
+                      : uploadState.stage === "ocr"
+                        ? "۳/۳ پردازش OCR سرور"
+                        : "۳/۳ پردازش مدل سرور"}
+                </span>
+              </div>
+              <div style={{ height: 6, width: "100%", borderRadius: 999, background: "var(--rule)", overflow: "hidden" }}>
+                <div style={{
+                  height: "100%",
+                  width: uploadState.stage === "prepare" ? "20%" : uploadState.pct != null ? `${Math.max(8, uploadState.pct)}%` : "100%",
+                  background: uploadState.stage === "upload" ? "var(--cy)" : "var(--ok)",
+                  transition: "width .2s ease",
+                }} />
+              </div>
+            </div>
+          )}
 
           {note && <div className="note mono">{note}</div>}
           {err && <div className="err">{err}</div>}
@@ -1041,7 +1185,32 @@ export default function Page() {
                 <span className="mono sm">{sel.ndt} · پیش‌گرم ۱۰°C min · P1↔P1</span>
               </div>
             )}
-            {note && <div className="note mono">{note}</div>}
+            {uploadState && (
+            <div className="card" data-upload-status={uploadState.stage} style={{ padding: "10px 14px", gap: 6, borderColor: "var(--cy)" }}>
+              <div className="row" style={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                <span className="b sm" style={{ color: "var(--ink)" }}>{uploadState.label}</span>
+                <span className="pill ok mono">
+                  {uploadState.stage === "prepare"
+                    ? "۱/۳ آماده‌سازی"
+                    : uploadState.stage === "upload"
+                      ? `۲/۳ آپلود${uploadState.pct != null ? ` ${uploadState.pct}%` : ""}`
+                      : uploadState.stage === "ocr"
+                        ? "۳/۳ پردازش OCR سرور"
+                        : "۳/۳ پردازش مدل سرور"}
+                </span>
+              </div>
+              <div style={{ height: 6, width: "100%", borderRadius: 999, background: "var(--rule)", overflow: "hidden" }}>
+                <div style={{
+                  height: "100%",
+                  width: uploadState.stage === "prepare" ? "20%" : uploadState.pct != null ? `${Math.max(8, uploadState.pct)}%` : "100%",
+                  background: uploadState.stage === "upload" ? "var(--cy)" : "var(--ok)",
+                  transition: "width .2s ease",
+                }} />
+              </div>
+            </div>
+          )}
+
+          {note && <div className="note mono">{note}</div>}
             {err && <div className="err">{err}</div>}
           </aside>}>
           {model.error ? (
