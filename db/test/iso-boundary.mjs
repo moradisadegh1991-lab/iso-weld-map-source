@@ -264,7 +264,7 @@ const ROUTES = walk("app/api").filter((p) => /route\.js$/.test(p)).map(rel);
 const ID_PARAM = /\b(documentId|document_id|accessoryId|allocationId|warningId|markUid|markIdentity)\b/;
 const REVIEWED_ROUTES = {
   // isometric-only: must refuse a non-isometric document / child id through lib/db/run-scope.mjs
-  guarded: ["app/api/bom-allocations/route.js", "app/api/iso-equipment/route.js", "app/api/mark-warnings/route.js", "app/api/overview/route.js", "app/api/runs/route.js",
+  guarded: ["app/api/bom-allocations/route.js", "app/api/iso-equipment/route.js", "app/api/mark-warnings/route.js", "app/api/overview/route.js", "app/api/piping/standards/route.js", "app/api/runs/route.js",
     "app/api/runs/[id]/route.js", "app/api/validation/route.js"],
   // address documents by id but are type-agnostic BY DESIGN (a document / revision / file is any discipline's) or have their own discipline pass
   typeAgnostic: ["app/api/documents/route.js", "app/api/revisions/route.js", "app/api/pid/route.js", "app/api/sld/route.js"],

@@ -1,0 +1,24 @@
+{
+  "id": "R-rolling-offset-ffw-trim",
+  "kind": "rule",
+  "title": "3D rolling offset computes exact travel and applies FFW Field Trim Allowance (+75mm)",
+  "options": {
+    "strictBom": false,
+    "checkGeometry": {
+      "isFieldFitWeld": true,
+      "fieldTrimAllowanceMm": 75
+    }
+  },
+  "input": {
+    "meta": { "drawingNo": "RULE-ROLLING-FFW", "nps": 4, "schedule": "40", "pupLength": 0 },
+    "nodes": [
+      { "id": "N1", "type": "tie-in", "ref": "TP-A", "E": 0, "N": 0, "EL": 0 },
+      { "id": "N2", "type": "elbow45", "E": 600, "N": 800, "EL": 1000 },
+      { "id": "N3", "type": "tie-in", "ref": "TP-B", "E": 600, "N": 800, "EL": 2500 }
+    ]
+  },
+  "expect": {
+    "weldCount": 4,
+    "maxWarnings": 0
+  }
+}
