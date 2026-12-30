@@ -5,6 +5,7 @@ import { can, ACTIONS } from "../../../lib/authz.mjs";
 import TableKit from "../../../components/ui/TableKit";
 import Tabs from "../../../components/ui/Tabs";
 import Fold from "../../../components/ui/Fold";
+import WeldingGovernancePanel from "../../../components/piping/WeldingGovernancePanel";
 import { usePrefs } from "../../../lib/client/prefs.mjs";
 
 /**
@@ -121,20 +122,24 @@ export default function WeldingPage() {
           {may.welders && <Fold title={t("pi.wd.newWelder")}><WelderForm onSaved={reloadWelders} setMsg={setMsg} /></Fold>}
           {may.welders && welders.length > 0 && <Fold title={t("pi.wd.wpq")}><QualificationForm welders={welders} onSaved={reloadWelders} setMsg={setMsg} /></Fold>}
         </div>
+        <WeldingGovernancePanel welds={welds} welders={welders} onUpdated={reloadWelds} />
       </Tabs>
     </div>
   );
 }
 
 function WeldForm({ welders, disabled, onSubmit }) {
-  const [f, setF] = useState({ welderId: "", weldedAt: "", process: "", position: "" });
+  const [f, setF] = useState({ welderId: "", fillCapWelderId: "", weldedAt: "", process: "", position: "" });
   const on = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const { t } = usePrefs();
   return (
-    <form onSubmit={(e) => { e.preventDefault(); onSubmit(f); }}>
+    <form onSubmit={(e) => { e.preventDefault(); onSubmit({ ...f, rootWelderId: f.welderId, fillCapWelderId: f.fillCapWelderId || null }); }}>
       <div className="grid2">
-        <div className="field"><label htmlFor="wa-welder">{t("pi.welder")}</label>
+        <div className="field"><label htmlFor="wa-welder">{t("w3.wd.rootWelder")}</label>
           <select id="wa-welder" value={f.welderId} onChange={on("welderId")} required>
+            <option value="">—</option>{welders.map((w) => <option key={w.id} value={w.id}>{w.stamp_no} — {w.name}</option>)}</select></div>
+        <div className="field"><label htmlFor="wa-fill-welder">{t("w3.wd.fillWelder")}</label>
+          <select id="wa-fill-welder" value={f.fillCapWelderId} onChange={on("fillCapWelderId")}>
             <option value="">—</option>{welders.map((w) => <option key={w.id} value={w.id}>{w.stamp_no} — {w.name}</option>)}</select></div>
         <div className="field"><label htmlFor="wa-on">{t("pi.wd.weldDate")}</label><input id="wa-on" type="date" dir="ltr" value={f.weldedAt} onChange={on("weldedAt")} required /></div>
         <div className="field"><label htmlFor="wa-proc">{t("pi.process")}</label>
@@ -149,11 +154,11 @@ function WeldForm({ welders, disabled, onSubmit }) {
 }
 
 function NdtForm({ disabled, onSubmit }) {
-  const [f, setF] = useState({ method: "RT", result: "accept", reportNo: "", inspectedAt: "", defectType: "", inspector: "" });
+  const [f, setF] = useState({ method: "RT", result: "accept", reportNo: "", inspectedAt: "", defectType: "", defectPass: "root", inspector: "" });
   const on = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const { t } = usePrefs();
   return (
-    <form onSubmit={(e) => { e.preventDefault(); onSubmit({ ...f, defectType: f.result === "reject" ? f.defectType : null }); }}>
+    <form onSubmit={(e) => { e.preventDefault(); onSubmit({ ...f, defectType: f.result === "reject" ? f.defectType : null, defectPass: f.result === "reject" ? f.defectPass : null }); }}>
       <div className="grid2">
         <div className="field"><label htmlFor="nd-m">{t("pi.method")}</label>
           <select id="nd-m" value={f.method} onChange={on("method")}>{METHODS.map((m) => <option key={m} value={m}>{m}</option>)}</select></div>
@@ -163,6 +168,14 @@ function NdtForm({ disabled, onSubmit }) {
         <div className="field"><label htmlFor="nd-on">{t("pu.f.inspectedOn")}</label><input id="nd-on" type="date" dir="ltr" value={f.inspectedAt} onChange={on("inspectedAt")} required /></div>
         <div className="field"><label htmlFor="nd-by">{t("c.inspector")}</label><input id="nd-by" value={f.inspector} onChange={on("inspector")} /></div>
         {f.result === "reject" && <div className="field"><label htmlFor="nd-d">{t("pi.wd.defect")}</label><input id="nd-d" value={f.defectType} onChange={on("defectType")} required /></div>}
+        {f.result === "reject" && (
+          <div className="field"><label htmlFor="nd-pass">{t("w3.wd.defectPass")}</label>
+            <select id="nd-pass" value={f.defectPass} onChange={on("defectPass")}>
+              <option value="root">{t("w3.wd.passRoot")}</option>
+              <option value="fill_cap">{t("w3.wd.passFill")}</option>
+              <option value="full">{t("w3.wd.passFull")}</option>
+            </select></div>
+        )}
       </div>
       <p className="muted sm">{t("pi.wd.ndtNote")}</p>
       <button className="btn" type="submit" disabled={disabled}>{t("pi.wd.saveNdt")}</button>
