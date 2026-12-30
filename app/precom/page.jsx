@@ -9,6 +9,7 @@ import Tabs from "../../components/ui/Tabs";
 import PreservationPanel from "../../components/ops/PreservationPanel";
 import FlangeIntegrityPanel from "../../components/piping/FlangeIntegrityPanel";
 import TestPackGoldenPanel from "../../components/completions/TestPackGoldenPanel";
+import NonMetallicQcPanel from "../../components/piping/NonMetallicQcPanel";
 import { useRemove } from "../../lib/client/remove.mjs";
 
 /**
@@ -96,6 +97,7 @@ export default function PrecomPage() {
       <PreservationPanel onUpdated={reload} />
       <FlangeIntegrityPanel onUpdated={reload} />
       <TestPackGoldenPanel onUpdated={reload} />
+      <NonMetallicQcPanel onUpdated={reload} />
       </Tabs>
     </div>
   );
