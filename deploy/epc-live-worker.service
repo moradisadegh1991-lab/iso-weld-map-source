@@ -1,0 +1,21 @@
+[Unit]
+Description=EPC Async Background Worker (Outbox, Job Queue, MatViews, DAG)
+After=network.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=simple
+User=epclive
+WorkingDirectory=/opt/epc-live/265b44b-next15529
+EnvironmentFile=/etc/epc-live/runtime.env
+EnvironmentFile=/etc/epc-live/integrations.env
+Environment=WORKER_POLL_MS=2000
+ExecStart=/usr/local/bin/node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./tools/register.mjs tools/worker.mjs
+NoNewPrivileges=yes
+IPAddressDeny=any
+IPAddressAllow=localhost
+Restart=always
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

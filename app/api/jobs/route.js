@@ -4,7 +4,7 @@ export const dynamic = "force-dynamic";
 import { authenticate, errorResponse } from "../../../lib/server/session.mjs";
 import { withProject } from "../../../lib/db/scope.mjs";
 import { assertCan, ACTIONS } from "../../../lib/authz.mjs";
-import { enqueueJob, listJobs, cancelJob, JOB_KINDS } from "../../../lib/jobs/queue.mjs";
+import { enqueueJob, listJobs, cancelJob, retryJob, jobSummary, JOB_KINDS } from "../../../lib/jobs/queue.mjs";
 
 export async function GET(request) {
   try {
@@ -15,15 +15,19 @@ export async function GET(request) {
     if (!membership) return Response.json({ error: "not found" }, { status: 404 });
     assertCan(membership, ACTIONS.VIEW_PROJECT);
 
-    const jobs = await withProject(db, projectId, () =>
-      listJobs(db, {
-        projectId,
-        status: params.get("status") || null,
-        kind: params.get("kind") || null,
-        limit: Number(params.get("limit") || 50),
-      }),
-    );
-    return Response.json({ jobs, kinds: JOB_KINDS });
+    const out = await withProject(db, projectId, async () => {
+      const [jobs, summary] = await Promise.all([
+        listJobs(db, {
+          projectId,
+          status: params.get("status") || null,
+          kind: params.get("kind") || null,
+          limit: Number(params.get("limit") || 50),
+        }),
+        jobSummary(db, { projectId }),
+      ]);
+      return { jobs, summary };
+    });
+    return Response.json({ ...out, kinds: JOB_KINDS });
   } catch (e) {
     return errorResponse(e);
   }
@@ -44,6 +48,11 @@ export async function POST(request) {
         const cancelled = await cancelJob(db, { projectId, id: body.id });
         if (!cancelled) return Response.json({ error: "queued job not found" }, { status: 404 });
         return Response.json({ ok: true, job: cancelled });
+      }
+      if (action === "retry") {
+        const retried = await retryJob(db, { projectId, id: body.id });
+        if (!retried) return Response.json({ error: "job not found" }, { status: 404 });
+        return Response.json({ ok: true, job: retried });
       }
       const { job, deduplicated } = await enqueueJob(db, {
         projectId,

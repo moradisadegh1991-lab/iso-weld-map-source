@@ -59,7 +59,7 @@ async function dispatchJob(db, job) {
     return withProject(db, projectId, () => evaluateAllIwps(db, { projectId, contractId: contractId || null }));
   }
 
-  if (kind === "dossier_compile") {
+  if (kind === "dossier_compile" || kind === "dossier_pdfa") {
     const { compileSubsystemDossier } = await import("../lib/dossier/compiler.mjs");
     return withProject(db, projectId, () => compileSubsystemDossier(db, {
       projectId,
@@ -95,39 +95,55 @@ async function handleOutboxEvent(db, ev) {
   });
 }
 
-async function tick(db) {
-  const outboxCount = await processOutboxBatch(db, (ev) => handleOutboxEvent(db, ev), { limit: 25 });
-  const job = await claimNextJob(db, { workerId: WORKER_ID });
-  if (job) {
-    try {
-      const result = await dispatchJob(db, job);
-      await completeJob(db, { id: job.id, result });
-      console.log(`[worker:${WORKER_ID}] DONE ${job.kind} (${job.id})`);
-    } catch (e) {
-      await failJob(db, { id: job.id, error: e });
-      console.error(`[worker:${WORKER_ID}] FAIL ${job.kind} (${job.id}): ${e?.message || e}`);
+/**
+ * Poll every active project inside `withProject(db, projectId, ...)` so that
+ * PostgreSQL 16 `FORCE ROW LEVEL SECURITY` on `domain_outbox` and `job_queue`
+ * is strictly respected under least-privilege `app_rw` (zero BYPASSRLS needed).
+ */
+export async function tick(db, { workerId = WORKER_ID } = {}) {
+  const { rows: projects } = await db.query(`SELECT id FROM project ORDER BY id ASC`);
+  let didWork = false;
+  for (const p of projects) {
+    const outboxCount = await withProject(db, p.id, (scopedDb) =>
+      processOutboxBatch(scopedDb, (ev) => handleOutboxEvent(scopedDb, ev), { limit: 25 }),
+    );
+    if (outboxCount > 0) didWork = true;
+
+    const job = await withProject(db, p.id, (scopedDb) => claimNextJob(scopedDb, { workerId }));
+    if (job) {
+      didWork = true;
+      try {
+        const result = await dispatchJob(db, job);
+        await withProject(db, p.id, (scopedDb) => completeJob(scopedDb, { id: job.id, result }));
+        console.log(`[worker:${workerId}] DONE ${job.kind} (${job.id})`);
+      } catch (e) {
+        await withProject(db, p.id, (scopedDb) => failJob(scopedDb, { id: job.id, error: e }));
+        console.error(`[worker:${workerId}] FAIL ${job.kind} (${job.id}): ${e?.message || e}`);
+      }
     }
-    return true;
   }
-  return outboxCount > 0;
+  return didWork;
 }
 
-async function main() {
-  const db = await createClient({ url: process.env.DATABASE_URL });
-  console.log(`[worker:${WORKER_ID}] started (driver=${db.driver}, once=${ONCE})`);
-  try {
-    do {
-      const busy = await tick(db);
-      if (ONCE) break;
-      if (!busy) await new Promise((r) => setTimeout(r, POLL_MS));
-    } while (!stopping);
-  } finally {
-    await db.close();
-    console.log(`[worker:${WORKER_ID}] stopped cleanly`);
+const isMain = process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/\\/g, "/"));
+if (isMain) {
+  async function main() {
+    const db = await createClient({ url: process.env.DATABASE_URL });
+    console.log(`[worker:${WORKER_ID}] started (driver=${db.driver}, once=${ONCE})`);
+    try {
+      do {
+        const busy = await tick(db);
+        if (ONCE) break;
+        if (!busy) await new Promise((r) => setTimeout(r, POLL_MS));
+      } while (!stopping);
+    } finally {
+      await db.close();
+      console.log(`[worker:${WORKER_ID}] stopped cleanly`);
+    }
   }
-}
 
-main().catch((e) => {
-  console.error("[worker] fatal:", e);
-  process.exit(1);
-});
+  main().catch((e) => {
+    console.error("[worker] fatal:", e);
+    process.exit(1);
+  });
+}

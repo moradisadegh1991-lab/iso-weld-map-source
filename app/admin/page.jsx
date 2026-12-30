@@ -78,11 +78,12 @@ export default function AdminPage() {
         <button role="tab" aria-selected={tab === "contracts"} onClick={() => setTab("contracts")}>تخصیص به قرارداد</button>
         <button role="tab" aria-selected={tab === "roles"} onClick={() => setTab("roles")}>نقش‌ها و اختیارات</button>
         <button role="tab" aria-selected={tab === "usage"} onClick={() => setTab("usage")}>مصرف مدل (توکن)</button>
+        <button role="tab" aria-selected={tab === "jobs"} onClick={() => setTab("jobs")}>صف کار و پردازش‌ها</button>
       </div>
       {msg && <p className="err" role="alert">{msg}</p>}
       {link && <LinkBox link={link} onClose={() => setLink(null)} />}
 
-      {tab === "roles" ? <>{may && <ReportSetup rolesOnly key={contractId || projectId} />}</> : tab === "usage" ? (may ? <Usage projectId={projectId} call={call} /> : <p className="muted">حساب مصرف مدل با مدیر پروژه است.</p>) : !may ? (
+      {tab === "roles" ? <>{may && <ReportSetup rolesOnly key={contractId || projectId} />}</> : tab === "usage" ? (may ? <Usage projectId={projectId} call={call} /> : <p className="muted">حساب مصرف مدل با مدیر پروژه است.</p>) : tab === "jobs" ? (may ? <JobsMonitor projectId={projectId} contractId={contractId} call={call} /> : <p className="muted">پایش صف کار با مدیر پروژه است.</p>) : !may ? (
         <p className="muted">مدیریت کاربران با مدیر پروژه است.</p>
       ) : err ? <p className="err">{err}</p> : !data ? <p className="muted">در حال بارگذاری…</p> : tab === "contracts" ? <ContractMembers key={contractId || projectId} contractId={contractId} data={data} post={post} /> : <>
         <div className="kpis">
@@ -468,6 +469,180 @@ function Usage({ projectId, call }) {
                 <td>{r.ok ? <span className="pill ok">موفق</span> : <span className="pill bad">{r.error_code || "ناموفق"}</span>}</td>
                 <td className="mono sm">{r.ms != null ? `${(r.ms / 1000).toFixed(1)}s` : "—"}</td><td className="mono sm">{money(r.cost)}</td></tr>
             ))}</tbody>
+          </table>
+        </TableKit>
+      )}
+    </div>
+  </>;
+}
+
+const JOB_KIND_FA = {
+  iso_ocr: "استخراج OCR ایزومتریک",
+  doc_ocr: "استخراج OCR مدرک",
+  dossier_pdfa: "تولید کتابچه PDF/A",
+  dag_recompute: "بازمحاسبه گراف DAG و CPM",
+  agent_sweep: "پایش عامل‌های هوشمند",
+  xlsx_export: "خروجی اکسل سنگین",
+  matview_refresh: "به‌روزرسانی نمای گزارش‌ها",
+  awp_evaluate: "ارزیابی ۷-گیت AWP/IWP",
+};
+const JOB_STATUS_FA = {
+  queued: ["warn", "در صف"],
+  running: ["", "در حال اجرا"],
+  done: ["ok", "انجام‌شده"],
+  failed: ["bad", "ناموفق"],
+  cancelled: ["", "لغوشده"],
+};
+
+function JobsMonitor({ projectId, contractId, call }) {
+  const [data, setData] = useState(null);
+  const [statusFilter, setStatusFilter] = useState("");
+  const [kindFilter, setKindFilter] = useState("");
+  const [enqueueKind, setEnqueueKind] = useState("matview_refresh");
+  const [busy, setBusy] = useState("");
+  const [err, setErr] = useState(null);
+  const [notice, setNotice] = useState(null);
+
+  const load = async (st = statusFilter, kd = kindFilter) => {
+    if (!projectId) return;
+    setErr(null);
+    const qs = new URLSearchParams({ projectId, limit: "100" });
+    if (st) qs.set("status", st);
+    if (kd) qs.set("kind", kd);
+    try {
+      setData(await call(`/api/jobs?${qs.toString()}`));
+    } catch (e) {
+      setErr(e.message);
+    }
+  };
+
+  useEffect(() => { load(statusFilter, kindFilter); }, [projectId, statusFilter, kindFilter]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function act(body, successMsg) {
+    setBusy(body.id || body.action || "run");
+    setErr(null);
+    setNotice(null);
+    try {
+      await call("/api/jobs", { method: "POST", body: JSON.stringify({ projectId, contractId: contractId || null, ...body }) });
+      setNotice(successMsg);
+      await load();
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  const s = data?.summary || { queued: 0, running: 0, done: 0, failed: 0, cancelled: 0, pendingOutbox: 0, erroredOutbox: 0 };
+  const jobs = data?.jobs || [];
+
+  return <>
+    <div className="kpis">
+      <Kpi v={n(s.queued)} l="در صف اجرا" tone={s.queued > 0 ? "warn" : ""} />
+      <Kpi v={n(s.running)} l="در حال اجرا" />
+      <Kpi v={n(s.done)} l="تکمیل‌شده" tone="ok" />
+      <Kpi v={n(s.failed)} l="ناموفق (نیازمند بررسی)" tone={s.failed > 0 ? "bad" : "ok"} />
+      <Kpi v={n(s.pendingOutbox)} l="رویدادهای Outbox منتظر" tone={s.pendingOutbox > 0 ? "warn" : ""} />
+    </div>
+
+    {err && <p className="err" role="alert">{err}</p>}
+    {notice && <p className="ok-note" role="status">{notice}</p>}
+
+    <div className="card">
+      <div className="row" style={{ justifyContent: "space-between", alignItems: "end", flexWrap: "wrap", gap: 10 }}>
+        <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "end" }}>
+          <label className="sm">وضعیت
+            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+              <option value="">همه</option>
+              {Object.entries(JOB_STATUS_FA).map(([k, [, lbl]]) => <option key={k} value={k}>{lbl}</option>)}
+            </select>
+          </label>
+          <label className="sm">نوع کار
+            <select value={kindFilter} onChange={(e) => setKindFilter(e.target.value)}>
+              <option value="">همه</option>
+              {(data?.kinds || Object.keys(JOB_KIND_FA)).map((k) => <option key={k} value={k}>{JOB_KIND_FA[k] || k}</option>)}
+            </select>
+          </label>
+          <button className="btn ghost" type="button" onClick={() => load()}>بروزرسانی</button>
+        </div>
+
+        <div className="row" style={{ gap: 8, alignItems: "end", flexWrap: "wrap" }}>
+          <label className="sm">اجرای دستی کار پس‌زمینه
+            <select value={enqueueKind} onChange={(e) => setEnqueueKind(e.target.value)}>
+              {["matview_refresh", "dag_recompute", "awp_evaluate", "agent_sweep"].map((k) => (
+                <option key={k} value={k}>{JOB_KIND_FA[k] || k}</option>
+              ))}
+            </select>
+          </label>
+          <button className="btn" type="button" disabled={!!busy}
+            onClick={() => act({ action: "enqueue", kind: enqueueKind, priority: 70 }, `کار «${JOB_KIND_FA[enqueueKind] || enqueueKind}» در صف ثبت شد.`)}>
+            ثبت در صف
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div className="card">
+      <h2>صف کار پس‌زمینه (`job_queue`)</h2>
+      {!data ? <p className="muted">در حال بارگذاری…</p> : jobs.length === 0 ? (
+        <p className="empty-note">هیچ کاری با این فیلتر ثبت نشده است.</p>
+      ) : (
+        <TableKit name="admin-jobs">
+          <table className="dtable">
+            <thead>
+              <tr>
+                <th>نوع کار</th>
+                <th>وضعیت</th>
+                <th>تلاش‌ها</th>
+                <th>کارگر (Worker)</th>
+                <th>زمان ثبت</th>
+                <th>زمان پایان</th>
+                <th>خطا / نتیجه</th>
+                <th>اقدام</th>
+              </tr>
+            </thead>
+            <tbody>
+              {jobs.map((j) => {
+                const [tone, label] = JOB_STATUS_FA[j.status] || ["", j.status];
+                const canRetry = ["failed", "cancelled"].includes(j.status);
+                const canCancel = j.status === "queued";
+                return (
+                  <tr key={j.id}>
+                    <td>
+                      <div>{JOB_KIND_FA[j.kind] || j.kind}</div>
+                      <div className="mono sm muted">{j.kind}{j.dedupe_key ? ` · ${j.dedupe_key}` : ""}</div>
+                    </td>
+                    <td><span className={`pill ${tone}`}>{label}</span></td>
+                    <td className="mono sm">{j.attempts}/{j.max_attempts}</td>
+                    <td className="mono sm">{j.locked_by || "—"}</td>
+                    <td className="sm">{j.created_at ? new Date(j.created_at).toLocaleString("fa-IR", { dateStyle: "short", timeStyle: "short" }) : "—"}</td>
+                    <td className="sm">{j.finished_at ? new Date(j.finished_at).toLocaleString("fa-IR", { dateStyle: "short", timeStyle: "short" }) : "—"}</td>
+                    <td className="sm" style={{ maxWidth: 280, overflowWrap: "anywhere" }}>
+                      {j.error_text ? <span style={{ color: "var(--bad)" }}>{j.error_text}</span>
+                        : j.result ? <span className="mono muted">{JSON.stringify(j.result).slice(0, 140)}</span>
+                        : "—"}
+                    </td>
+                    <td>
+                      <div className="row" style={{ gap: 6 }}>
+                        {canRetry && (
+                          <button className="btn sm" type="button" disabled={busy === j.id}
+                            onClick={() => confirm("این کار دوباره در صف اجرا قرار بگیرد؟") && act({ action: "retry", id: j.id }, "کار با موفقیت برای اجرای مجدد در صف قرار گرفت.")}>
+                            اجرای مجدد (Retry)
+                          </button>
+                        )}
+                        {canCancel && (
+                          <button className="btn ghost sm" type="button" disabled={busy === j.id}
+                            onClick={() => confirm("این کار از صف لغو شود؟") && act({ action: "cancel", id: j.id }, "کار لغو شد.")}>
+                            لغو
+                          </button>
+                        )}
+                        {!canRetry && !canCancel && <span className="muted sm">—</span>}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
           </table>
         </TableKit>
       )}
