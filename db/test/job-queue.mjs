@@ -6,8 +6,9 @@
 import { createClient } from "../../lib/db/client.mjs";
 import { migrate } from "../../lib/db/migrate.mjs";
 import { withProject } from "../../lib/db/scope.mjs";
-import { enqueueJob, claimNextJob, completeJob, failJob, cancelJob, listJobs } from "../../lib/jobs/queue.mjs";
+import { enqueueJob, claimNextJob, completeJob, failJob, cancelJob, retryJob, jobSummary, listJobs } from "../../lib/jobs/queue.mjs";
 import { publishOutboxEvent, processOutboxBatch } from "../../lib/jobs/outbox.mjs";
+import { tick } from "../../tools/worker.mjs";
 import * as projects from "../../lib/db/repos/projects.mjs";
 import { test, run, assert, equal } from "./harness.mjs";
 
@@ -42,7 +43,7 @@ test("enqueueJob deduplicates active jobs with same dedupeKey and respects prior
   });
 });
 
-test("failJob retries up to maxAttempts then marks permanently failed; cancelJob cancels queued only", async () => {
+test("failJob retries up to maxAttempts then marks permanently failed; cancelJob & retryJob work safely", async () => {
   await withProject(db, pA, async () => {
     const { job } = await enqueueJob(db, { projectId: pA, kind: "matview_refresh", maxAttempts: 2, userId: owner.id });
     const c1 = await claimNextJob(db, { workerId: "w1" });
@@ -55,13 +56,25 @@ test("failJob retries up to maxAttempts then marks permanently failed; cancelJob
     const r2 = await failJob(db, { id: job.id, error: "permanent error", retryDelaySec: 0 });
     equal(r2.status, "failed", "marked failed on attempt 2/2");
 
+    const retried = await retryJob(db, { projectId: pA, id: job.id });
+    equal(retried.status, "queued", "failed job safely requeued by retryJob");
+    equal(retried.attempts, 0, "attempts reset on manual retry");
+    equal(retried.error_text, null, "error_text cleared on retry");
+
+    // Cancel the retried job so later worker tick test starts clean
+    await cancelJob(db, { projectId: pA, id: job.id });
+
     const { job: qJob } = await enqueueJob(db, { projectId: pA, kind: "xlsx_export", userId: owner.id });
     const can = await cancelJob(db, { projectId: pA, id: qJob.id });
     equal(can.status, "cancelled");
+
+    const summary = await jobSummary(db, { projectId: pA });
+    equal(summary.done, 2);
+    equal(summary.cancelled, 2);
   });
 });
 
-test("job_queue and domain_outbox isolate projects via RLS and processOutboxBatch handles events once", async () => {
+test("job_queue and domain_outbox isolate projects via RLS and worker tick drains project-scoped jobs", async () => {
   await withProject(db, pA, async () => {
     await publishOutboxEvent(db, { projectId: pA, eventType: "po.forecast_slipped", entityType: "po_line", payload: { days: 12 }, userId: owner.id });
   });
@@ -71,13 +84,15 @@ test("job_queue and domain_outbox isolate projects via RLS and processOutboxBatc
     const nB = await processOutboxBatch(db, async () => {});
     equal(nB, 0, "pB sees none of pA's outbox events");
   });
-  const seen = [];
+
+  // Worker tick drains pA outbox -> enqueues dag_recompute -> executes it inside withProject
+  const didWork = await tick(db, { workerId: "test-worker" });
+  equal(didWork, true, "worker tick processed outbox + job");
   await withProject(db, pA, async () => {
-    const n = await processOutboxBatch(db, async (ev) => { seen.push(ev.event_type); });
-    equal(n, 1);
-    equal(seen, ["po.forecast_slipped"]);
-    const again = await processOutboxBatch(db, async (ev) => { seen.push(ev.event_type); });
+    const again = await processOutboxBatch(db, async () => {});
     equal(again, 0, "already processed events are not re-delivered");
+    const jobs = await listJobs(db, { projectId: pA, kind: "dag_recompute" });
+    assert(jobs.some((j) => j.status === "done"), "outbox-triggered dag_recompute completed by worker tick");
   });
 });
 
