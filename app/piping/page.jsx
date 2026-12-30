@@ -27,7 +27,6 @@ import MarkForm from "../../components/MarkForm";
 import { useSavedProtection } from "../../lib/client/saved-protection.mjs";
 import { useValueLists } from "../../components/ui/Pick";
 import CutList from "../../components/CutList";
-import LlmEndpoints from "../../components/LlmEndpoints";
 import { StageRail } from "../../components/PlatformShell";
 import { STAGES } from "../../lib/platform/workflow.mjs";
 import ReviewQueue from "../../components/ReviewQueue";
@@ -63,6 +62,7 @@ export default function Page() {
   const [err, setErr] = useState(null);
   const [note, setNote] = useState(null);
   const [catalogue, setCatalogue] = useState(null);
+  const [modelsBusy, setModelsBusy] = useState(false);
   const [modelName, setModelName] = useState("");
   const [repairModel, setRepairModel] = useState("");
   // a second, independent reading of the sheet; "" = off (it costs two more model calls)
@@ -177,35 +177,53 @@ export default function Page() {
     }
   }
 
-  /* What the server can actually run — see app/api/models/route.js. */
-  async function loadModels() {
+  /* What the server can actually run — wired to /project#piping-ai vault + live /v1/models (app/api/models/route.js). */
+  async function loadModels({ resetSelection = false } = {}) {
+    setModelsBusy(true);
     try {
-      // with the project, so the endpoints its admin registered are listed too
       const res = await fetch(`/api/models${session.projectId ? `?projectId=${session.projectId}` : ""}`, { credentials: "same-origin" });
       const c = await res.json();
       if (!res.ok) throw new Error(c.error || `پاسخ ${res.status}`);
       setCatalogue(c);
-      setModelName((m) => m || c.defaultModel);
-      setRepairModel((m) => m || c.repairModel || c.defaultModel);
+      setModelName((m) => (resetSelection || !m || !c.models?.some((x) => x.id === m && x.configured)) ? (c.defaultModel || "") : m);
+      setRepairModel((m) => (resetSelection || !m || !c.models?.some((x) => x.id === m && x.configured)) ? (c.repairModel || c.defaultModel || "") : m);
       setErr(null);
     } catch (e) {
       setCatalogue(null);
       setErr("فهرست مدل‌ها خوانده نشد: " + e.message);
+    } finally {
+      setModelsBusy(false);
     }
   }
 
+  useEffect(() => {
+    if (!session.projectId) return;
+    loadModels({ resetSelection: true });
+  }, [session.projectId]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const MODELS = catalogue?.models || [];
-  // the models grouped by provider — Claude, Gemini, the in-house server — each saying whether it is set up here
+  const providerForModel = (id) => {
+    if (!id) return catalogue?.provider || undefined;
+    const hit = MODELS.find((m) => m.id === id && m.configured) || MODELS.find((m) => m.id === id);
+    return hit?.provider || catalogue?.provider || undefined;
+  };
+  // Models grouped by provider (Project AvalAI / Local vLLM first, followed by any configured legacy providers)
   const PROVIDER_GROUPS = (catalogue?.providers || [{ id: catalogue?.provider, label: catalogue?.provider, configured: catalogue?.configured }])
     .map((p) => ({ ...p, models: MODELS.filter((m) => (m.provider || catalogue?.provider) === p.id) }))
     .filter((p) => p.models.length);
   const modelPicker = (value, set, withNote) => PROVIDER_GROUPS.map((p) => (
     <div key={p.id} className="model-group" data-provider={p.id}>
-      <div className="muted sm">{p.label}{p.via === "relay" ? " · از رله" : ""}{p.own ? " · ثبت‌شده در این پروژه" : ""}{p.configured ? "" : " — روی سرور پیکربندی نشده"}</div>
+      <div className="muted sm">
+        {p.label}
+        {p.via === "iran-router" ? " · روتر دوحالته" : p.via === "air-gapped" ? " · آفلاین/محلی" : p.via === "relay" ? " · از رله" : ""}
+        {p.own ? " · خزانه رمزنگاری‌شده پروژه" : ""}
+        {p.liveModels ? ` · ${p.liveCount} مدل زنده` : ""}
+        {p.configured ? "" : " — پیکربندی نشده"}
+      </div>
       <div className="models">
         {p.models.map((m) => (
-          <button key={m.id} className={value === m.id ? "on" : ""} disabled={!p.configured} data-model={m.id}
-            title={p.configured ? undefined : "این ارائه‌دهنده روی سرور تنظیم نشده (کلید یا نشانی)"}
+          <button key={`${p.id}:${m.id}`} className={value === m.id ? "on" : ""} disabled={!p.configured} data-model={m.id}
+            title={p.configured ? undefined : "این ارائه‌دهنده پیکربندی نشده است"}
             onClick={() => set(m.id)}>
             <b className="mono">{m.label}</b>
             {withNote && m.note && <span>{m.note}</span>}
@@ -238,11 +256,18 @@ export default function Page() {
 
   function buildExtractFormData({ images, pass, passes, extra = {}, overrideModel, extraSecondModel }) {
     const fd = new FormData();
+    const chosenModel = overrideModel || modelName || "";
+    const chosenProvider = providerForModel(chosenModel);
     fd.append("projectId", String(session.projectId || ""));
     if (pass) fd.append("pass", pass);
     if (Array.isArray(passes) && passes.length) fd.append("passes", JSON.stringify(passes));
-    if (overrideModel || modelName) fd.append("model", overrideModel || modelName);
-    if (extraSecondModel) fd.append("secondModel", extraSecondModel);
+    if (chosenModel) fd.append("model", chosenModel);
+    if (chosenProvider) fd.append("provider", chosenProvider);
+    if (extraSecondModel) {
+      fd.append("secondModel", extraSecondModel);
+      const secProv = providerForModel(extraSecondModel);
+      if (secProv) fd.append("secondProvider", secProv);
+    }
     if (extra.json !== undefined) fd.append("json", JSON.stringify(extra.json));
     if (extra.issues !== undefined) fd.append("issues", JSON.stringify(extra.issues));
     if (extra.ocrContext !== undefined) fd.append("ocrContext", JSON.stringify(extra.ocrContext));
@@ -283,6 +308,7 @@ export default function Page() {
             ocrContext: extra.ocrContext,
             projectId: session.projectId,
             model: overrideModel || modelName || undefined,
+            provider: providerForModel(overrideModel || modelName),
           }),
         });
         const raw = await resp.text();
@@ -857,14 +883,52 @@ export default function Page() {
 
           {pendingCloud && preview && <RedactionPreview src={preview} onSend={(boxes) => sendMaskedToModel(boxes, pendingCloud)} busy={!!busy} />}
 
-          <div className="key">
-            <label className="muted">
-              مدل استخراج — کلید API روی سرور نگه داشته می‌شود (Environment یا ثبت‌شده در همین صفحه) و هرگز به مرورگر برنمی‌گردد
-            </label>
-            <div className="row">
-              <button className="ghost" onClick={() => loadModels()}>خواندن مدل‌ها</button>
+          <div className="key" data-project-ai-summary>
+            <div className="card" style={{ padding: "12px 14px", gap: 10 }}>
+              <div className="row" style={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                <div>
+                  <div className="b sm" style={{ color: "var(--ink)" }}>روتر هوشمند پروژه (AvalAI / Local vLLM)</div>
+                  <div className="muted sm">
+                    کلیدها و آدرس‌های سرور به‌صورت یکپارچه و رمزنگاری‌شده (AES-256-GCM) در تنظیمات پروژه نگهداری می‌شوند و هرگز به مرورگر برنمی‌گردند.
+                  </div>
+                </div>
+                <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                  <button type="button" className="btn ghost sm" disabled={modelsBusy} onClick={() => loadModels()}>
+                    {modelsBusy ? "در حال خواندن مدل‌ها…" : "خواندن مدل‌ها"}
+                  </button>
+                  <a className="btn sm" href="/project#piping-ai" style={{ textDecoration: "none" }}>
+                    ویرایش کلید و آدرس در تنظیمات پایپینگ و AI
+                  </a>
+                </div>
+              </div>
+
+              {catalogue?.routingProfile && (
+                <div className="row" style={{ gap: 6, flexWrap: "wrap", alignItems: "center" }} data-active-routing-badges>
+                  <span className="pill ok mono">
+                    {catalogue.routingProfile.routing_mode === "AIR_GAPPED_VLLM_ONLY"
+                      ? "حالت: Air-Gapped Local vLLM"
+                      : catalogue.routingProfile.routing_mode === "NO_MODEL_LOCAL_ONLY"
+                        ? "حالت: فقط محلی بدون مدل"
+                        : "حالت: AvalAI Hybrid"}
+                  </span>
+                  <span className={`pill mono ${catalogue.routingProfile.avalaiConfigured ? "ok" : "warn"}`}>
+                    AvalAI: {catalogue.routingProfile.avalaiConfigured
+                      ? `متصل (${catalogue.routingProfile.avalaiSource === "db" ? "خزانه پروژه" : "ENV"})`
+                      : "تنظیم نشده"}
+                  </span>
+                  <span className={`pill mono ${catalogue.routingProfile.vllmConfigured ? "ok" : ""}`}>
+                    Local vLLM: {catalogue.routingProfile.vllmConfigured ? "متصل" : "غیرفعال"}
+                  </span>
+                  {catalogue.routingProfile.redact_title_block && (
+                    <span className="pill ok mono">سانسور تایتل‌بلاک فعال</span>
+                  )}
+                  {modelName && (
+                    <span className="pill mono">مدل فعال: {modelName}</span>
+                  )}
+                </div>
+              )}
             </div>
-            <LlmEndpoints session={session} onChange={() => loadModels()} />
+
             {session.error && <div className="err">{session.error}</div>}
 
             {catalogue && (
@@ -872,16 +936,14 @@ export default function Page() {
                 <div className="note mono" data-providers>
                   ارائه‌دهنده‌ها: {(catalogue.providers || []).map((p) => `${p.label}${p.configured ? " ✓" : " (تنظیم نشده)"}`).join(" · ") || catalogue.provider}
                 </div>
-                <label className="muted">مدل استخراج</label>
+                <label className="muted">انتخاب سریع مدل استخراج (پیش‌فرض از /project#piping-ai)</label>
                 {modelPicker(modelName, setModelName, true)}
                 <label className="muted">
-                  مدل پاس اصلاح — فقط وقتی چک‌ها نخوانند اجرا می‌شود؛ خروجی‌اش کوچک است
-                  پس ارتقا به مدل قوی‌تر تقریباً رایگان است؛ می‌تواند از ارائه‌دهندهٔ دیگری باشد
+                  مدل پاس اصلاح — فقط وقتی چک‌ها نخوانند اجرا می‌شود (پیش‌فرض T4 پروژه)
                 </label>
                 {modelPicker(repairModel, setRepairModel, false)}
                 <label className="muted">
-                  خوانش دوم — نقشه را یک‌بار دیگر (گره‌ها و BOM) با مدل دیگری می‌خواند و هر عددی را که دو خوانش
-                  یکی نخواندند نام می‌برد؛ دو پاس بیشتر هزینه دارد. مدل متفاوت از مدل استخراج بگذارید
+                  خوانش دوم — مقایسه متقاطع گره‌ها و BOM با یک مدل متفاوت
                 </label>
                 <div data-second-reader>
                   <div className="models"><button className={secondModel === "" ? "on" : ""} data-second-off onClick={() => setSecondModel("")}><b>خاموش</b></button></div>

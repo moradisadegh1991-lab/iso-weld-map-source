@@ -6,7 +6,14 @@ export const maxDuration = 300;
 import crypto from "node:crypto";
 import { ELL90, ELL45, TEE_C } from "../../../lib/standards";
 import { createLlmRouter } from "../../../lib/llm/index.mjs";
+import { createIranDualRouter, ROUTING_MODES } from "../../../lib/llm/iran-router.mjs";
 import { resolveEndpoints } from "../../../lib/db/repos/llm-endpoints.mjs";
+import {
+  resolveRuntimeAiRouterConfig,
+  recordAiExtractionAudit,
+  recordProjectBreakerState,
+} from "../../../lib/db/repos/ai-routing.mjs";
+import { redactOutboundImagesForExternalApi } from "../../../lib/piping/title-block-redactor.mjs";
 import { ocrReviewContext, checkedOcrReview } from "../../../lib/llm/ocr-cloud-review.mjs";
 import { parseLoose, cleanJsonText } from "../../../lib/llm/parse.mjs";
 import { authenticate, errorResponse } from "../../../lib/server/session.mjs";
@@ -442,7 +449,9 @@ async function parseExtractRequest(req) {
     const passesRaw = fd.get("passes") ? String(fd.get("passes")) : null;
     const passes = passesRaw ? JSON.parse(passesRaw) : null;
     const model = fd.get("model") ? String(fd.get("model")) : undefined;
+    const provider = fd.get("provider") ? String(fd.get("provider")) : undefined;
     const secondModel = fd.get("secondModel") ? String(fd.get("secondModel")) : undefined;
+    const secondProvider = fd.get("secondProvider") ? String(fd.get("secondProvider")) : undefined;
     const uploadId = fd.get("uploadId") ? String(fd.get("uploadId")) : undefined;
     const json = fd.get("json") ? JSON.parse(String(fd.get("json"))) : undefined;
     const issues = fd.get("issues") ? JSON.parse(String(fd.get("issues"))) : undefined;
@@ -463,7 +472,7 @@ async function parseExtractRequest(req) {
       });
     }
     return {
-      body: { projectId, pass, passes, model, secondModel, uploadId, json, issues, ocrContext, images },
+      body: { projectId, pass, passes, model, provider, secondModel, secondProvider, uploadId, json, issues, ocrContext, images },
       transport: "multipart",
       wireBytes,
     };
@@ -473,7 +482,9 @@ async function parseExtractRequest(req) {
   return { body, transport: "json", wireBytes: null };
 }
 
-async function executeOnePass({ db, user, projectId, router, list, passName, modelName, json, issues, ocrContext }) {
+async function executeOnePass({
+  db, user, projectId, router, iranRouter, projectAi, list, passName, modelName, providerName, json, issues, ocrContext,
+}) {
   const started = Date.now();
   let reviewContext = null;
   if (passName === "ocr_review") {
@@ -484,21 +495,6 @@ async function executeOnePass({ db, user, projectId, router, list, passName, mod
   }
   const cfg = PASSES[passName] || PASSES.meta;
   const label = passName || "meta";
-  const client = router.clientFor(modelName);
-  if (!client.configured) {
-    return {
-      ok: false,
-      status: 400,
-      payload: {
-        error: client.id === "anthropic"
-          ? "Anthropic روی سرور تنظیم نشده: ANTHROPIC_RELAY_TOKEN یا ANTHROPIC_API_KEY را در Environment Variables بگذارید."
-          : client.id === "gemini"
-            ? "Gemini تنظیم نشده: GEMINI_RELAY_TOKEN یا GEMINI_API_KEY را روی سرور بگذارید."
-            : "سرویس سازگار با OpenAI تنظیم نشده: آدرس و کلید را در صفحهٔ ایزومتریک (ثبت کلید و آدرس سرور) ثبت کنید، یا LLM_BASE_URL را در Environment Variables بگذارید.",
-        code: "LLM_NOT_CONFIGURED",
-      },
-    };
-  }
 
   const limit = monthlyLimit();
   if (limit != null) {
@@ -515,11 +511,6 @@ async function executeOnePass({ db, user, projectId, router, list, passName, mod
     }
   }
 
-  const account = (fields) => withProject(db, projectId, () => recordUsage(db, {
-    projectId, userId: user?.id, provider: client.id, via: client.via || null,
-    model: fields.model || modelName || client.defaultModel, pass: label, ms: Date.now() - started, ...fields,
-  })).catch((e) => console.error("llm usage not recorded:", e.message));
-
   const extraText = passName === "repair"
     ? `CURRENT EXTRACTION:\n${JSON.stringify(json)}\n\nFAILED CHECKS:\n` +
       (issues || []).map((i) => `- ${i}`).join("\n")
@@ -527,7 +518,201 @@ async function executeOnePass({ db, user, projectId, router, list, passName, mod
       ? `OCR CANDIDATES (unverified):\n${JSON.stringify(reviewContext)}`
       : null;
 
+  // Decide whether to route through the project's Iran Dual-Router (AvalAI / Air-Gapped Local vLLM)
+  // vs a legacy explicit provider (anthropic / gemini / openai-compatible).
+  const rt = projectAi?.runtime || null;
+  const prof = projectAi?.profile || null;
+  const hasProjectAvalai = Boolean(rt?.avalaiApiKey) && prof?.routing_mode !== ROUTING_MODES.AIR_GAPPED_VLLM_ONLY;
+  const hasProjectVllm = Boolean(rt?.vllmBaseUrl);
+  const projectRouterConfigured = Boolean(
+    iranRouter && prof && (
+      (prof.routing_mode === ROUTING_MODES.HYBRID_ONLINE_AVALAI && (hasProjectAvalai || hasProjectVllm)) ||
+      (prof.routing_mode === ROUTING_MODES.AIR_GAPPED_VLLM_ONLY && hasProjectVllm) ||
+      prof.routing_mode === ROUTING_MODES.NO_MODEL_LOCAL_ONLY
+    ),
+  );
+
+  const explicitLegacyProvider = providerName && ["anthropic", "gemini", "openai-compatible"].includes(providerName);
+  const legacyClient = router.clientFor(modelName);
+  const useProjectRouter = projectRouterConfigured && !explicitLegacyProvider && (
+    providerName === "avalai" ||
+    providerName === "local_vllm" ||
+    !modelName ||
+    !legacyClient.configured
+  );
+
   let out;
+  let providerId;
+  let viaTag = null;
+  let redactionInfo = { titleBlockRedacted: false, redactedSha256: null, maskedTileCount: 0 };
+
+  if (useProjectRouter) {
+    const providerPreference = providerName === "local_vllm" || prof.routing_mode === ROUTING_MODES.AIR_GAPPED_VLLM_ONLY
+      ? "local_vllm"
+      : (providerName === "avalai" ? "avalai" : null);
+
+    const isExternalTarget = providerPreference !== "local_vllm" && prof.routing_mode !== ROUTING_MODES.AIR_GAPPED_VLLM_ONLY && hasProjectAvalai;
+    const defaultModelForPass = providerPreference === "local_vllm"
+      ? (passName === "repair" ? (rt.vllmModelT4 || rt.vllmModelT3) : rt.vllmModelT3)
+      : (passName === "repair" ? (rt.avalaiModelT4Secondary || rt.avalaiModelT3) : rt.avalaiModelT3);
+    const effectiveModel = modelName || defaultModelForPass;
+
+    // Server-side Title-Block Redaction Shield when sending to external AvalAI
+    let outboundImages = list;
+    if (isExternalTarget && prof.redact_title_block) {
+      const redacted = await redactOutboundImagesForExternalApi(list, {
+        redactTitleBlock: true,
+        widthPct: prof.title_block_width_pct ?? 28,
+        heightPct: prof.title_block_height_pct ?? 22,
+      });
+      outboundImages = redacted.images;
+      redactionInfo = {
+        titleBlockRedacted: redacted.titleBlockRedacted,
+        redactedSha256: redacted.redactedSha256,
+        maskedTileCount: redacted.maskedTileCount,
+      };
+    }
+
+    const accountProject = async (fields) => {
+      const usageObj = fields.usage || {};
+      const inputTokens = Number(usageObj.input_tokens || 0);
+      const outputTokens = Number(usageObj.output_tokens || 0);
+      const cachedTokens = Number(usageObj.cached_tokens || 0);
+      const estCost = Number(usageObj.estimatedCostUsd || 0);
+      const auditProvider = fields.provider || (isExternalTarget ? "avalai" : "local_vllm");
+      await withProject(db, projectId, async () => {
+        await recordUsage(db, {
+          projectId, userId: user?.id, provider: auditProvider, via: "iran-router",
+          model: fields.model || effectiveModel, pass: label, ms: Date.now() - started,
+          ok: fields.ok, usage: usageObj, stopReason: fields.stopReason, errorCode: fields.errorCode,
+        });
+        await recordAiExtractionAudit(db, {
+          projectId,
+          tier: passName === "repair" ? "T4" : "T3",
+          provider: auditProvider,
+          model: fields.model || effectiveModel,
+          roiCount: outboundImages.length,
+          titleBlockRedacted: redactionInfo.titleBlockRedacted,
+          redactedSha256: redactionInfo.redactedSha256,
+          inputTokens,
+          outputTokens,
+          cachedTokens,
+          estimatedCostUsd: estCost,
+          failoverReason: fields.failoverReason || null,
+          status: !fields.ok ? "error" : (fields.failoverReason ? "failover" : "ok"),
+          meta: { pass: label, route: "/api/extract", maskedTileCount: redactionInfo.maskedTileCount },
+          userId: user?.id || null,
+        });
+      }).catch((e) => console.error("project ai audit not recorded:", e.message));
+    };
+
+    try {
+      out = await iranRouter.completeVision({
+        model: effectiveModel,
+        maxTokens: cfg.maxTokens,
+        temperature: 0,
+        images: outboundImages,
+        prompt: cfg.prompt,
+        extraText,
+        background: false,
+        providerPreference,
+      });
+      recordProjectBreakerState(projectId, iranRouter.getState());
+      providerId = out.provider;
+      viaTag = "iran-router";
+    } catch (e) {
+      recordProjectBreakerState(projectId, iranRouter.getState());
+      await accountProject({ ok: false, errorCode: e.code || "LLM_ERROR", model: e.model || effectiveModel });
+      return { ok: false, status: e.status || 502, payload: { error: hint(e), code: e.code || "LLM_ERROR" } };
+    }
+
+    let review = null;
+    if (passName === "ocr_review" && out.text.trim() && out.stopReason !== "max_tokens") {
+      try { review = checkedOcrReview(JSON.parse(cleanJsonText(out.text))); } catch { /* ignore */ }
+    }
+    const cleaned0 = passName === "ocr_review" ? review : out.text.trim() ? parseLoose(cleanJsonText(out.text)) : null;
+    await accountProject({
+      ok: !!cleaned0,
+      provider: out.provider,
+      usage: out.usage,
+      model: out.model,
+      stopReason: out.stopReason,
+      failoverReason: out.failoverReason,
+      errorCode: cleaned0 ? null : out.text.trim() ? "LLM_BAD_JSON" : "LLM_EMPTY",
+    });
+
+    if (passName === "ocr_review" && !review) {
+      return {
+        ok: false,
+        status: 502,
+        payload: { code: "OCR_REVIEW_INVALID", error: "پاسخ مدل ناقص یا نامعتبر است؛ نتیجهٔ OCR بدون تغییر باقی ماند." },
+      };
+    }
+    if (!out.text.trim()) {
+      return {
+        ok: false,
+        status: 502,
+        payload: { error: `پاس «${label}»: مدل هیچ متنی برنگرداند (stop_reason: ${out.stopReason || "نامشخص"}).` },
+      };
+    }
+    const cleaned = cleanJsonText(out.text);
+    const parsed = parseLoose(cleaned);
+    if (!parsed) {
+      return {
+        ok: false,
+        status: 502,
+        payload: {
+          error: `پاس «${label}»: خروجی مدل JSON معتبری نبود` +
+            (out.stopReason === "max_tokens"
+              ? " و به سقف توکن خورد (بریده شد)."
+              : `. stop_reason: ${out.stopReason || "نامشخص"}.`),
+          raw: cleaned.slice(0, 800),
+          stopReason: out.stopReason,
+        },
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      payload: {
+        data: passName === "ocr_review" ? review : parsed,
+        usage: Object.keys(out.usage || {}).length ? out.usage : null,
+        model: out.model,
+        provider: providerId,
+        via: viaTag,
+        titleBlockRedacted: redactionInfo.titleBlockRedacted,
+        redactedSha256: redactionInfo.redactedSha256,
+        failoverReason: out.failoverReason || null,
+        ms: Date.now() - started,
+        pass: label,
+        stopReason: out.stopReason,
+        truncated: out.stopReason === "max_tokens",
+      },
+    };
+  }
+
+  // Legacy provider path (explicit Anthropic/Gemini/OpenAI-compatible or projects without /project#piping-ai vault)
+  const client = legacyClient;
+  if (!client.configured) {
+    return {
+      ok: false,
+      status: 400,
+      payload: {
+        error: client.id === "anthropic"
+          ? "Anthropic روی سرور تنظیم نشده: کلید AvalAI/Local vLLM را در /project#piping-ai ثبت کنید یا ANTHROPIC_API_KEY را در Environment Variables بگذارید."
+          : client.id === "gemini"
+            ? "Gemini تنظیم نشده: GEMINI_RELAY_TOKEN یا GEMINI_API_KEY را روی سرور بگذارید."
+            : "سرویس سازگار با OpenAI تنظیم نشده: آدرس و کلید را در تنظیمات پایپینگ و AI (/project#piping-ai) ثبت کنید، یا LLM_BASE_URL را در Environment Variables بگذارید.",
+        code: "LLM_NOT_CONFIGURED",
+      },
+    };
+  }
+
+  const account = (fields) => withProject(db, projectId, () => recordUsage(db, {
+    projectId, userId: user?.id, provider: client.id, via: client.via || null,
+    model: fields.model || modelName || client.defaultModel, pass: label, ms: Date.now() - started, ...fields,
+  })).catch((e) => console.error("llm usage not recorded:", e.message));
+
   try {
     out = await client.complete({
       model: modelName, maxTokens: cfg.maxTokens, temperature: 0,
@@ -621,7 +806,7 @@ export async function POST(req) {
         { status: 413 });
     }
 
-    const { images, imageBase64, mediaType, model, secondModel, pass, passes, uploadId, json, issues, projectId, ocrContext } = body || {};
+    const { images, imageBase64, mediaType, model, provider, secondModel, secondProvider, pass, passes, uploadId, json, issues, projectId, ocrContext } = body || {};
 
     let db, user, membership;
     try {
@@ -663,8 +848,15 @@ export async function POST(req) {
       resolvedUploadId = storeUpload({ projectId, userId: user?.id, images: list, bytes });
     }
 
-    const { endpoints } = await withProject(db, projectId, () => resolveEndpoints(db, { projectId }));
+    const { endpoints, projectAi } = await withProject(db, projectId, async () => {
+      const [epRes, aiRes] = await Promise.all([
+        resolveEndpoints(db, { projectId }),
+        resolveRuntimeAiRouterConfig(db, { projectId }),
+      ]);
+      return { endpoints: epRes.endpoints, projectAi: aiRes };
+    });
     const router = createLlmRouter({ endpoints });
+    const iranRouter = createIranDualRouter(projectAi.runtime);
 
     // Multi-pass server-side fan-out: client uploads ONCE, server runs all passes concurrently.
     const passList = Array.isArray(passes) && passes.length
@@ -672,17 +864,17 @@ export async function POST(req) {
       : null;
 
     if (passList && passList.length) {
-      const jobs = passList.map((p) => ({ key: p, passName: p, modelName: model }));
+      const jobs = passList.map((p) => ({ key: p, passName: p, modelName: model, providerName: provider }));
       if (secondModel) {
-        jobs.push({ key: "nodes2", passName: "nodes", modelName: secondModel });
-        jobs.push({ key: "meta2", passName: "meta", modelName: secondModel });
+        jobs.push({ key: "nodes2", passName: "nodes", modelName: secondModel, providerName: secondProvider });
+        jobs.push({ key: "meta2", passName: "meta", modelName: secondModel, providerName: secondProvider });
       }
 
       const settled = await Promise.all(
         jobs.map(async (job) => {
           const res = await executeOnePass({
-            db, user, projectId, router, list,
-            passName: job.passName, modelName: job.modelName, json, issues, ocrContext,
+            db, user, projectId, router, iranRouter, projectAi, list,
+            passName: job.passName, modelName: job.modelName, providerName: job.providerName, json, issues, ocrContext,
           });
           return [job.key, res];
         }),
@@ -719,8 +911,8 @@ export async function POST(req) {
 
     // Single pass (legacy JSON OR single multipart pass OR `uploadId` repair pass)
     const one = await executeOnePass({
-      db, user, projectId, router, list,
-      passName: pass || "meta", modelName: model, json, issues, ocrContext,
+      db, user, projectId, router, iranRouter, projectAi, list,
+      passName: pass || "meta", modelName: model, providerName: provider, json, issues, ocrContext,
     });
     if (!one.ok) {
       return Response.json(one.payload, { status: one.status || 502 });
