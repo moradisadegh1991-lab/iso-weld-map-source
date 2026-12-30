@@ -10,6 +10,7 @@ import Mesc from "./Mesc";
 import Stores from "./Stores";
 import Tabs from "../../components/ui/Tabs";
 import FormNo from "../../components/ui/FormNo";
+import ConsumablesOffcutsPanel from "../../components/warehouse/ConsumablesOffcutsPanel";
 import { usePrefs } from "../../lib/client/prefs.mjs";
 
 /**
@@ -110,6 +111,7 @@ export default function WarehousePage() {
       <Stores projectId={projectId} call={call} mayStore={mayRecord} mayApprove={can({ role }, ACTIONS.MANAGE_CONTROLS)} />
 
       <Mesc projectId={projectId} call={call} may={mayEngineer} />
+      <ConsumablesOffcutsPanel lots={data.lots} />
       </Tabs>
     </div>
   );
