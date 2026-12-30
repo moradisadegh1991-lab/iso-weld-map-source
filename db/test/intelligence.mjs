@@ -11,13 +11,19 @@ import { solveCpm } from "../../lib/intelligence/cpm.mjs";
 import { recomputeProjectDag } from "../../lib/intelligence/dag-builder.mjs";
 import { computeBlastRadius, runBlastRadius } from "../../lib/intelligence/blast-radius.mjs";
 import { findMaterialSwapCandidates, executeMaterialSwap } from "../../lib/intelligence/material-swap.mjs";
+import { computeSilentDelays } from "../../lib/intelligence/silent-delays.mjs";
 import * as projects from "../../lib/db/repos/projects.mjs";
 import * as contracts from "../../lib/db/repos/contracts.mjs";
 import * as eps from "../../lib/db/repos/eps.mjs";
 import * as spine from "../../lib/db/repos/spine.mjs";
 import * as wh from "../../lib/db/repos/warehouse.mjs";
 import * as rsv from "../../lib/db/repos/reserve.mjs";
-import { test, run, assert, equal } from "./harness.mjs";
+import * as proc from "../../lib/db/repos/procurement.mjs";
+import { test, run, assert, equal, scratchDir } from "./harness.mjs";
+
+process.env.AUTH_MODE = "dev";
+process.env.PGLITE_DIR = await scratchDir("int-e2e-db-");
+process.env.STORAGE_ROOT = await scratchDir("int-e2e-store-");
 
 test("CPM pure engine computes exact ES/EF/LS/LF, Total Float, Free Float, and Critical Path", () => {
   // Critical chain: A (10d) -> B (15d) -> D (5d) = 30d (Float = 0)
@@ -141,7 +147,87 @@ test("Smart Material Reservation Swap matches high-float donor spool and atomica
     equal(swapped.ok, true);
     equal(Number(swapped.targetReservation.qty), 40);
     equal(Number(swapped.remainderReservation.qty), 20);
+    assert(swapped.auditEventId, "Smart Material Swap writes an immutable workflow_event audit row");
+
+    const { rows: auditRows } = await db.query(
+      `SELECT id, section, entity_type, action, comment FROM workflow_event WHERE id = $1`,
+      [swapped.auditEventId],
+    );
+    equal(auditRows.length, 1);
+    equal(auditRows[0].section, "procurement");
+    equal(auditRows[0].entity_type, "material_reservation");
   });
+});
+
+test("Silent Delays telemetry detects Vendor Slip & Welder Repair Rate Drift deterministically", async () => {
+  await withProject(db, pid, async () => {
+    const v = await proc.upsertVendor(db, { projectId: pid, code: "V-SLIP", name: "Slow Valve Co" });
+    const po = await proc.createPo(db, { projectId: pid, poNo: "PO-SLIP-1", vendorId: v.id, title: "Valves", placedOn: "2026-01-01", userId: owner.id });
+    const item = await wh.upsertItem(db, { projectId: pid, code: "VLV-4-300", description: "4in Valve", category: "valve", uom: "EA" });
+    const line = await proc.addPoLine(db, { projectId: pid, poId: po.id, itemId: item.id, qty: 5, promisedOn: "2026-03-01" });
+    await proc.setForecast(db, { projectId: pid, poLineId: line.id, forecastOn: "2026-03-25", source: "expediting", userId: owner.id });
+
+    const { rows: [welder] } = await db.query(`INSERT INTO welder (project_id, stamp_no, name) VALUES ($1,'W-DRIFT','Drift Welder') RETURNING id`, [pid]);
+    const { rows: [ln] } = await db.query(`SELECT id FROM line WHERE project_id = $1 LIMIT 1`, [pid]);
+    for (let i = 1; i <= 4; i++) {
+      const uid = `W-DRIFT-${i}`;
+      await db.query(`INSERT INTO weld_execution (project_id, line_id, weld_uid, welder_id, welded_at, process) VALUES ($1,$2,$3,$4,'2026-05-01','GTAW')`, [pid, ln.id, uid, welder.id]);
+      await db.query(`INSERT INTO ndt_record (project_id, weld_uid, method, repair_cycle, result, inspected_at) VALUES ($1,$2,'RT',0,$3,'2026-05-02')`, [pid, uid, i === 1 ? "reject" : "accept"]);
+    }
+
+    const sd = await computeSilentDelays(db, { projectId: pid });
+    equal(sd.vendorSlip.slippingLines, 1);
+    equal(sd.vendorSlip.maxSlipDays, 24);
+    equal(sd.vendorSlip.tone, "bad");
+    equal(sd.welderRepairDrift.totalShots, 4);
+    equal(sd.welderRepairDrift.totalRejected, 1);
+    equal(sd.welderRepairDrift.overallRepairRatePct, 25);
+    equal(sd.welderRepairDrift.tone, "bad");
+  });
+});
+
+test("HTTP E2E /api/intelligence enforces RBAC on Smart Material Swap & Read-Only What-If", async () => {
+  const { getDb } = await import("../../lib/server/db.mjs");
+  const projectsRoute = await import("../../app/api/projects/route.js");
+  const intRoute = await import("../../app/api/intelligence/route.js");
+
+  const req = (url, { method = "GET", as = "kc|ctrl-admin", body } = {}) =>
+    new Request(url, {
+      method,
+      headers: { authorization: `Bearer ${as}`, "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  const json = async (res) => ({ status: res.status, body: await res.json() });
+
+  const sdb = await getDb();
+  const pRes = await json(await projectsRoute.POST(req("http://x/api/projects", { method: "POST", body: { code: "INTAPI", name: "Int API" } })));
+  equal(pRes.status, 201);
+  const apiPid = pRes.body.project.id;
+
+  const viewer = await projects.ensureUser(sdb, { subject: "kc|int-viewer" });
+  const qcUser = await projects.ensureUser(sdb, { subject: "kc|int-qc" });
+  await projects.addMember(sdb, { projectId: apiPid, userId: viewer.id, role: "viewer" });
+  await projects.addMember(sdb, { projectId: apiPid, userId: qcUser.id, role: "qc" });
+
+  // Admin recomputes DAG & fetches GET /api/intelligence
+  const rec = await json(await intRoute.POST(req("http://x/api/intelligence", { method: "POST", body: { projectId: apiPid, kind: "recompute-dag" } })));
+  equal(rec.status, 200);
+  const getRes = await json(await intRoute.GET(req(`http://x/api/intelligence?projectId=${apiPid}`)));
+  equal(getRes.status, 200);
+  assert(Array.isArray(getRes.body.nodes) && Array.isArray(getRes.body.edges), "GET returns nodes and edges");
+  assert(getRes.body.silentDelays?.vendorSlip && getRes.body.silentDelays?.approvalBottleneck && getRes.body.silentDelays?.welderRepairDrift, "GET returns all 3 silent delay engines");
+  equal(getRes.body.permissions.canSwap, true);
+
+  // Viewer sees canSwap=false and gets 403 on execute-material-swap & recompute-dag, but 200 on Read-Only what-if
+  const getViewer = await json(await intRoute.GET(req(`http://x/api/intelligence?projectId=${apiPid}`, { as: "kc|int-viewer" })));
+  equal(getViewer.body.permissions.canSwap, false);
+  const swapDenyViewer = await json(await intRoute.POST(req("http://x/api/intelligence", { method: "POST", as: "kc|int-viewer", body: { projectId: apiPid, kind: "execute-material-swap" } })));
+  equal(swapDenyViewer.status, 403);
+  const swapDenyQc = await json(await intRoute.POST(req("http://x/api/intelligence", { method: "POST", as: "kc|int-qc", body: { projectId: apiPid, kind: "execute-material-swap" } })));
+  equal(swapDenyQc.status, 403);
+  const whatIfViewer = await json(await intRoute.POST(req("http://x/api/intelligence", { method: "POST", as: "kc|int-viewer", body: { projectId: apiPid, kind: "what-if", triggerNodeId: "00000000-0000-4000-8000-000000000000", delayDays: 5 } })));
+  equal(whatIfViewer.status, 200);
+  equal(whatIfViewer.body.result.isWhatIf, true);
 });
 
 await run();
