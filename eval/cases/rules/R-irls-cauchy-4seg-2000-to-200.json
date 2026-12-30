@@ -1,0 +1,26 @@
+{
+  "id": "R-irls-cauchy-4seg-2000-to-200",
+  "kind": "rule",
+  "title": "Robust Cauchy IRLS localizes 2000->200mm OCR error strictly onto Segment 1 (1800.0mm) with 0.0mm on sloped & rolling segments",
+  "input": {
+    "irlsScenario": {
+      "nodes": [
+        { "id": "N0", "fixed": true, "E": 0, "N": 0, "EL": 3000 },
+        { "id": "N1" },
+        { "id": "N2" },
+        { "id": "N3" },
+        { "id": "N4", "fixed": true, "E": 7100, "N": 800, "EL": 3970 }
+      ],
+      "edges": [
+        { "id": "SEG-1", "from": "N0", "to": "N1", "axis": "+E", "ocrLengthMm": 200, "confidence": 0.72, "roiBox": [120, 340, 210, 375] },
+        { "id": "SEG-2", "from": "N1", "to": "N2", "axis": "+E", "slope": "1:100", "slopeDirection": "DOWN", "ocrLengthMm": 3000, "confidence": 0.96 },
+        { "id": "SEG-3", "from": "N2", "to": "N3", "rollingOffset": { "rollMm": 600, "setMm": 800, "runMm": 1000 }, "ocrLengthMm": 1414.214, "confidence": 0.95 },
+        { "id": "SEG-4", "from": "N3", "to": "N4", "axis": "+E", "ocrLengthMm": 1500, "confidence": 0.97 }
+      ]
+    }
+  },
+  "expect": {
+    "weldCount": 4,
+    "maxWarnings": 1
+  }
+}
