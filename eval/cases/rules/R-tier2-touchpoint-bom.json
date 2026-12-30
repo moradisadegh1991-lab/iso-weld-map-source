@@ -1,0 +1,31 @@
+{
+  "id": "R-tier2-touchpoint-bom",
+  "kind": "rule",
+  "title": "Tier 2 Touchpoint Resolution solves Junction-Proximity Trap via cos^2 + witness lines & preserves decimal BOM qty",
+  "input": {
+    "tier2Scenario": {
+      "pipeSegments": [
+        { "id": "P-HORIZONTAL", "x1": 100, "y1": 200, "x2": 400, "y2": 200 },
+        { "id": "P-VERTICAL", "x1": 100, "y1": 200, "x2": 100, "y2": 50 }
+      ],
+      "thinLines": [
+        { "x1": 100, "y1": 200, "x2": 100, "y2": 165 },
+        { "x1": 400, "y1": 200, "x2": 400, "y2": 165 }
+      ],
+      "dimensions": [
+        { "id": "D1", "cx": 122, "cy": 168, "angleDeg": 0, "valueMm": 1500, "rawText": "1500" }
+      ],
+      "bomItems": [
+        { "text": "1", "bbox": [760, 40, 780, 56], "confidence": 0.98 },
+        { "text": "PIPE S40 API 5L-B", "bbox": [790, 40, 910, 56], "confidence": 0.96 },
+        { "text": "6\"", "bbox": [920, 40, 945, 56], "confidence": 0.97 },
+        { "text": "74.01.10.120", "bbox": [955, 40, 1020, 56], "confidence": 0.95 },
+        { "text": "3.5 M", "bbox": [1030, 40, 1070, 56], "confidence": 0.97 }
+      ]
+    }
+  },
+  "expect": {
+    "weldCount": 1,
+    "maxWarnings": 0
+  }
+}

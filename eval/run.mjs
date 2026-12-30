@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url";
 import { buildModel } from "../lib/engine.js";
 import { weldListFromMarks } from "../lib/register/weld-marks.mjs";
 import { parsePcf } from "../lib/piping/pcf-parser.mjs";
+import { resolveDimensionTouchpoints, extractBomTable } from "../lib/piping/raster-geometry.mjs";
 import { evaluateCase, aggregate } from "./lib/metrics.mjs";
 import { printResults, printSummary, compareToBaseline, printGate } from "./lib/report.mjs";
 
@@ -83,6 +84,24 @@ function modelFromPcf(def) {
   };
 }
 
+function modelFromTier2(def) {
+  const sc = def.input.tier2Scenario;
+  const resolved = resolveDimensionTouchpoints(sc.dimensions || [], sc.pipeSegments || [], sc.thinLines || []);
+  const bom = extractBomTable(sc.bomItems || [], null);
+  const checks = [];
+  if (resolved[0]?.pipeId !== "P-HORIZONTAL" || resolved[0]?.dimensionType !== "TYPE_1_DIRECT") {
+    checks.push({ label: "touchpoint_junction_trap", status: "warn" });
+  }
+  if (!bom.length || bom[0].qty !== 3.5 || !bom[0].mescCode) {
+    checks.push({ label: "bom_decimal_or_mesc_loss", status: "warn" });
+  }
+  return {
+    register: resolved.map((r, i) => ({ no: `D${i + 1}`, loc: "Shop", kind: "BW", nps: 6, spool: "SP1", role: r.pipeId })),
+    spoolIds: ["SP1"],
+    checks,
+  };
+}
+
 async function main() {
   let cases = await loadCases();
   const only = value("only");
@@ -95,11 +114,13 @@ async function main() {
   const results = cases.map((def) => {
     let model;
     try {
-      model = def.input?.pcfText
-        ? modelFromPcf(def)
-        : def.input?.weldMarks
-          ? modelFromMarks(def)
-          : buildModel(def.input, def.options || {});
+      model = def.input?.tier2Scenario
+        ? modelFromTier2(def)
+        : def.input?.pcfText
+          ? modelFromPcf(def)
+          : def.input?.weldMarks
+            ? modelFromMarks(def)
+            : buildModel(def.input, def.options || {});
     } catch (e) {
       model = { error: `threw: ${e.message}` };
     }
