@@ -39,6 +39,7 @@ import { prepareMaskedSource } from "../../lib/client/image-redaction.mjs";
 import RedactionPreview from "../../components/RedactionPreview";
 import { isPdf, openPdf, renderPage } from "../../lib/client/pdf.mjs";
 import PdfSheetPicker from "../../components/PdfSheetPicker";
+import PcfImportPanel from "../../components/piping/PcfImportPanel";
 import { base64FromBuffer } from "../../lib/client/base64.mjs";
 import { DISCLAIMER_FA } from "../../lib/disclaimer.mjs";
 
@@ -687,10 +688,16 @@ export default function Page() {
               onChange={() => setReader("model")} /> مدل API — خواندن نقشه پس از پوشاندن لوگو</label>
             <label className="sm"><input type="radio" name="iso-reader" value="local" checked={reader === "local"}
               onChange={() => setReader("local")} /> بدون مدل — OCR روی همین سرور، بدون توکن (فقط PDF)</label>
+            <label className="sm"><input type="radio" name="iso-reader" value="pcf" checked={reader === "pcf"}
+              onChange={() => setReader("pcf")} /> Native PCF / IDF — ورود مستقیم CAD بدون OCR/LLM (دقت ۱۰۰٪)</label>
             {reader === "model" && <span className="muted sm" role="note">پس از مشخص‌کردن لوگو، تصویر پوشیده و اطلاعات نقشه به ارائه‌دهندهٔ مدل انتخاب‌شده ارسال می‌شود.</span>}
             {reader === "local" && <span className="muted sm">شمارهٔ جوش، شکل قاب و برچسب THD/FFW/BR خوانده می‌شود؛ شمارهٔ نقشه، قطر، نوع اتصال و اسپول را شخص در فرم کامل می‌کند.</span>}
+            {reader === "pcf" && <span className="muted sm">فایل‌های استاندارد Alias/ISOGEN (.pcf / .idf) به‌صورت قطعی با مقایسه رویژن و هشدار دوباره‌کاری (Rework Alarm) خوانده می‌شوند.</span>}
           </div>
 
+          {reader === "pcf" ? (
+            <PcfImportPanel projectId={session.projectId} />
+          ) : (
           <div className={"drop" + (dim ? "" : " locked")}
             onDragOver={(e) => e.preventDefault()}
             onDrop={(e) => { e.preventDefault(); if (dim) onFile(e.dataTransfer.files?.[0]); }}
@@ -702,6 +709,7 @@ export default function Page() {
             <input ref={fileRef} type="file" accept="application/pdf,image/png,image/jpeg,image/webp" hidden
               onChange={(e) => onFile(e.target.files?.[0])} />
           </div>
+          )}
 
           {pendingCloud && preview && <RedactionPreview src={preview} onSend={(boxes) => sendMaskedToModel(boxes, pendingCloud)} busy={!!busy} />}
 
