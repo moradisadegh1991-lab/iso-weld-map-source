@@ -8,6 +8,7 @@ import { RequestSelector } from "../../components/eps/RequestSelector";
 import ChangeRequestHistoryTable from "../../components/eps/ChangeRequestHistoryTable";
 import Tabs from "../../components/ui/Tabs";
 import StakeholderRoles from "../../components/contracts/StakeholderRoles";
+import PipingAiSettingsPanel from "../../components/settings/PipingAiSettingsPanel";
 
 /**
  * The project's particulars.
@@ -382,6 +383,8 @@ function ProjectDetails() {
       <FormCodesCard projectId={projectId} call={call} editable={editable} />
 
       <StakeholderRoles data-tab="stakeholder-roles" data-tab-title="تعریف نقش ذی‌نفعان" />
+
+      <PipingAiSettingsPanel projectId={projectId} data-tab="piping-ai" data-tab-title="تنظیمات پایپینگ و هوش مصنوعی" />
       </Tabs>
     </div>
   );
