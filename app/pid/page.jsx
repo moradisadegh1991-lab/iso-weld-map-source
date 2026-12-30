@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import WorkspaceFrame from "../../components/workspace/WorkspaceFrame";
 import PidViewer from "../../components/PidViewer";
 import PidPanel from "../../components/PidPanel";
+import DexpiImportPanel from "../../components/pid/DexpiImportPanel";
 import { useSession } from "../../lib/client/session.mjs";
 import { usePidDocs, usePidDraft } from "../../lib/client/pid-center.mjs";
 import { isPdf, openPdf, renderPage } from "../../lib/client/pdf.mjs";
@@ -17,7 +18,7 @@ import { can, ACTIONS } from "../../lib/authz.mjs";
 export default function Page() {
   const session = useSession();
   const { docs, loading: docsLoading, error: docsError, refresh: refreshDocs } = usePidDocs({ session });
-  const [docId, setDocId] = useState(null), [docQ, setDocQ] = useState(""), [selectedUid, setSelectedUid] = useState(null), [focusTick, setFocusTick] = useState(0), [img, setImg] = useState(null), [fileErr, setFileErr] = useState("");
+  const [docId, setDocId] = useState(null), [docQ, setDocQ] = useState(""), [selectedUid, setSelectedUid] = useState(null), [focusTick, setFocusTick] = useState(0), [img, setImg] = useState(null), [fileErr, setFileErr] = useState(""), [dexpiOpen, setDexpiOpen] = useState(false);
   const pid = usePidDraft({ session, documentId: docId });
   const { data } = pid;
   useEffect(() => { if (!docId && docs.length) setDocId(docs[0].documentId); }, [docs, docId]);
@@ -102,6 +103,7 @@ export default function Page() {
         <span className="chip mono" dir="ltr" data-ws-chip="drawing">{doc ? `${doc.docNo} · REV ${doc.revision}` : "—"}</span>
         {data?.run && <span className="chip" data-ws-chip="status">{locked ? "تأییدشده" : "در بازبینی"}</span>}
         {draft && <span className="muted sm" data-ws-chip="counts">{draft.items.length} رکورد · {draft.edges.length} اتصال</span>}
+        <button type="button" className="btn ghost sm" onClick={() => setDexpiOpen((x) => !x)} data-pid-dexpi-btn>Native DEXPI XML</button>
         {pid.notice && <span className="chip warn" role="alert">{pid.notice}</span>}
       </>)}
       explorer={explorer}
@@ -119,6 +121,7 @@ export default function Page() {
         </div>
       )}>
       {fileErr && <div className="err sm" role="alert">{fileErr}</div>}
+      {dexpiOpen && <div style={{ padding: 12 }}><DexpiImportPanel projectId={session.projectId} onPublished={refreshDocs} /></div>}
       <PidViewer src={img} page={{ width: draft?.page?.width || 1000, height: draft?.page?.height || 800 }} items={draft?.items || []} selectedUid={selectedUid}
         highlight={highlight} focusTick={focusTick} onSelect={setSelectedUid} />
     </WorkspaceFrame>

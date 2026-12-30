@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { usePlatform, useProjectData } from "../../../lib/client/platform.mjs";
 import Tabs from "../../../components/ui/Tabs";
+import DexpiImportPanel from "../../../components/pid/DexpiImportPanel";
 
 import TableKit from "../../../components/ui/TableKit";
 /**
@@ -91,6 +92,7 @@ export default function IntakePage() {
 
         <PatternsCard data={data} may={may} post={post} />
         <LegendCard data={data} may={may} post={post} />
+        <DexpiImportPanel projectId={projectId} onPublished={reload} />
       </Tabs>
     </div>
   );
