@@ -40,6 +40,7 @@ import RedactionPreview from "../../components/RedactionPreview";
 import { isPdf, openPdf, renderPage } from "../../lib/client/pdf.mjs";
 import PdfSheetPicker from "../../components/PdfSheetPicker";
 import PcfImportPanel from "../../components/piping/PcfImportPanel";
+import Iso3DViewer from "../../components/piping/Iso3DViewer";
 import { base64FromBuffer } from "../../lib/client/base64.mjs";
 import { DISCLAIMER_FA } from "../../lib/disclaimer.mjs";
 
@@ -1055,6 +1056,7 @@ export default function Page() {
                   setData(next);
                   setEditing(JSON.stringify(next, null, 2));
                 }} />
+              <Iso3DViewer model={model} projectId={session.projectId} selected={selected} onSelect={setSelected} height={420} />
             </div>
           ) : (
             <div className="canvas">
