@@ -20,6 +20,7 @@ import { buildModel } from "../lib/engine.js";
 import { weldListFromMarks } from "../lib/register/weld-marks.mjs";
 import { parsePcf } from "../lib/piping/pcf-parser.mjs";
 import { resolveDimensionTouchpoints, extractBomTable } from "../lib/piping/raster-geometry.mjs";
+import { solveIrls3D } from "../lib/piping/solver-3d-irls.mjs";
 import { evaluateCase, aggregate } from "./lib/metrics.mjs";
 import { printResults, printSummary, compareToBaseline, printGate } from "./lib/report.mjs";
 
@@ -102,6 +103,20 @@ function modelFromTier2(def) {
   };
 }
 
+function modelFromIrls(def) {
+  const res = solveIrls3D(def.input.irlsScenario, { cauchyScaleMm: 5.0, residualThresholdMm: 5.0 });
+  const checks = res.outlierEdges.map((o) => ({ label: `IRLS_OUTLIER:${o.id}:${o.residualMm}`, status: "warn" }));
+  if (!res.converged || res.outlierEdges.length !== 1 || res.outlierEdges[0].id !== "SEG-1"
+    || Math.abs(res.outlierEdges[0].residualMm - 1800) > 0.1) {
+    checks.push({ label: "irls_localization_failed", status: "warn" }, { label: "irls_extra_fail", status: "warn" });
+  }
+  return {
+    register: res.edges.map((e, i) => ({ no: `W${i + 1}`, loc: "Shop", kind: "BW", nps: 6, spool: "SP1", role: e.id })),
+    spoolIds: ["SP1"],
+    checks,
+  };
+}
+
 async function main() {
   let cases = await loadCases();
   const only = value("only");
@@ -114,13 +129,15 @@ async function main() {
   const results = cases.map((def) => {
     let model;
     try {
-      model = def.input?.tier2Scenario
-        ? modelFromTier2(def)
-        : def.input?.pcfText
-          ? modelFromPcf(def)
-          : def.input?.weldMarks
-            ? modelFromMarks(def)
-            : buildModel(def.input, def.options || {});
+      model = def.input?.irlsScenario
+        ? modelFromIrls(def)
+        : def.input?.tier2Scenario
+          ? modelFromTier2(def)
+          : def.input?.pcfText
+            ? modelFromPcf(def)
+            : def.input?.weldMarks
+              ? modelFromMarks(def)
+              : buildModel(def.input, def.options || {});
     } catch (e) {
       model = { error: `threw: ${e.message}` };
     }
