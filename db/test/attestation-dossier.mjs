@@ -11,10 +11,14 @@ import {
   signCanonicalPayload, verifyCanonicalPayload, lookupAndVerifyCode,
   createDelegation, activeDelegationsForDelegate, revokeDelegation,
 } from "../../lib/security/attestation.mjs";
-import { compileSubsystemDossier } from "../../lib/dossier/compiler.mjs";
+import { compileSubsystemDossier, dossierReadiness, getDossierManifest } from "../../lib/dossier/compiler.mjs";
 import * as projects from "../../lib/db/repos/projects.mjs";
 import * as spine from "../../lib/db/repos/spine.mjs";
-import { test, run, equal, throws } from "./harness.mjs";
+import { test, run, assert, equal, throws, scratchDir } from "./harness.mjs";
+
+process.env.AUTH_MODE = "dev";
+process.env.PGLITE_DIR = await scratchDir("dos-e2e-db-");
+process.env.STORAGE_ROOT = await scratchDir("dos-e2e-store-");
 
 test("Ed25519 cryptographic attestation rejects any 1-byte mutation in payload or signature", () => {
   const payload = { docNo: "FQC-10-SS-01", rev: "0", welds: 142 };
@@ -81,6 +85,47 @@ test("Automated Final QC Dossier seals subsystem with Ed25519 QR verification an
     await throws(() => db.query(`UPDATE digital_attestation SET document_label = 'tampered' WHERE id = $1`, [compiled.attestation.id]), "append-only");
     await throws(() => db.query(`DELETE FROM digital_attestation WHERE id = $1`, [compiled.attestation.id]), "append-only");
   });
+});
+
+test("HTTP E2E /api/dossier serves Readiness Checklist, Compile & Seal, Async Queue (dossier_pdfa), and Signed Manifest Download", async () => {
+  const { getDb } = await import("../../lib/server/db.mjs");
+  const projectsRoute = await import("../../app/api/projects/route.js");
+  const dosRoute = await import("../../app/api/dossier/route.js");
+  const req = (url, { method = "GET", as = "kc|dos-admin", body } = {}) =>
+    new Request(url, { method, headers: { authorization: `Bearer ${as}`, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const json = async (res) => ({ status: res.status, body: await res.json() });
+
+  const sdb = await getDb();
+  const pRes = await json(await projectsRoute.POST(req("http://x/api/projects", { method: "POST", body: { code: "DOSAPI", name: "Dossier API" } })));
+  const apiPid = pRes.body.project.id;
+  let subId;
+  await withProject(sdb, apiPid, async () => {
+    const sub = await spine.upsertSubsystem(sdb, { projectId: apiPid, code: "30-SS-01", systemCode: "30", name: "Cooling Water", handoverSeq: 1 });
+    subId = sub.id;
+  });
+
+  // 1. Readiness checklist flags missing MC explicitly
+  const rdy = await json(await dosRoute.GET(req(`http://x/api/dossier?projectId=${apiPid}&subsystemId=${subId}&readiness=1`)));
+  equal(rdy.status, 200);
+  equal(rdy.body.ready, false);
+  assert(rdy.body.checks.length === 8 && rdy.body.blockers.some((b) => b.key === "mc_rfc"), "MC blocker named explicitly");
+
+  // 2. Async queue uses valid job kind dossier_pdfa
+  const qRes = await json(await dosRoute.POST(req("http://x/api/dossier", { method: "POST", body: { projectId: apiPid, op: "compile", subsystemId: subId, revision: "0", async: true } })));
+  equal(qRes.status, 201);
+  equal(qRes.body.queued, true);
+  equal(qRes.body.job.job.kind, "dossier_pdfa");
+
+  // 3. Synchronous Compile & Seal -> Ed25519 + QR + Download Signed Manifest
+  const cRes = await json(await dosRoute.POST(req("http://x/api/dossier", { method: "POST", body: { projectId: apiPid, op: "compile", subsystemId: subId, revision: "1" } })));
+  equal(cRes.status, 201);
+  assert(cRes.body.package.verification_code, "QR verification code generated");
+
+  const dlRes = await dosRoute.GET(req(`http://x/api/dossier?projectId=${apiPid}&download=${cRes.body.package.id}`));
+  equal(dlRes.status, 200);
+  const manifest = await dlRes.json();
+  equal(manifest.package.dossier_no, "FQC-30-SS-01");
+  equal(manifest.sections.length, 6);
 });
 
 await run();

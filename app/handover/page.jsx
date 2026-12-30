@@ -4,6 +4,7 @@ import { usePlatform, useProjectData } from "../../lib/client/platform.mjs";
 import { can, ACTIONS } from "../../lib/authz.mjs";
 import TableKit from "../../components/ui/TableKit";
 import Maintenance from "./Maintenance";
+import DossierPanel from "../../components/completions/DossierPanel";
 
 /**
  * Handover to maintenance.
@@ -16,7 +17,7 @@ import Maintenance from "./Maintenance";
  * The other tabs are what the CMMS needs besides the asset master: the
  * maintenance plan, spare parts and periodic calibration (./Maintenance.jsx).
  */
-const TABS = [["master", "شناسنامهٔ تجهیزات"], ["pm", "برنامهٔ PM"], ["spares", "قطعات یدکی (SPIR)"], ["calibration", "کالیبراسیون دوره‌ای"]];
+const TABS = [["master", "شناسنامهٔ تجهیزات"], ["dossier", "کتابچه نهایی کیفیت (Dossier)"], ["pm", "برنامهٔ PM"], ["spares", "قطعات یدکی (SPIR)"], ["calibration", "کالیبراسیون دوره‌ای"]];
 export default function HandoverPage() {
   const { projectId, role, call } = usePlatform();
   const { data, error, reload } = useProjectData((id) => `/api/handover?projectId=${id}`, []);
@@ -57,7 +58,7 @@ export default function HandoverPage() {
       <div className="ptabs no-print" role="tablist">
         {TABS.map(([k, t]) => <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}>{t}</button>)}
       </div>
-      {tab !== "master" ? <Maintenance key={tab} tab={tab} may={may} /> : <>
+      {tab === "dossier" ? <DossierPanel /> : tab !== "master" ? <Maintenance key={tab} tab={tab} may={may} /> : <>
       <div className="kpis">
         <Kpi v={`${ready}/${tags.length}`} l="آمادهٔ تحویل" tone={ready && ready === tags.length ? "ok" : ""} />
         <Kpi v={count("class")} l="بدون کلاس ISO 14224" tone={count("class") ? "warn" : ""} />
