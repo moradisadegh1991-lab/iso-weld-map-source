@@ -6,6 +6,9 @@ import TableKit from "../../components/ui/TableKit";
 import Fold from "../../components/ui/Fold";
 import { useRemove } from "../../lib/client/remove.mjs";
 import Tabs from "../../components/ui/Tabs";
+import PipingShellHeader from "../../components/piping/PipingShellHeader";
+import FlangeIntegrityPanel from "../../components/piping/FlangeIntegrityPanel";
+import NonMetallicQcPanel from "../../components/piping/NonMetallicQcPanel";
 import { usePrefs } from "../../lib/client/prefs.mjs";
 
 /**
@@ -52,6 +55,7 @@ export default function NdtJointsPage() {
         <h1>{t("ndtj.title")}</h1>
         <span className="sub">{t("ndtj.sub", { total: c.total, welded: c.welded, done: c.done, unknown: c.unknown })}</span>
       </div>
+      <PipingShellHeader active="qc" projectId={projectId} badges={{ qc: c.unknown }} />
       {msg && <p className={msg.ok ? "muted" : "err"}>{msg.text}</p>}
 
       {/* the same four counts as the line above, as summary cards */}
@@ -126,6 +130,16 @@ export default function NdtJointsPage() {
         )}
         {data.joints.filter((j) => j.id === open).map((j) => <JointActions key={j.id} j={j} data={data} post={post} may={may} />)}
         {may.eng && <Fold title={t("ndtj.newJoint")}><JointForm data={data} post={post} /></Fold>}
+      </div>
+
+      <div className="card" data-tab="flanges" data-tab-title={t("w4.wb.qcTabFlange")}>
+        <h2>{t("w4.wb.qcTabFlange")}</h2>
+        <FlangeIntegrityPanel />
+      </div>
+
+      <div className="card" data-tab="nonmetallic" data-tab-title={t("w4.wb.qcTabNonMet")}>
+        <h2>{t("w4.wb.qcTabNonMet")}</h2>
+        <NonMetallicQcPanel />
       </div>
       </Tabs>
     </div>

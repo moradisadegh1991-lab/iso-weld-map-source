@@ -9,6 +9,7 @@ import TableKit from "../../../components/ui/TableKit";
 import Tabs from "../../../components/ui/Tabs";
 import Fold from "../../../components/ui/Fold";
 import { WorkDateScope, WorkDateField, useWorkDate } from "../../../components/ui/WorkDate";
+import PipingShellHeader from "../../../components/piping/PipingShellHeader";
 import { usePrefs } from "../../../lib/client/prefs.mjs";
 
 /**
@@ -93,6 +94,7 @@ function PipingExecutionBody() {
         <h1>{t("pi.ex.title")}</h1>
         <span className="sub">{t("pi.ex.sub", { spools: data.board.length, supports: data.supports.length })}</span>
       </div>
+      <PipingShellHeader active="engineering" projectId={projectId} badges={{ engineering: data.board.length }} />
       <WorkDateField />
 
       <Tabs name="piping-execution">

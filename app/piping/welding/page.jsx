@@ -6,6 +6,7 @@ import TableKit from "../../../components/ui/TableKit";
 import Tabs from "../../../components/ui/Tabs";
 import Fold from "../../../components/ui/Fold";
 import WeldingGovernancePanel from "../../../components/piping/WeldingGovernancePanel";
+import PipingShellHeader from "../../../components/piping/PipingShellHeader";
 import { usePrefs } from "../../../lib/client/prefs.mjs";
 
 /**
@@ -29,6 +30,7 @@ export default function WeldingPage() {
   const [q, setQ] = useState("");
   const [term, setTerm] = useState("");
   const { data: wl, error: wlErr, reload: reloadWelds } = useProjectData((id) => `/api/welds?projectId=${id}&q=${encodeURIComponent(term)}`, [term]);
+  const { data: met } = useProjectData((id) => `/api/piping/metallurgy?projectId=${id}`, []);
   const [picked, setPicked] = useState([]);
   const [msg, setMsg] = useState(null);
   const [results, setResults] = useState(null);
@@ -37,6 +39,12 @@ export default function WeldingPage() {
 
   const welders = wd?.welders || [];
   const welds = wl?.welds || [];
+  const repairsByUid = (met?.repairs || []).reduce((acc, r) => {
+    const k = r.weld_uid;
+    if (!acc[k]) acc[k] = [];
+    acc[k].push(r);
+    return acc;
+  }, {});
 
   /** One request per weld; each one's own answer is shown, because one refused joint does not undo the others. */
   async function forEach(label, path, body) {
@@ -61,6 +69,7 @@ export default function WeldingPage() {
         <h1>{t("pi.wd.title")}</h1>
         <span className="sub">{t("pi.wd.sub", { welders: welders.length, welds: welds.length })}</span>
       </div>
+      <PipingShellHeader active="welding" projectId={projectId} badges={{ welding: welds.filter((w) => !w.is_accepted).length }} />
       {(wdErr || wlErr) && <p className="err" role="alert">{wdErr || wlErr}</p>}
       {msg && <p className="err">{msg}</p>}
 
@@ -78,20 +87,42 @@ export default function WeldingPage() {
                 <thead><tr>
                   <th><input type="checkbox" aria-label={t("gr.pickAll")} checked={picked.length === welds.length}
                              onChange={(e) => setPicked(e.target.checked ? welds.map((w) => w.weld_uid) : [])} /></th>
-                  <th>{t("pi.weld")}</th><th>{t("pi.wd.lineSpool")}</th><th>{t("pi.location")}</th><th>{t("hs.type")}</th><th>{t("pi.wd.welding")}</th><th>NDT</th></tr></thead>
-                <tbody>{welds.map((w) => (
+                  <th>{t("pi.weld")}</th><th>{t("pi.wd.lineSpool")}</th><th>{t("pi.location")}</th><th>{t("hs.type")}</th><th>{t("w4.wb.wdRootFill")}</th><th>{t("w4.wb.wdRepairMet")}</th><th>NDT</th></tr></thead>
+                <tbody>{welds.map((w) => {
+                  const reps = repairsByUid[w.weld_uid] || [];
+                  return (
                   <tr key={w.weld_uid}>
                     <td><input type="checkbox" aria-label={t("pi.wd.pick", { no: w.weld_no, line: w.line_no || "" })} checked={picked.includes(w.weld_uid)}
                                onChange={(e) => setPicked(e.target.checked ? [...picked, w.weld_uid] : picked.filter((x) => x !== w.weld_uid))} /></td>
-                    <td className="mono"><a className="cy" href={`/piping/joint?uid=${encodeURIComponent(w.weld_uid)}`}>{w.weld_no}</a></td>
+                    <td className="mono">
+                      <a className="cy" href={`/piping/joint?uid=${encodeURIComponent(w.weld_uid)}`}>{w.weld_no}</a>
+                      <div><a className="muted sm" href="/piping">{t("w4.wb.viewIn3d")}</a></div>
+                    </td>
                     <td className="mono sm">{w.line_no || "—"} / {w.spool_no || "—"}</td>
                     <td className="sm">{w.shop_field === "Shop" ? t("pi.shop") : t("pi.field")}</td>
                     <td className="mono sm">{w.weld_kind}{w.nps ? ` · ${w.nps}"` : ""}</td>
-                    <td className="sm">{w.is_welded ? <span className="pill ok">{w.stamp_no} · {date(w.welded_at)}</span> : <span className="muted">—</span>}</td>
+                    <td className="sm">{w.is_welded ? (
+                      <span className="pill ok mono">
+                        {w.root_stamp_no || w.stamp_no}{w.fill_cap_stamp_no ? ` / ${w.fill_cap_stamp_no}` : ""} · {date(w.welded_at)}
+                      </span>
+                    ) : <span className="muted">—</span>}</td>
+                    <td className="sm">
+                      <div className="row" style={{ gap: 4, flexWrap: "wrap" }}>
+                        {reps.map((r) => (
+                          <span key={r.id} className={`pill mono ${r.repair_suffix === "C1" ? "bad" : "warn"}`}>
+                            {r.repair_suffix}{r.clock_from_hr != null ? ` (${r.clock_from_hr}-${r.clock_to_hr}h)` : ""}
+                          </span>
+                        ))}
+                        {w.pwht_status && <span className={`pill mono ${w.pwht_status === "accepted" ? "ok" : "warn"}`}>PWHT</span>}
+                        {w.pmi_status && <span className={`pill mono ${w.pmi_status === "accepted" ? "ok" : "warn"}`}>PMI</span>}
+                        {reps.length === 0 && !w.pwht_status && !w.pmi_status && <span className="muted">—</span>}
+                      </div>
+                    </td>
                     <td className="sm">{w.is_accepted ? <span className="pill ok">{t("co.v.accepted")}</span>
                       : w.is_examined ? <span className="pill bad">{t("pi.wd.rejRepair")}</span>
                       : w.awaiting_ndt ? <span className="pill warn">{t("pi.wd.awaitNdt")}</span> : <span className="muted">—</span>}</td>
-                  </tr>))}</tbody>
+                  </tr>);
+                })}</tbody>
               </table>
             </TableKit>
           )}
