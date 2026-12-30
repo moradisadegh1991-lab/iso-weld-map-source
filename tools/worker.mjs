@@ -69,6 +69,36 @@ async function dispatchJob(db, job) {
     }));
   }
 
+  if (kind === "iso_ocr" && payload.mode === "hybrid_5tier") {
+    const { runHybridIsoCascade } = await import("../lib/piping/hybrid-orchestrator.mjs");
+    const { getAiRoutingProfile, recordAiExtractionAudit } = await import("../lib/db/repos/ai-routing.mjs");
+    return withProject(db, projectId, async () => {
+      const { profile } = await getAiRoutingProfile(db, { projectId });
+      const pdfBytes = payload.pdfBase64 ? Buffer.from(String(payload.pdfBase64), "base64") : null;
+      const out = await runHybridIsoCascade({
+        pcfText: payload.pcfText || null,
+        pdfBytes,
+        pageNumber: payload.pageNumber || 1,
+        rasterGraph: payload.rasterGraph || null,
+        profile,
+        onAuditEvent: (ev) =>
+          recordAiExtractionAudit(db, {
+            projectId,
+            contractId: contractId || null,
+            documentId: payload.documentId || null,
+            ...ev,
+            userId: job.created_by || null,
+          }),
+      });
+      return {
+        resolvedAtTier: out.resolvedAtTier,
+        hitlCount: out.hitlQueue?.length || 0,
+        verificationCode: out.attestation?.verificationCode || null,
+        auditCount: out.auditEvents?.length || 0,
+      };
+    }, { contractId: contractId || null });
+  }
+
   return { skipped: true, reason: `no handler wired for ${kind} in this worker` };
 }
 

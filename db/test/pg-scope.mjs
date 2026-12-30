@@ -198,5 +198,72 @@ test("14. report_recovery enforces RESTRICTIVE contract_isolation under app_rw (
   );
 });
 
+test("15. Wave 3 & 4 tables (migrations 167..172) enforce FORCE RLS, RESTRICTIVE contract_isolation & Append-Only under app_rw", async () => {
+  const wave34Tables = [
+    "project_piping_standards",
+    "document_ifc_checklist",
+    "weld_repair",
+    "consumable_batch_oven",
+    "material_offcut",
+    "flange_tool_calibration",
+    "flange_joint",
+    "flange_torque_record",
+    "test_blind_item",
+    "test_reinstatement_check",
+    "golden_weld_record",
+    "line_cleaning_preservation",
+    "nonmetallic_qualification",
+    "nonmetallic_joint_qc",
+    "ai_routing_profile",
+    "ai_extraction_audit",
+  ];
+  const { rows: rlsRows } = await db.query(
+    `SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity
+       FROM pg_class c
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'public' AND c.relname = ANY($1::text[])
+      ORDER BY c.relname`,
+    [wave34Tables],
+  );
+  equal(rlsRows.length, wave34Tables.length, "all 16 Wave 3-4 tables exist");
+  assert(
+    rlsRows.every((r) => r.relrowsecurity && r.relforcerowsecurity),
+    `every Wave 3-4 table must have ENABLE + FORCE RLS: ${JSON.stringify(rlsRows.filter((r) => !r.relrowsecurity || !r.relforcerowsecurity))}`,
+  );
+
+  // Verify cross-project & RESTRICTIVE contract_isolation + Append-Only immutability on ai_extraction_audit under app_rw
+  const { rows: [c1] } = await withProject(db, A, () => db.query(
+    `INSERT INTO contract (project_id, contract_no, title, kind, counterparty, currency) VALUES ($1,'PG-AI1','AI1','main','E','IRR') RETURNING id`, [A]));
+  const { rows: [c2] } = await withProject(db, A, () => db.query(
+    `INSERT INTO contract (project_id, contract_no, title, kind, counterparty, currency) VALUES ($1,'PG-AI2','AI2','subcontract','S','IRR') RETURNING id`, [A]));
+
+  await withProject(db, A, async () => {
+    await db.query(
+      `INSERT INTO ai_extraction_audit (project_id, contract_id, tier, provider, status)
+       VALUES ($1,$2,'T0','native_pcf','ok'), ($1,$3,'T3','avalai','ok')`,
+      [A, c1.id, c2.id],
+    );
+  });
+  await withProject(db, B, async () => {
+    equal((await db.query(`SELECT count(*)::int AS n FROM ai_extraction_audit`)).rows[0].n, 0, "Project B sees zero Project A AI audits");
+  });
+  const seenC1 = await withContract(db, A, c1.id, () => db.query(`SELECT tier FROM ai_extraction_audit ORDER BY tier`));
+  const seenC2 = await withContract(db, A, c2.id, () => db.query(`SELECT tier FROM ai_extraction_audit ORDER BY tier`));
+  equal(seenC1.rows.map((r) => r.tier), ["T0"], "Contract 1 sees only its own AI audit rows");
+  equal(seenC2.rows.map((r) => r.tier), ["T3"], "Contract 2 sees only its own AI audit rows");
+
+  // Append-Only immutability + REVOKE UPDATE/DELETE under app_rw
+  await throws(
+    () => withProject(db, A, () => db.query(`DELETE FROM ai_extraction_audit`)),
+    "permission denied",
+    "app_rw cannot DELETE from Append-Only ai_extraction_audit",
+  );
+  await throws(
+    () => withProject(db, A, () => db.query(`UPDATE ai_extraction_audit SET tier = 'T5'`)),
+    "permission denied",
+    "app_rw cannot UPDATE Append-Only ai_extraction_audit",
+  );
+});
+
 await run();
 await db.close();

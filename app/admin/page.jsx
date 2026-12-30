@@ -7,6 +7,7 @@ import { AREAS } from "../../lib/platform/areas.mjs";
 import ReportSetup, { UserDuties } from "../../components/workflow/ReportSetup";
 import TableKit from "../../components/ui/TableKit";
 import Fold from "../../components/ui/Fold";
+import HybridRoutingPanel from "../../components/piping/HybridRoutingPanel";
 
 /**
  * Users and access.
@@ -473,6 +474,7 @@ function Usage({ projectId, call }) {
         </TableKit>
       )}
     </div>
+    <HybridRoutingPanel projectId={projectId} />
   </>;
 }
 
