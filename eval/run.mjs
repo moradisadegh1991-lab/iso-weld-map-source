@@ -18,6 +18,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildModel } from "../lib/engine.js";
 import { weldListFromMarks } from "../lib/register/weld-marks.mjs";
+import { parsePcf } from "../lib/piping/pcf-parser.mjs";
 import { evaluateCase, aggregate } from "./lib/metrics.mjs";
 import { printResults, printSummary, compareToBaseline, printGate } from "./lib/report.mjs";
 
@@ -66,6 +67,22 @@ function modelFromMarks(def) {
   };
 }
 
+function modelFromPcf(def) {
+  const p = parsePcf(def.input.pcfText);
+  return {
+    register: p.welds.map((w) => ({
+      no: w.weldNo,
+      loc: w.shopField,
+      kind: w.weldKind,
+      nps: w.nps,
+      spool: w.spoolNo,
+      role: w.isSpoolSplit ? "Field" : "Shop",
+    })),
+    spoolIds: p.spools.map((s) => s.spoolNo),
+    checks: [],
+  };
+}
+
 async function main() {
   let cases = await loadCases();
   const only = value("only");
@@ -78,7 +95,11 @@ async function main() {
   const results = cases.map((def) => {
     let model;
     try {
-      model = def.input?.weldMarks ? modelFromMarks(def) : buildModel(def.input, def.options || {});
+      model = def.input?.pcfText
+        ? modelFromPcf(def)
+        : def.input?.weldMarks
+          ? modelFromMarks(def)
+          : buildModel(def.input, def.options || {});
     } catch (e) {
       model = { error: `threw: ${e.message}` };
     }
