@@ -3,8 +3,8 @@ export const dynamic = "force-dynamic";
 
 import { authenticate, errorResponse } from "../../../lib/server/session.mjs";
 import { withProject } from "../../../lib/db/scope.mjs";
-import { assertCan, ACTIONS } from "../../../lib/authz.mjs";
-import { compileSubsystemDossier, listDossiers } from "../../../lib/dossier/compiler.mjs";
+import { assertCan, can, ACTIONS } from "../../../lib/authz.mjs";
+import { compileSubsystemDossier, listDossiers, dossierReadiness, getDossierManifest } from "../../../lib/dossier/compiler.mjs";
 import { createDelegation, activeDelegationsForDelegate, revokeDelegation } from "../../../lib/security/attestation.mjs";
 import { enqueueJob } from "../../../lib/jobs/queue.mjs";
 
@@ -12,17 +12,42 @@ export async function GET(request) {
   try {
     const params = new URL(request.url).searchParams;
     const projectId = params.get("projectId");
+    const subsystemId = params.get("subsystemId");
+    const downloadId = params.get("download");
+    const readiness = params.get("readiness") === "1";
     if (!projectId) return Response.json({ error: "projectId is required" }, { status: 400 });
     const { db, user, membership } = await authenticate(request, { projectId });
     if (!membership) return Response.json({ error: "not found" }, { status: 404 });
     assertCan(membership, ACTIONS.VIEW_PROJECT);
 
+    if (downloadId) {
+      const manifest = await withProject(db, projectId, () => getDossierManifest(db, { projectId, dossierId: downloadId }));
+      return new Response(JSON.stringify(manifest, null, 2), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Content-Disposition": `attachment; filename="${manifest.filename}"`,
+        },
+      });
+    }
+
+    if (readiness && subsystemId) {
+      const check = await withProject(db, projectId, () => dossierReadiness(db, { projectId, subsystemId }));
+      return Response.json(check);
+    }
+
     const data = await withProject(db, projectId, async () => {
-      const [dossiers, activeDelegations] = await Promise.all([
+      const [dossiers, activeDelegations, { rows: subsystems }] = await Promise.all([
         listDossiers(db, { projectId }),
         activeDelegationsForDelegate(db, { projectId, delegateUserId: user.id }),
+        db.query(`SELECT id, code, name, target_mc_date FROM subsystem WHERE project_id = $1 ORDER BY handover_seq NULLS LAST, code`, [projectId]),
       ]);
-      return { dossiers, activeDelegations };
+      return {
+        dossiers,
+        activeDelegations,
+        subsystems,
+        permissions: { canCompile: can(membership, ACTIONS.MANAGE_HANDOVER) },
+      };
     });
     return Response.json(data);
   } catch (e) {
@@ -44,7 +69,7 @@ export async function POST(request) {
         if (body.async) {
           const job = await enqueueJob(db, {
             projectId,
-            kind: "dossier_compile",
+            kind: "dossier_pdfa",
             dedupeKey: `dossier:${body.subsystemId}:${body.revision || "0"}`,
             payload: { subsystemId: body.subsystemId, revision: body.revision || "0" },
             userId: user.id,

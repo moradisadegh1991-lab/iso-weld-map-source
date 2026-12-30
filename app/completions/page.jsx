@@ -6,6 +6,7 @@ import TableKit from "../../components/ui/TableKit";
 import Fold from "../../components/ui/Fold";
 import Tabs from "../../components/ui/Tabs";
 import FormNo from "../../components/ui/FormNo";
+import DossierPanel from "../../components/completions/DossierPanel";
 
 /**
  * Mechanical completion, subsystem by subsystem, and the pressure-test
@@ -133,6 +134,7 @@ export default function CompletionsPage() {
         )}
         {mayRecord && <Fold title="پکیج تست جدید"><PackForm data={data} post={post} /></Fold>}
       </div>
+      <DossierPanel />
       </Tabs>
     </div>
   );
