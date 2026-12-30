@@ -8,6 +8,7 @@ import Performance from "./Performance";
 import Tabs from "../../components/ui/Tabs";
 import PreservationPanel from "../../components/ops/PreservationPanel";
 import FlangeIntegrityPanel from "../../components/piping/FlangeIntegrityPanel";
+import TestPackGoldenPanel from "../../components/completions/TestPackGoldenPanel";
 import { useRemove } from "../../lib/client/remove.mjs";
 
 /**
@@ -94,6 +95,7 @@ export default function PrecomPage() {
       <Performance data={data} post={post} may={may} reload={reload} />
       <PreservationPanel onUpdated={reload} />
       <FlangeIntegrityPanel onUpdated={reload} />
+      <TestPackGoldenPanel onUpdated={reload} />
       </Tabs>
     </div>
   );
