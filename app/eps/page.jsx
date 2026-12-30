@@ -9,6 +9,7 @@ import WorkCalendar, { CalendarSelect } from "../../components/eps/WorkCalendar"
 import ActivityGrid, { useSplit } from "../../components/eps/ActivityGrid";
 import { RequestSelector } from "../../components/eps/RequestSelector";
 import ChangeRequestHistoryTable from "../../components/eps/ChangeRequestHistoryTable";
+import XerWizard from "../../components/eps/XerWizard";
 /**
  * The contract's EPS (owner's requirements 2026-10-22: «کادر بالای صفحه
  * بهینه‌تر و ارتفاع به حداقل… ساختار دقیقاً شبیه بخش ساختار درختی صفحهٔ
@@ -53,6 +54,7 @@ export default function EpsPage() {
   const [sel, setSel] = useState(null);
   const [adding, setAdding] = useState(false);
   const [imp, setImp] = useState(null);
+  const [xerOpen, setXerOpen] = useState(false);
   const [selectedRequest, setSelectedRequest] = useState(null);
   const [copiedPms, setCopiedPms] = useState(null);
   const [pasteOpen, setPasteOpen] = useState(false);
@@ -220,6 +222,7 @@ export default function EpsPage() {
         <button className="btn ghost sm" type="button" data-import-open disabled={!reqAllowsCreate && !reqAllowsEdit}
           onClick={() => setImp({ mode: data.pms.some((p) => p.active !== false && !p.partialWbs) ? "replace" : "new", pmsId: data.pms.find((p) => p.active !== false && !p.partialWbs)?.id || "", pmsCode: "", title: "", versionCode: "", fileKind: "mspdi", file: null })}>{t("ep.bd.importOpen")}</button>
       )}
+      <button className="btn ghost sm" type="button" data-xer-open onClick={() => setXerOpen((x) => !x)}>{t("xer.openBtn")}</button>
       <Link className="btn ghost sm" href="/eps/preview">{t("ep.req.pmsPreview")}</Link>
     </>
   );
@@ -242,6 +245,7 @@ export default function EpsPage() {
         />
       )}
       <WorkCalendar key={contractId} calendars={data.calendars || []} may={data.may.contractWide} post={post} />
+      {xerOpen && <XerWizard projectId={projectId} contractId={contractId} call={call} onImported={() => reload()} onClose={() => setXerOpen(false)} />}
       {imp && <ImportPlan data={data} imp={imp} setImp={setImp} projectId={projectId} contractId={contractId} call={call} done={(m, notes = []) => { setImp(null); setOk(m); setNotes(notes); reload(); }} fail={setMsg} />}
       {notes.length > 0 && <div className="card" data-import-notes><b>{t("ep.im.notes", { n: notes.length })}</b>
         <ul className="sm" style={{ maxHeight: 220, overflowY: "auto" }}>{notes.map((x, i) => <li key={i} dir="auto">{x}</li>)}</ul>
@@ -254,6 +258,7 @@ export default function EpsPage() {
             <RequestSelector projectId={projectId} contractId={contractId} formKey="pms" value={selectedRequest?.id || ""} onChange={setSelectedRequest} />
             {copiedPms && canCreateHere && <button className="btn" type="button" data-paste-pms onClick={() => setPasteOpen(true)}>{t("ep.cp.pastePms", { code: copiedPms.code })}</button>}
             {may && data.may.import !== false && <button className="btn ghost" type="button" data-import-open disabled={!reqAllowsCreate} onClick={() => setImp({ mode: "new", pmsId: "", pmsCode: "", title: "", versionCode: "", fileKind: "mspdi", file: null })}>{t("ep.bd.importOpen")}</button>}
+            <button className="btn ghost sm" type="button" data-xer-open onClick={() => setXerOpen((x) => !x)}>{t("xer.openBtn")}</button>
             <Link className="btn ghost sm" href="/eps/preview">{t("ep.req.pmsPreview")}</Link>
           </div>
         </div>
@@ -265,8 +270,8 @@ export default function EpsPage() {
         </div>
         {grip}</>}
       <div className="p6-detail" data-eps-detail>
-        {adding ? <PmsForm init={{ ...BLANK_PMS }} calendars={data.calendars} labels={data.labels} post={post} may={canCreateHere} close={() => setAdding(false)} />
-          : pickedPms ? <PmsForm key={`${pickedPms.id}|${pickedPms.title}|${pickedPms.budget_plan}`} p={pickedPms} calendars={data.calendars} labels={data.labels} post={post} may={canEditHere && !pickedPms.partialWbs} canRemove={canDeleteHere && !pickedPms.partialWbs} askRemove={askRemovePms} />
+        {adding ? <PmsForm projectId={projectId} init={{ ...BLANK_PMS }} calendars={data.calendars} labels={data.labels} post={post} may={canCreateHere} close={() => setAdding(false)} />
+          : pickedPms ? <PmsForm projectId={projectId} key={`${pickedPms.id}|${pickedPms.title}|${pickedPms.budget_plan}`} p={pickedPms} calendars={data.calendars} labels={data.labels} post={post} may={canEditHere && !pickedPms.partialWbs} canRemove={canDeleteHere && !pickedPms.partialWbs} askRemove={askRemovePms} />
           : pickedVer ? <VersionForm key={pickedVer.v.id} v={pickedVer.v} p={pickedVer.p} calendars={data.calendars} post={post} may={canEditHere && !pickedVer.p.partialWbs} canRemove={canDeleteHere && !pickedVer.p.partialWbs}
             askRemove={async () => { const a = await askRemove([{ kind: "version", item: pickedVer.v }]); if (a) await removeNow([{ kind: "version", item: pickedVer.v }], a.all); }} />
           : data.pms.length > 0 && <p className="empty-note">{t("ep.bd.pick")}</p>}
@@ -290,7 +295,7 @@ const field = (st, set, k, l, type = "text", extra = {}) => (
     <input id={`ep-${k}`} type={type} dir={type === "text" && k !== "title" && k !== "description" ? "ltr" : undefined} value={st[k] ?? ""} onChange={(e) => set({ ...st, [k]: e.target.value })} {...extra} /></div>);
 
 /** A PMS: new, or the one picked — its WBS opens from here. */
-function PmsForm({ p = null, init = null, labels, calendars = [], post, may = true, canRemove = may, close = null, askRemove = null }) {
+function PmsForm({ projectId = null, p = null, init = null, labels, calendars = [], post, may = true, canRemove = may, close = null, askRemove = null }) {
   const { t } = usePrefs();
   const { fmt } = useEpsFmt();
   const [pf, setPf] = useState(() => init || { id: p.id, code: p.code, title: p.title, pmsType: p.pms_type || "", description: p.description || "", registeredOn: p.registered_on || "",
@@ -301,7 +306,8 @@ function PmsForm({ p = null, init = null, labels, calendars = [], post, may = tr
     <form data-pms-form={pf.code || "new"} onSubmit={async (e) => { e.preventDefault(); if (!window.confirm(t(pf.id ? "gr.saveAsk" : "gr.addAsk"))) return;
       if (await post({ kind: "pms", ...pf, calendarId }, (r) => t("ep.bd.pmsSaved", { code: r.row.code })) && close) close(); }}>
       <h3 style={{ margin: "0 0 6px" }}>{pf.id ? t("ep.bd.pmsEdit", { code: pf.code }) : t("ep.bd.pmsNew")}
-        {p && <Link className="btn sm" style={{ marginInlineStart: 8 }} href={`/eps/wbs?pms=${p.id}`}>WBS</Link>}</h3>
+        {p && <Link className="btn sm" style={{ marginInlineStart: 8 }} href={`/eps/wbs?pms=${p.id}`}>WBS</Link>}
+        {p && projectId && <a className="btn ghost sm" style={{ marginInlineStart: 6 }} href={`/api/eps/xer?projectId=${projectId}&pmsId=${p.id}`} download>{t("xer.exportBtn")}</a>}</h3>
       <fieldset disabled={!may} style={{ border: 0, padding: 0, margin: 0 }}>
         <div className="grid2">
           {F("code", t("ep.bd.pmsCode"), "text", { required: true, placeholder: "PM01" })}{F("title", t("ep.bd.pmsTitle"), "text", { required: true })}

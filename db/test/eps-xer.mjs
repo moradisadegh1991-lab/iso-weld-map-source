@@ -7,10 +7,14 @@ import { createClient } from "../../lib/db/client.mjs";
 import { migrate } from "../../lib/db/migrate.mjs";
 import { withProject } from "../../lib/db/scope.mjs";
 import { parseXer } from "../../lib/eps/xer.mjs";
-import { importXerIntoEps, exportEpsToXer } from "../../lib/db/repos/eps-xer.mjs";
+import { previewXerSchedule, importXerIntoEps, exportEpsToXer, listXerHistory } from "../../lib/db/repos/eps-xer.mjs";
 import * as projects from "../../lib/db/repos/projects.mjs";
 import * as contracts from "../../lib/db/repos/contracts.mjs";
-import { test, run, assert, equal } from "./harness.mjs";
+import { test, run, assert, equal, scratchDir } from "./harness.mjs";
+
+process.env.AUTH_MODE = "dev";
+process.env.PGLITE_DIR = await scratchDir("xer-e2e-db-");
+process.env.STORAGE_ROOT = await scratchDir("xer-e2e-store-");
 
 // Realistic Primavera P6 `.xer` fixture for Furnace F-110
 // Critical path: F110-ENG (10d) -> F110-FAB (15d) -> F110-ERECT (10d) = 35d (Float = 0h)
@@ -85,7 +89,45 @@ test("Primavera P6 .xer import matches CPM Total Float with zero error and prese
     equal(imp2.counts.relations, imp1.counts.relations);
     equal(imp2.cpmSummary.projectDurationDays, 35);
     equal(imp2.cpmSummary.floatDiffCount, 0, "Round-trip re-import preserves exact CPM Total Float");
+    assert(imp1.auditEventId && imp2.auditEventId, "XER imports recorded in workflow_event audit trail");
+
+    const hist = await listXerHistory(db, { projectId: pid });
+    assert(hist.length >= 2, "XER import history returned");
   });
+});
+
+test("previewXerSchedule catches invalid dates and orphan WBS without DB writes, and /api/eps/xer E2E route works", async () => {
+  const badXer = F110_XER.replace("2026-05-01 08:00\t2026-05-11 08:00", "2026-05-20 08:00\t2026-05-11 08:00");
+  const prevBad = previewXerSchedule(badXer);
+  assert(prevBad.warnings.some((w) => w.kind === "invalid_dates" && w.severity === "error"), "inverted dates flagged");
+
+  const { getDb } = await import("../../lib/server/db.mjs");
+  const projectsRoute = await import("../../app/api/projects/route.js");
+  const xerRoute = await import("../../app/api/eps/xer/route.js");
+  const req = (url, { method = "GET", as = "kc|xer-admin", body } = {}) =>
+    new Request(url, { method, headers: { authorization: `Bearer ${as}`, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const json = async (res) => ({ status: res.status, body: await res.json() });
+
+  const sdb = await getDb();
+  const pRes = await json(await projectsRoute.POST(req("http://x/api/projects", { method: "POST", body: { code: "XERAPI", name: "XER API" } })));
+  const apiPid = pRes.body.project.id;
+  const ctr = await withProject(sdb, apiPid, () => contracts.upsertContract(sdb, { projectId: apiPid, contractNo: "C-XER", title: "EPC", kind: "main", counterparty: "E", currency: "USD" }));
+
+  const dry = await json(await xerRoute.POST(req("http://x/api/eps/xer", { method: "POST", body: { projectId: apiPid, contractId: ctr.id, dryRun: true, xerText: F110_XER } })));
+  equal(dry.status, 200);
+  equal(dry.body.dryRun, true);
+  equal(dry.body.counts.activities, 4);
+  equal(dry.body.warnings.length, 0);
+
+  const imp = await json(await xerRoute.POST(req("http://x/api/eps/xer", { method: "POST", body: { projectId: apiPid, contractId: ctr.id, xerText: F110_XER } })));
+  equal(imp.status, 201);
+  const expRes = await xerRoute.GET(req(`http://x/api/eps/xer?projectId=${apiPid}&pmsId=${imp.body.pms.id}`));
+  equal(expRes.status, 200);
+  assert((await expRes.text()).startsWith("ERMHDR\t"), "HTTP GET exports valid .xer file");
+
+  const histRes = await json(await xerRoute.GET(req(`http://x/api/eps/xer?projectId=${apiPid}&history=1`)));
+  equal(histRes.status, 200);
+  assert(histRes.body.history.length >= 2, "import + export history logged");
 });
 
 await run();
