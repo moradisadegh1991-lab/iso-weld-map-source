@@ -1,0 +1,24 @@
+{
+  "id": "R-socket-weld-gap",
+  "kind": "rule",
+  "title": "ASME B31.3 §328.5.2 flags missing 1.5mm withdrawal gap on Socket Weld (SW) joint",
+  "options": {
+    "strictBom": false,
+    "checkGeometry": {
+      "jointKind": "SW",
+      "socketGaps": { "W1": 0.4, "W2": 1.5, "W3": 1.5, "W4": 1.5 }
+    }
+  },
+  "input": {
+    "meta": { "drawingNo": "RULE-SW-GAP", "nps": 2, "schedule": "80", "pupLength": 0 },
+    "nodes": [
+      { "id": "N1", "type": "tie-in", "ref": "TP-A", "E": 0, "N": 0, "EL": 0 },
+      { "id": "N2", "type": "elbow90", "E": 1000, "N": 0, "EL": 0 },
+      { "id": "N3", "type": "tie-in", "ref": "TP-B", "E": 1000, "N": 1000, "EL": 0 }
+    ]
+  },
+  "expect": {
+    "weldCount": 4,
+    "warningLabels": ["گپ جوش ساکت (§328.5.2)"]
+  }
+}

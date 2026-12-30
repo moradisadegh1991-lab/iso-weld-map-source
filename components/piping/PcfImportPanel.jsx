@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { usePlatform } from "../../lib/client/platform.mjs";
 import { usePrefs } from "../../lib/client/prefs.mjs";
 import TableKit from "../ui/TableKit";
+import IfcGateAndStandardsPanel from "./IfcGateAndStandardsPanel";
 
 /**
  * Native PCF / IDF Isometric Importer (PR-2.2).
@@ -154,6 +155,25 @@ export default function PcfImportPanel({ projectId: propProjectId = null, onComm
 
       {previews.length > 0 && (
         <div style={{ display: "flex", flexDirection: "column", gap: 10, marginBottom: 14 }}>
+          {previews.some((p) => (p.diff?.preservedWelds?.length || 0) > 0) && (
+            <p className="pill ok" style={{ alignSelf: "flex-start" }}>
+              {t("w3.geom.preserved", { n: num(previews.reduce((a, p) => a + (p.diff?.preservedWelds?.length || 0), 0)) })}
+            </p>
+          )}
+          {previews.some((p) => (p.geometryChecks?.findings?.length || 0) > 0) ? (
+            <div className="card" style={{ borderColor: "var(--warn)" }}>
+              <b>{t("w3.geom.issues", { n: num(previews.reduce((a, p) => a + (p.geometryChecks?.findings?.length || 0), 0)) })}</b>
+              <ul className="sm" style={{ margin: "6px 0 0", paddingInlineStart: 18 }}>
+                {previews.flatMap((p) => (p.geometryChecks?.findings || []).map((f, i) => (
+                  <li key={`${p.docNo}-g-${i}`}>
+                    <span className="mono">{p.docNo} · {f.clause}</span> — {f.message}
+                  </li>
+                )))}
+              </ul>
+            </div>
+          ) : (
+            <p className="pill ok" style={{ alignSelf: "flex-start" }}>{t("w3.geom.clean")}</p>
+          )}
           {totalAlarms > 0 ? (
             <div className="card" style={{ borderColor: "var(--bad)" }}>
               <b style={{ color: "var(--bad)" }}>{t("nat.pcf.reworkAlarm", { n: num(totalAlarms) })}</b>
@@ -236,6 +256,7 @@ export default function PcfImportPanel({ projectId: propProjectId = null, onComm
           </TableKit>
         )}
       </div>
+      <IfcGateAndStandardsPanel projectId={projectId} />
     </div>
   );
 }

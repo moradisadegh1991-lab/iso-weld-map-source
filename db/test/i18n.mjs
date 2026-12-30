@@ -31,6 +31,7 @@ import ei from "../../lib/i18n/sections/ei.mjs";
 import piping from "../../lib/i18n/sections/piping.mjs";
 import intelligence from "../../lib/i18n/sections/intelligence.mjs";
 import wave2 from "../../lib/i18n/sections/wave2.mjs";
+import wave3 from "../../lib/i18n/sections/wave3.mjs";
 import { translate, dirOf, num, dateIn, keys as keysOf } from "../../lib/i18n/index.mjs";
 import { LABELS, label } from "../../lib/i18n/labels.mjs";
 import { INSPECTABLE, EQUIPMENT_KINDS as TAG_KINDS } from "../../lib/platform/precedence.mjs";
@@ -97,7 +98,7 @@ test("the three dictionaries hold the same keys, none empty", () => {
     equal(K.filter((k) => !String(d[k]).trim()), [], `${name}: empty strings`);
   }
   assert(F.length > 150, `${F.length} keys`);
-  const sections = [quality, contracts, reports, grid, eps, supply, hseSection, mechanical, ei, piping, intelligence, wave2];
+  const sections = [quality, contracts, reports, grid, eps, supply, hseSection, mechanical, ei, piping, intelligence, wave2, wave3];
   const seen = new Set(Object.keys(base));
   const twice = [];
   for (const x of sections) for (const k of Object.keys(x.fa)) { if (seen.has(k)) twice.push(k); seen.add(k); }

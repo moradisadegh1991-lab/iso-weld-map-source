@@ -1,0 +1,30 @@
+{
+  "id": "R-min-weld-spacing-ips240",
+  "kind": "rule",
+  "title": "IPS-C-PI-240 flags pup piece shorter than max(5t, 100mm) on Duplex / P91 alloy pipe",
+  "options": {
+    "strictBom": false,
+    "checkGeometry": {
+      "wallThicknessMm": 12,
+      "materialGroup": "DUPLEX",
+      "branchClearances": [{ "branchId": "BR-1", "distanceMm": 65 }],
+      "seamRotations": [{ "weldNo": "W1", "offsetMm": 40, "rotationDeg": 15 }]
+    }
+  },
+  "input": {
+    "meta": { "drawingNo": "RULE-IPS240-SPACING", "nps": 6, "schedule": "40" },
+    "nodes": [
+      { "id": "N1", "type": "open", "E": 0, "N": 0, "EL": 0 },
+      { "id": "N2", "type": "elbow90", "E": 500, "N": 0, "EL": 0 },
+      { "id": "N3", "type": "elbow90", "E": 500, "N": 500, "EL": 0 },
+      { "id": "N4", "type": "open", "E": 1500, "N": 500, "EL": 0 }
+    ]
+  },
+  "expect": {
+    "warningLabels": [
+      "حداقل فاصله سرجوش (IPS-C-PI-240)",
+      "فاصله انشعاب تا جوش محیطی",
+      "چرخش درز طولی لوله"
+    ]
+  }
+}
