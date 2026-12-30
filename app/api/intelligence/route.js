@@ -3,10 +3,14 @@ export const dynamic = "force-dynamic";
 
 import { authenticate, errorResponse } from "../../../lib/server/session.mjs";
 import { withProject } from "../../../lib/db/scope.mjs";
-import { assertCan, ACTIONS } from "../../../lib/authz.mjs";
+import { assertCan, can, ACTIONS } from "../../../lib/authz.mjs";
 import { recomputeProjectDag } from "../../../lib/intelligence/dag-builder.mjs";
 import { runBlastRadius } from "../../../lib/intelligence/blast-radius.mjs";
 import { findMaterialSwapCandidates, executeMaterialSwap } from "../../../lib/intelligence/material-swap.mjs";
+import { computeSilentDelays } from "../../../lib/intelligence/silent-delays.mjs";
+
+const canExecuteSwap = (m) => can(m, ACTIONS.MANAGE_PROCUREMENT) || can(m, ACTIONS.MANAGE_CONTROLS);
+const canMutateDag = (m) => can(m, ACTIONS.MANAGE_CONTROLS) || can(m, ACTIONS.APPROVE_REGISTER);
 
 export async function GET(request) {
   try {
@@ -19,25 +23,69 @@ export async function GET(request) {
     assertCan(membership, ACTIONS.VIEW_PROJECT);
 
     return await withProject(db, projectId, async () => {
-      const { rows: nodes } = await db.query(
-        `SELECT * FROM dep_node
-          WHERE project_id = $1
-            AND ($2::uuid IS NULL OR contract_id IS NULL OR contract_id = $2)
-          ORDER BY is_critical DESC, total_float_days ASC NULLS LAST, label ASC
-          LIMIT 250`,
-        [projectId, contractId],
-      );
-      const { rows: recentRuns } = await db.query(
-        `SELECT br.*, dn.label AS trigger_label, dn.node_type AS trigger_type
-           FROM blast_radius_run br
-           JOIN dep_node dn ON dn.id = br.trigger_node
-          WHERE br.project_id = $1
-          ORDER BY br.created_at DESC
-          LIMIT 25`,
-        [projectId],
-      );
+      const [nodesRes, edgesRes, runsRes, itemsRes, spoolsRes, silentDelays] = await Promise.all([
+        db.query(
+          `SELECT * FROM dep_node
+            WHERE project_id = $1
+              AND ($2::uuid IS NULL OR contract_id IS NULL OR contract_id = $2)
+            ORDER BY is_critical DESC, total_float_days ASC NULLS LAST, label ASC
+            LIMIT 250`,
+          [projectId, contractId],
+        ),
+        db.query(
+          `SELECT id, from_node, to_node, edge_type, lag_days, source_ref
+             FROM dep_edge
+            WHERE project_id = $1
+            LIMIT 600`,
+          [projectId],
+        ),
+        db.query(
+          `SELECT br.*, dn.label AS trigger_label, dn.node_type AS trigger_type
+             FROM blast_radius_run br
+             JOIN dep_node dn ON dn.id = br.trigger_node
+            WHERE br.project_id = $1
+            ORDER BY br.created_at DESC
+            LIMIT 25`,
+          [projectId],
+        ),
+        db.query(
+          `SELECT id, code, description, uom, mesc_code
+             FROM material_item
+            WHERE project_id = $1
+            ORDER BY code ASC
+            LIMIT 200`,
+          [projectId],
+        ),
+        db.query(
+          `SELECT s.id, s.spool_no, l.line_no, sub.code AS subsystem_code
+             FROM spool s
+             LEFT JOIN line l ON l.id = s.line_id
+             LEFT JOIN subsystem sub ON sub.id = l.subsystem_id
+            WHERE s.project_id = $1
+            ORDER BY s.spool_no ASC
+            LIMIT 200`,
+          [projectId],
+        ),
+        computeSilentDelays(db, { projectId, contractId }),
+      ]);
+
+      const nodes = nodesRes.rows;
       const criticalCount = nodes.filter((n) => n.is_critical).length;
-      return Response.json({ nodes, criticalCount, recentRuns });
+      return Response.json({
+        nodes,
+        edges: edgesRes.rows,
+        criticalCount,
+        recentRuns: runsRes.rows,
+        silentDelays,
+        swapCatalog: {
+          items: itemsRes.rows,
+          spools: spoolsRes.rows,
+        },
+        permissions: {
+          canSwap: canExecuteSwap(membership),
+          canRunOfficial: canMutateDag(membership),
+        },
+      });
     }, { contractId });
   } catch (e) {
     return errorResponse(e);
@@ -52,8 +100,12 @@ export async function POST(request) {
     const { db, user, membership } = await authenticate(request, { projectId });
     if (!membership) return Response.json({ error: "not found" }, { status: 404 });
     assertCan(membership, ACTIONS.VIEW_PROJECT);
-    if (membership.role === "viewer" && kind !== "what-if" && kind !== "material-swap-candidates") {
-      return Response.json({ error: "forbidden" }, { status: 403 });
+
+    if (kind === "execute-material-swap" && !canExecuteSwap(membership)) {
+      return Response.json({ error: "forbidden: requires procurement or controls authority", code: "FORBIDDEN" }, { status: 403 });
+    }
+    if ((kind === "recompute-dag" || kind === "blast-radius") && !canMutateDag(membership)) {
+      return Response.json({ error: "forbidden: requires controls or engineering authority", code: "FORBIDDEN" }, { status: 403 });
     }
 
     return await withProject(db, projectId, async () => {
