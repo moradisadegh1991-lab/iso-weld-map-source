@@ -41,6 +41,8 @@ import { isPdf, openPdf, renderPage } from "../../lib/client/pdf.mjs";
 import PdfSheetPicker from "../../components/PdfSheetPicker";
 import PcfImportPanel from "../../components/piping/PcfImportPanel";
 import Iso3DViewer from "../../components/piping/Iso3DViewer";
+import PipingShellHeader from "../../components/piping/PipingShellHeader";
+import { usePrefs } from "../../lib/client/prefs.mjs";
 import { base64FromBuffer } from "../../lib/client/base64.mjs";
 import { DISCLAIMER_FA } from "../../lib/disclaimer.mjs";
 
@@ -82,6 +84,8 @@ export default function Page() {
   const [showDims, setShowDims] = useState(false);
   const [view, setView] = useState("iso");
   const [dim, setDim] = useState(SHEET_MARKUP ? "2d" : null);
+  const [visualMode, setVisualMode] = useState("split"); // "split" | "2d" | "3d"
+  const { t } = usePrefs();
   const [strictBom, setStrictBom] = useState(true);
   // What the rules said about a register read from the printed joint numbers.
   const [marksInfo, setMarksInfo] = useState(null);
@@ -649,6 +653,7 @@ export default function Page() {
           <span className="chip mono cy">{data.meta.pipingClass} · {data.meta.nps}&quot; · {data.meta.schedule}</span>
         )}
       </div>
+      <PipingShellHeader active="intake" projectId={session.projectId} />
       {/* The stage is derived from what is actually true right now rather
           than tracked separately, so it cannot drift out of step with the
           screen: a saved-and-approved run is approved, a saved one is under
@@ -696,19 +701,38 @@ export default function Page() {
             {reader === "pcf" && <span className="muted sm">فایل‌های استاندارد Alias/ISOGEN (.pcf / .idf) به‌صورت قطعی با مقایسه رویژن و هشدار دوباره‌کاری (Rework Alarm) خوانده می‌شوند.</span>}
           </div>
 
+          <div className="row" data-cascade-rail style={{ gap: 6, flexWrap: "wrap", alignItems: "center", marginBottom: 8 }}>
+            <span className={`pill mono ${reader === "pcf" ? "ok" : ""}`}>T0 PCF/IDF</span>
+            <span className="muted sm">→</span>
+            <span className={`pill mono ${reader === "local" ? "ok" : ""}`}>T1 Vector PDF</span>
+            <span className="muted sm">→</span>
+            <span className={`pill mono ${reader === "local" ? "ok" : ""}`}>T2 RapidOCR/LSD</span>
+            <span className="muted sm">→</span>
+            <span className="pill ok mono">IRLS Gate</span>
+            <span className="muted sm">→</span>
+            <span className={`pill mono ${reader === "model" ? "warn" : ""}`}>T3/T4 Redacted ROI</span>
+          </div>
+
           {reader === "pcf" ? (
             <PcfImportPanel projectId={session.projectId} />
           ) : (
           <div className={"drop" + (dim ? "" : " locked")}
             onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => { e.preventDefault(); if (dim) onFile(e.dataTransfer.files?.[0]); }}
+            onDrop={(e) => {
+              e.preventDefault();
+              const f = e.dataTransfer.files?.[0];
+              if (f && /\.(pcf|idf)$/i.test(f.name)) { setReader("pcf"); return; }
+              if (dim) onFile(f);
+            }}
             onClick={() => dim && !busy && fileRef.current?.click()}>
-            <div className="big">{busy || (dim ? "نقشه ایزومتریک را اینجا رها کنید (PDF یا تصویر)" : "اول نما را انتخاب کنید")}</div>
-            <div className="muted">
-              PDF · JPG · PNG — PDF برداری بهترین ورودی است و در ۳۰۰ DPI رندر می‌شود. PDF برای OCR به سرور فرستاده می‌شود؛ برای مدل API ابتدا لوگو را روی پیش‌نمایش مشخص کنید
-            </div>
-            <input ref={fileRef} type="file" accept="application/pdf,image/png,image/jpeg,image/webp" hidden
-              onChange={(e) => onFile(e.target.files?.[0])} />
+            <div className="big">{busy || (dim ? t("w4.wb.dropTitle") : "اول نما را انتخاب کنید")}</div>
+            <div className="muted">{t("w4.wb.dropHint")}</div>
+            <input ref={fileRef} type="file" accept=".pcf,.idf,application/pdf,image/png,image/jpeg,image/webp" hidden
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f && /\.(pcf|idf)$/i.test(f.name)) { setReader("pcf"); return; }
+                onFile(f);
+              }} />
           </div>
           )}
 
@@ -1035,6 +1059,19 @@ export default function Page() {
             </div>
           ) : SHEET_MARKUP ? (
             <div className="canvas" data-sheet-stage style={{ overflow: "auto", padding: 12 }}>
+              <div className="row no-print" data-visual-mode-bar style={{ gap: 6, marginBottom: 10, flexWrap: "wrap", alignItems: "center" }}>
+                <button type="button" className={`btn sm ${visualMode === "2d" ? "" : "ghost"}`} onClick={() => setVisualMode("2d")}>
+                  {t("w4.wb.view2d")}
+                </button>
+                <button type="button" className={`btn sm ${visualMode === "3d" ? "" : "ghost"}`} onClick={() => setVisualMode("3d")}>
+                  {t("w4.wb.view3d")}
+                </button>
+                <button type="button" className={`btn sm ${visualMode === "split" ? "" : "ghost"}`} onClick={() => setVisualMode("split")}>
+                  {t("w4.wb.viewSplit")}
+                </button>
+              </div>
+              <div style={{ display: "grid", gap: 12, gridTemplateColumns: visualMode === "split" ? "repeat(auto-fit, minmax(380px, 1fr))" : "1fr" }}>
+              {visualMode !== "3d" && (
               <SheetMarkup protect={protect} src={openRun ? runSheet?.src : preview}
                 items={data.sheetMarkup?.items || []}
                 selectedId={markSel} onSelect={setMarkSel} attachId={attachId} onAttach={setAttachId}
@@ -1056,7 +1093,11 @@ export default function Page() {
                   setData(next);
                   setEditing(JSON.stringify(next, null, 2));
                 }} />
-              <Iso3DViewer model={model} projectId={session.projectId} selected={selected} onSelect={setSelected} height={420} />
+              )}
+              {visualMode !== "2d" && (
+                <Iso3DViewer model={model} projectId={session.projectId} selected={selected} onSelect={setSelected} height={visualMode === "3d" ? 540 : 420} />
+              )}
+              </div>
             </div>
           ) : (
             <div className="canvas">
