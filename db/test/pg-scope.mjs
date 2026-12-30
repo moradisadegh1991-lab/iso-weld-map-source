@@ -216,6 +216,7 @@ test("15. Wave 3 & 4 tables (migrations 167..172) enforce FORCE RLS, RESTRICTIVE
     "nonmetallic_joint_qc",
     "ai_routing_profile",
     "ai_extraction_audit",
+    "project_ai_settings_audit",
   ];
   const { rows: rlsRows } = await db.query(
     `SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity

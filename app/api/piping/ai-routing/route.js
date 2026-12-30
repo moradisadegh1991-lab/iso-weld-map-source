@@ -9,8 +9,11 @@ import {
   upsertAiRoutingProfile,
   getAiEfficiencyReport,
   recordAiExtractionAudit,
+  resolveRuntimeAiRouterConfig,
+  recordProjectBreakerState,
 } from "../../../../lib/db/repos/ai-routing.mjs";
 import { runHybridIsoCascade } from "../../../../lib/piping/hybrid-orchestrator.mjs";
+import { createIranDualRouter } from "../../../../lib/llm/iran-router.mjs";
 import { enqueueJob } from "../../../../lib/jobs/queue.mjs";
 
 /**
@@ -92,14 +95,16 @@ export async function POST(request) {
     if (action === "run_cascade") {
       assertCan(membership, ACTIONS.RUN_EXTRACTION);
       const res = await withProject(db, projectId, async () => {
-        const { profile } = await getAiRoutingProfile(db, { projectId });
+        const { profile, runtime } = await resolveRuntimeAiRouterConfig(db, { projectId });
+        const router = createIranDualRouter(runtime);
         const pdfBytes = body.pdfBase64 ? Buffer.from(String(body.pdfBase64), "base64") : null;
-        return runHybridIsoCascade({
+        const out = await runHybridIsoCascade({
           pcfText: body.pcfText || null,
           pdfBytes,
           pageNumber: body.pageNumber || 1,
           rasterGraph: body.rasterGraph || null,
           profile,
+          router,
           onAuditEvent: (ev) =>
             recordAiExtractionAudit(db, {
               projectId,
@@ -120,6 +125,8 @@ export async function POST(request) {
               userId: user.id,
             }),
         });
+        recordProjectBreakerState(projectId, router.getState());
+        return out;
       }, { contractId });
       return Response.json(res);
     }

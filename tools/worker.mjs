@@ -71,9 +71,11 @@ async function dispatchJob(db, job) {
 
   if (kind === "iso_ocr" && payload.mode === "hybrid_5tier") {
     const { runHybridIsoCascade } = await import("../lib/piping/hybrid-orchestrator.mjs");
-    const { getAiRoutingProfile, recordAiExtractionAudit } = await import("../lib/db/repos/ai-routing.mjs");
+    const { resolveRuntimeAiRouterConfig, recordAiExtractionAudit, recordProjectBreakerState } = await import("../lib/db/repos/ai-routing.mjs");
+    const { createIranDualRouter } = await import("../lib/llm/iran-router.mjs");
     return withProject(db, projectId, async () => {
-      const { profile } = await getAiRoutingProfile(db, { projectId });
+      const { profile, runtime } = await resolveRuntimeAiRouterConfig(db, { projectId });
+      const router = createIranDualRouter(runtime);
       const pdfBytes = payload.pdfBase64 ? Buffer.from(String(payload.pdfBase64), "base64") : null;
       const out = await runHybridIsoCascade({
         pcfText: payload.pcfText || null,
@@ -81,6 +83,7 @@ async function dispatchJob(db, job) {
         pageNumber: payload.pageNumber || 1,
         rasterGraph: payload.rasterGraph || null,
         profile,
+        router,
         onAuditEvent: (ev) =>
           recordAiExtractionAudit(db, {
             projectId,
@@ -90,6 +93,7 @@ async function dispatchJob(db, job) {
             userId: job.created_by || null,
           }),
       });
+      recordProjectBreakerState(projectId, router.getState());
       return {
         resolvedAtTier: out.resolvedAtTier,
         hitlCount: out.hitlQueue?.length || 0,
