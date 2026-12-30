@@ -39,10 +39,46 @@ export default function TestPackGoldenPanel({ onUpdated = null }) {
   const packs = data?.testPackages || [];
   const subs = data?.subsystems || [];
 
+  async function exportPack(format) {
+    if (!projectId) return;
+    setMsg(null);
+    try {
+      const sampleModel = {
+        lineNo: packs[0]?.pack_no || "TP-001",
+        pipingSpec: "A1A",
+        nodes: [{ id: "N0", E: 0, N: 0, EL: 3000 }, { id: "N1", E: 3000, N: 0, EL: 3000 }],
+        edges: [{ id: "SEG-1", from: "N0", to: "N1", spoolNo: `${packs[0]?.pack_no || "TP-001"}-SP01`, nps: 6 }],
+      };
+      const res = await fetch("/api/piping/export", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ projectId, format, model: sampleModel, lineNo: sampleModel.lineNo, subsystemCode: subs[0]?.code || "SYS-01" }),
+      });
+      if (!res.ok) throw new Error(`Export failed (${res.status})`);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${sampleModel.lineNo}.${format === "ifc43" ? "ifc" : format}`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e) { setMsg(e.message); }
+  }
+
   return (
     <div className="card">
-      <h2>{t("w3.gw.title")}</h2>
-      <p className="sm muted">{t("w3.gw.sub")}</p>
+      <div className="row" style={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+        <div>
+          <h2 style={{ margin: 0 }}>{t("w3.gw.title")}</h2>
+          <p className="sm muted" style={{ margin: "2px 0 0" }}>{t("w3.gw.sub")}</p>
+        </div>
+        <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+          <button type="button" className="btn ghost sm" onClick={() => exportPack("pcf")}>{t("w4.v3d.exportPcf")}</button>
+          <button type="button" className="btn ghost sm" onClick={() => exportPack("glb")}>{t("w4.v3d.exportGlb")}</button>
+          <button type="button" className="btn ghost sm" onClick={() => exportPack("ifc43")}>{t("w4.v3d.exportIfc")}</button>
+        </div>
+      </div>
       {(error || msg) && <p className="err" role="alert">{error || msg}</p>}
       {ok && <p className="okmsg" role="status">{ok}</p>}
 
