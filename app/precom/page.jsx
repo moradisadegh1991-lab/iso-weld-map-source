@@ -6,6 +6,7 @@ import TableKit from "../../components/ui/TableKit";
 import Fold from "../../components/ui/Fold";
 import Performance from "./Performance";
 import Tabs from "../../components/ui/Tabs";
+import PreservationPanel from "../../components/ops/PreservationPanel";
 import { useRemove } from "../../lib/client/remove.mjs";
 
 /**
@@ -90,6 +91,7 @@ export default function PrecomPage() {
 
       <Templates data={data} post={post} may={may} reload={reload} />
       <Performance data={data} post={post} may={may} reload={reload} />
+      <PreservationPanel onUpdated={reload} />
       </Tabs>
     </div>
   );

@@ -5,6 +5,7 @@ import { can, ACTIONS } from "../../lib/authz.mjs";
 import TableKit from "../../components/ui/TableKit";
 import Fold from "../../components/ui/Fold";
 import SafeWork, { Dates, EQ_FA, eqStateText } from "./SafeWork";
+import LotoPanel from "../../components/ops/LotoPanel";
 import Tabs from "../../components/ui/Tabs";
 import FormNo from "../../components/ui/FormNo";
 import { usePrefs } from "../../lib/client/prefs.mjs";
@@ -104,6 +105,7 @@ export default function HsePage() {
       </div>
 
       <SafeWork data={data} post={post} reload={reload} mayRecord={mayRecord} mayIssue={mayIssue} mayAdmin={mayAdmin} />
+      <LotoPanel onUpdated={reload} />
 
       <div className="card" data-badge={s.unclassified} data-tone="warn">
         <h2>{t("hs.incidents")}</h2>

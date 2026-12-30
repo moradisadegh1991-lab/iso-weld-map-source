@@ -6,6 +6,7 @@ import TableKit from "../../components/ui/TableKit";
 import Fold from "../../components/ui/Fold";
 import Tender from "./Tender";
 import Vendors from "./Vendors";
+import PoMilestonesPanel from "../../components/ops/PoMilestonesPanel";
 import FormNo from "../../components/ui/FormNo";
 import { usePrefs } from "../../lib/client/prefs.mjs";
 
@@ -20,7 +21,7 @@ import { usePrefs } from "../../lib/client/prefs.mjs";
 // a vendor document's state: its tone; its words are pu.doc.<state>
 const DOC_STATE = { pending: "", overdue: "bad", under_review: "warn", resubmit: "warn", resubmit_overdue: "bad", accepted: "ok" };
 
-const TABS = ["orders", "tender", "vendors", "vdt"];
+const TABS = ["orders", "milestones", "tender", "vendors", "vdt"];
 
 export default function ProcurementPage() {
   const [tab, setTab] = useState("orders");
@@ -32,6 +33,7 @@ export default function ProcurementPage() {
   );
   const goVendors = () => setTab("vendors");
   return tab === "orders" ? <Orders bar={bar} goVendors={goVendors} />
+    : tab === "milestones" ? <PoMilestonesPanel bar={bar} />
     : tab === "vendors" ? <Vendors bar={bar} />
     : <Tender key={tab} tab={tab} bar={bar} goVendors={goVendors} />;
 }

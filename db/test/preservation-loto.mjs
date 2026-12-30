@@ -13,7 +13,11 @@ import * as proc from "../../lib/db/repos/procurement.mjs";
 import * as comp from "../../lib/db/repos/completions.mjs";
 import * as hse from "../../lib/db/repos/hse.mjs";
 import * as pres from "../../lib/db/repos/preservation-loto.mjs";
-import { test, run, equal, throws } from "./harness.mjs";
+import { test, run, assert, equal, throws, scratchDir } from "./harness.mjs";
+
+process.env.AUTH_MODE = "dev";
+process.env.PGLITE_DIR = await scratchDir("pres-e2e-db-");
+process.env.STORAGE_ROOT = await scratchDir("pres-e2e-store-");
 
 const db = await createClient();
 await migrate(db);
@@ -93,6 +97,59 @@ test("FAT fail automatically creates Category A Punch; unverified LOTO blocks e-
     const tie = await pres.saveTieInPackage(db, { projectId: pid, tieInNo: "TI-201", subsystemId: sub.id, lotoCertId: loto.id, status: "ready", userId: owner.id });
     equal(tie.status, "ready");
   });
+});
+
+test("HTTP E2E /api/preservation serves Preservation, LOTO (4-eyes + de-isolate), and PO Milestones with RBAC & Audit Log", async () => {
+  const { getDb } = await import("../../lib/server/db.mjs");
+  const projectsRoute = await import("../../app/api/projects/route.js");
+  const presRoute = await import("../../app/api/preservation/route.js");
+  const req = (url, { method = "GET", as = "kc|ops-admin", body } = {}) =>
+    new Request(url, { method, headers: { authorization: `Bearer ${as}`, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const json = async (res) => ({ status: res.status, body: await res.json() });
+
+  const sdb = await getDb();
+  const pRes = await json(await projectsRoute.POST(req("http://x/api/projects", { method: "POST", body: { code: "OPSAPI", name: "Ops API" } })));
+  const apiPid = pRes.body.project.id;
+  const second = await projects.ensureUser(sdb, { subject: "kc|ops-verifier" });
+  const viewer = await projects.ensureUser(sdb, { subject: "kc|ops-viewer" });
+  await projects.addMember(sdb, { projectId: apiPid, userId: second.id, role: "engineer" });
+  await projects.addMember(sdb, { projectId: apiPid, userId: viewer.id, role: "viewer" });
+
+  let tagId, poId;
+  await withProject(sdb, apiPid, async () => {
+    const sub = await spine.upsertSubsystem(sdb, { projectId: apiPid, code: "20-SS-01", systemCode: "20", name: "Steam", handoverSeq: 1 });
+    tagId = (await sdb.query(`INSERT INTO tag (project_id, subsystem_id, tag_no, discipline, kind) VALUES ($1,$2,'P-201','equipment','rotating') RETURNING id`, [apiPid, sub.id])).rows[0].id;
+    const v = await proc.upsertVendor(sdb, { projectId: apiPid, code: "V-ST", name: "Steam Co" });
+    poId = (await proc.createPo(sdb, { projectId: apiPid, poNo: "PO-201", vendorId: v.id, title: "Steam Pump", placedOn: "2026-01-01" })).id;
+  });
+
+  // Viewer cannot mutate LOTO or milestones (403)
+  const deny = await json(await presRoute.POST(req("http://x/api/preservation", { method: "POST", as: "kc|ops-viewer", body: { projectId: apiPid, op: "save_loto", certNo: "L-NO" } })));
+  equal(deny.status, 403);
+
+  // Create preservation plan, PO milestone, and LOTO + 4-eyes verify + de-isolate
+  const pSave = await json(await presRoute.POST(req("http://x/api/preservation", { method: "POST", body: { projectId: apiPid, op: "save_preservation_plan", tagId, activityCode: "GREASE", title: "Grease", intervalDays: 30, nextDueOn: "2020-01-01" } })));
+  equal(pSave.status, 201);
+  const mSave = await json(await presRoute.POST(req("http://x/api/preservation", { method: "POST", body: { projectId: apiPid, op: "save_milestone", poId, milestoneCode: "FAT", title: "FAT", weightPct: 25, plannedOn: "2026-05-01", forecastOn: "2026-05-15" } })));
+  equal(mSave.status, 201);
+  equal(mSave.body.milestone.status, "delayed");
+
+  const lSave = await json(await presRoute.POST(req("http://x/api/preservation", { method: "POST", body: { projectId: apiPid, op: "save_loto", certNo: "LOTO-HTTP-1", tagId, isolationType: "electrical", status: "isolated", points: [{ pointTag: "SW-1", lockNo: "LK-1" }] } })));
+  equal(lSave.status, 201);
+  const lVer = await json(await presRoute.POST(req("http://x/api/preservation", { method: "POST", as: "kc|ops-verifier", body: { projectId: apiPid, op: "verify_loto", certId: lSave.body.loto.id } })));
+  equal(lVer.status, 201);
+  equal(lVer.body.loto.status, "isolated_verified");
+
+  const lRel = await json(await presRoute.POST(req("http://x/api/preservation", { method: "POST", as: "kc|ops-verifier", body: { projectId: apiPid, op: "deisolate_loto", certId: lSave.body.loto.id, reason: "All PTWs closed" } })));
+  equal(lRel.status, 201);
+  equal(lRel.body.loto.status, "deisolated");
+
+  const board = await json(await presRoute.GET(req(`http://x/api/preservation?projectId=${apiPid}`)));
+  equal(board.status, 200);
+  equal(board.body.plans[0].state, "overdue");
+  equal(board.body.plans[0].blocksMc, true);
+  assert(board.body.lotos[0].points.length === 1 && board.body.lotos[0].points[0].state === "removed");
+  equal(board.body.milestones.length, 1);
 });
 
 await run();
