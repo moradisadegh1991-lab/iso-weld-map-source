@@ -1,7 +1,7 @@
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-// Hobby caps this at 60 s; Pro honours up to 300 s.
-export const maxDuration = 300;
+// Self-hosted Node + SSE streaming supports long multi-stage MAX_ACCURACY runs.
+export const maxDuration = 600;
 
 import crypto from "node:crypto";
 import { ELL90, ELL45, TEE_C } from "../../../lib/standards";
@@ -476,9 +476,9 @@ const PASSES = {
   meta: { prompt: META_PROMPT, maxTokens: 8192 },
   nodes: { prompt: NODES_PROMPT, maxTokens: 8192 },
   repair: { prompt: REPAIR_PROMPT, maxTokens: 8192 },
-  stage1_bom: { prompt: STAGE1_BOM_PROMPT, maxTokens: 8192 },
-  stage2_geometry: { prompt: STAGE2_GEOMETRY_PROMPT, maxTokens: 8192 },
-  stage3_repair: { prompt: STAGE3_AUTO_REPAIR_PROMPT, maxTokens: 8192 },
+  stage1_bom: { prompt: STAGE1_BOM_PROMPT, maxTokens: 4096, reasoningEffort: "low" },
+  stage2_geometry: { prompt: STAGE2_GEOMETRY_PROMPT, maxTokens: 12288, reasoningEffort: "medium" },
+  stage3_repair: { prompt: STAGE3_AUTO_REPAIR_PROMPT, maxTokens: 12288, reasoningEffort: "medium" },
   // A sheet carries up to ~70 markers; each is a short object.
   welds: { prompt: WELDS_PROMPT, maxTokens: 6000 },
   // every numbered marker with its place on the sheet, to start the marks drawn on the isometric from
@@ -553,6 +553,7 @@ async function parseExtractRequest(req) {
     const vectorTextHints = fd.get("vectorTextHints") ? JSON.parse(String(fd.get("vectorTextHints"))) : undefined;
     const labels = fd.get("labels") ? JSON.parse(String(fd.get("labels"))) : [];
     const includeMarks = fd.get("includeMarks") === "true" || fd.get("includeMarks") === "1";
+    const streamProgress = fd.get("streamProgress") === "true" || fd.get("streamProgress") === "1";
 
     const files = fd.getAll("image").filter((f) => f && typeof f !== "string" && typeof f.arrayBuffer === "function");
     let wireBytes = 0;
@@ -568,7 +569,7 @@ async function parseExtractRequest(req) {
       });
     }
     return {
-      body: { projectId, mode, pass, passes, model, provider, repairModel, repairProvider, secondModel, secondProvider, uploadId, json, issues, ocrContext, vectorTextHints, includeMarks, images },
+      body: { projectId, mode, pass, passes, model, provider, repairModel, repairProvider, secondModel, secondProvider, uploadId, json, issues, ocrContext, vectorTextHints, includeMarks, streamProgress, images },
       transport: "multipart",
       wireBytes,
     };
@@ -578,14 +579,25 @@ async function parseExtractRequest(req) {
   return { body, transport: "json", wireBytes: null };
 }
 
+function wantsProgressStream(req, body) {
+  const accept = String(req.headers.get("accept") || "").toLowerCase();
+  if (accept.includes("text/event-stream")) return true;
+  if (body?.streamProgress === true || body?.streamProgress === 1 || body?.streamProgress === "1" || body?.streamProgress === "true") return true;
+  try {
+    const sp = new URL(req.url).searchParams.get("streamProgress");
+    if (sp === "1" || sp === "true") return true;
+  } catch { /* ignore */ }
+  return false;
+}
+
 function formatVectorHints(hints, zone = "all") {
   const items = Array.isArray(hints?.items) ? hints.items : (Array.isArray(hints) ? hints : []);
   if (!items.length) return "";
   const filtered = items.filter((it) => {
     const x = Number(it?.x ?? 0.5);
     const y = Number(it?.y ?? 0.5);
-    if (zone === "bom_title") return x >= 0.62 || y >= 0.66;
-    if (zone === "drawing") return x <= 0.76 && y <= 0.88;
+    if (zone === "bom_title") return x >= 0.56 || y >= 0.74;
+    if (zone === "drawing") return x <= 0.74 && y <= 0.86;
     return true;
   }).slice(0, 450);
   if (!filtered.length) return "";
@@ -730,6 +742,14 @@ async function executeOnePass({
       }).catch((e) => console.error("project ai audit not recorded:", e.message));
     };
 
+    const stageReasoningOverride = passName === "stage1_bom"
+      ? (prof?.reasoning_effort === "none" ? "none" : "low")
+      : (passName === "stage2_geometry" || passName === "stage3_repair")
+        ? (prof?.quality_profile === "MAX_ACCURACY"
+            ? (prof?.reasoning_effort === "high" ? "high" : "medium")
+            : (cfg.reasoningEffort || null))
+        : null;
+
     try {
       out = await iranRouter.completeVision({
         model: effectiveModel,
@@ -740,6 +760,8 @@ async function executeOnePass({
         extraText,
         background: false,
         providerPreference,
+        passName: label,
+        reasoningEffortOverride: stageReasoningOverride,
       });
       recordProjectBreakerState(projectId, iranRouter.getState());
       providerId = out.provider;
@@ -981,15 +1003,22 @@ export async function POST(req) {
     });
     const router = createLlmRouter({ endpoints });
     const iranRouter = createIranDualRouter(projectAi.runtime);
+    const streamEnabled = wantsProgressStream(req, body);
 
-    // ── Quality-First 3-Stage BOM-Locked Pipeline (`mode === "quality_3stage"`) ──
-    if (mode === "quality_3stage") {
+    const runQuality3Stage = async (emit = () => {}) => {
       const bomImages = selectImagesForStage(list, "bom");
       const drawingImages = selectImagesForStage(list, "drawing");
       const bomHints = formatVectorHints(vectorTextHints, "bom_title");
       const drawingHints = formatVectorHints(vectorTextHints, "drawing");
 
-      // STAGE 1: Exact Title Block + Complete BOM Extraction (BOM & Title Block high-res crops + PDF vector text)
+      // STAGE 1: Exact Title Block + Complete BOM Extraction (fast low reasoning, 4096 tokens)
+      emit({
+        type: "stage1_start",
+        stage: "stage1_bom",
+        imageCount: bomImages.length,
+        message: "مرحله ۱/۳: در حال استخراج جدول BOM و تایتل‌بلاک…",
+        elapsedMs: Date.now() - started,
+      });
       const stage1 = await executeOnePass({
         db, user, projectId, router, iranRouter, projectAi,
         list: bomImages,
@@ -999,14 +1028,28 @@ export async function POST(req) {
         extraContextText: bomHints || null,
       });
       if (!stage1.ok) {
-        return Response.json(
-          { ...stage1.payload, uploadId: resolvedUploadId, stage: "stage1_bom" },
-          { status: stage1.status || 502 },
-        );
+        return {
+          ok: false,
+          status: stage1.status || 502,
+          payload: { ...stage1.payload, uploadId: resolvedUploadId, stage: "stage1_bom" },
+        };
       }
 
       const bomData = stage1.payload.data || {};
       const matFamily = detectLineMaterialFamily(bomData.meta, bomData.bom);
+      const lineNo = bomData.meta?.lineNo || bomData.meta?.drawingNo || "";
+      emit({
+        type: "stage1_done",
+        stage: "stage1_bom",
+        bomCount: Array.isArray(bomData.bom) ? bomData.bom.length : 0,
+        lineNo,
+        drawingNo: bomData.meta?.drawingNo || "",
+        materialFamily: matFamily.family,
+        model: stage1.payload.model,
+        provider: stage1.payload.provider,
+        ms: stage1.payload.ms,
+        elapsedMs: Date.now() - started,
+      });
 
       // STAGE 2: BOM-Constrained Geometry & Topology Pass (locked to Stage 1 BOM + drawing high-res crops)
       const stage2Context = [
@@ -1015,6 +1058,16 @@ export async function POST(req) {
         matFamily.isNonMetallic ? `DETECTED NON-METALLIC LINE: ${matFamily.family} (${matFamily.defaultJointKind}) — do NOT treat joints as carbon-steel butt welds.` : "",
         drawingHints,
       ].filter(Boolean).join("\n\n");
+
+      emit({
+        type: "stage2_start",
+        stage: "stage2_geometry",
+        imageCount: drawingImages.length,
+        bomCount: Array.isArray(bomData.bom) ? bomData.bom.length : 0,
+        lineNo,
+        message: "مرحله ۲/۳: در حال استخراج توپولوژی و سرجوش‌گذاری قفل‌شده به BOM…",
+        elapsedMs: Date.now() - started,
+      });
 
       const stage2Tasks = [
         executeOnePass({
@@ -1041,17 +1094,21 @@ export async function POST(req) {
       const [stage2, weldsRes, sheetmarksRes, secondGeomRes] = await Promise.all(stage2Tasks);
       if (!stage2.ok) {
         // Still return Stage 1 BOM so engineer doesn't lose work
-        return Response.json({
-          uploadId: resolvedUploadId,
-          mode: "quality_3stage",
-          partial: true,
-          data: { ...bomData, nodes: [], edges: [] },
-          error: stage2.payload?.error || "مرحله ۲ (استخراج توپولوژی لوله) ناموفق بود.",
-          stages: { bom: stage1.payload, geometry: stage2.payload },
-          transport,
-          uploadBytes: wireBytes ?? bytes,
-          ms: Date.now() - started,
-        }, { status: 200 });
+        return {
+          ok: true,
+          status: 200,
+          payload: {
+            uploadId: resolvedUploadId,
+            mode: "quality_3stage",
+            partial: true,
+            data: { ...bomData, nodes: [], edges: [] },
+            error: stage2.payload?.error || "مرحله ۲ (استخراج توپولوژی لوله) ناموفق بود.",
+            stages: { bom: stage1.payload, geometry: stage2.payload },
+            transport,
+            uploadBytes: wireBytes ?? bytes,
+            ms: Date.now() - started,
+          },
+        };
       }
 
       let merged = mergePasses(stage1.payload, stage2.payload);
@@ -1059,11 +1116,46 @@ export async function POST(req) {
       let currentModel = buildModel(merged, { strictBom: true });
       let currentRec = buildReconciliationReport(merged, currentModel);
 
+      emit({
+        type: "stage2_done",
+        stage: "stage2_geometry",
+        nodeCount: Array.isArray(merged.nodes) ? merged.nodes.length : 0,
+        edgeCount: Array.isArray(merged.edges) ? merged.edges.length : 0,
+        weldCount: currentModel?.register?.length || currentRec?.summary?.weldCount || 0,
+        model: stage2.payload.model,
+        provider: stage2.payload.provider,
+        ms: stage2.payload.ms,
+        elapsedMs: Date.now() - started,
+      });
+
+      emit({
+        type: "reconcile_done",
+        stage: "reconcile",
+        allPassed: Boolean(currentRec.allPassed),
+        needsAutoRepair: Boolean(currentRec.needsAutoRepair),
+        mismatchCount: (currentRec.repairFeedbackLines || []).length,
+        weldCount: currentRec?.summary?.weldCount || 0,
+        gates: currentRec.gates || [],
+        elapsedMs: Date.now() - started,
+      });
+
       // STAGE 3: Deterministic 4-Gate Mathematical Check + Server-Side Auto-Repair Loop (up to 2 rounds)
       const maxRounds = Math.max(0, Math.min(3, Number(projectAi?.runtime?.autoRepairRounds ?? 2)));
       const repairHistory = [];
 
       for (let round = 1; round <= maxRounds && currentRec.needsAutoRepair; round++) {
+        const roundEvent = `repair_round_${round}`;
+        emit({
+          type: roundEvent,
+          stage: roundEvent,
+          round,
+          maxRounds,
+          phase: "start",
+          mismatchCount: (currentRec.repairFeedbackLines || []).length,
+          message: `مرحله ۳/۳: اصلاح خودکار دور ${round} از ${maxRounds}…`,
+          elapsedMs: Date.now() - started,
+        });
+
         const repairContext = [
           `AUTO-REPAIR ROUND ${round}/${maxRounds}`,
           `STAGE 1 AUTHORITATIVE BOM:\n${JSON.stringify(merged.bom || [])}`,
@@ -1083,6 +1175,16 @@ export async function POST(req) {
 
         if (!repRes.ok) {
           repairHistory.push({ round, accepted: false, reason: repRes.payload?.error || "auto-repair call failed" });
+          emit({
+            type: roundEvent,
+            stage: roundEvent,
+            round,
+            maxRounds,
+            phase: "done",
+            accepted: false,
+            reason: repRes.payload?.error || "auto-repair call failed",
+            elapsedMs: Date.now() - started,
+          });
           break;
         }
 
@@ -1098,7 +1200,7 @@ export async function POST(req) {
         const candRec = buildReconciliationReport(candidate, candModel);
         const verdict = acceptQualityRepair(currentModel, candModel, merged, candidate, currentRec, candRec);
 
-        repairHistory.push({
+        const entry = {
           round,
           accepted: verdict.accept,
           reason: verdict.why || "مغایرت‌های BOM/هندسه برطرف یا کاهش یافت",
@@ -1106,35 +1208,140 @@ export async function POST(req) {
           beforeMismatchCount: currentRec.repairFeedbackLines.length,
           afterMismatchCount: candRec.repairFeedbackLines.length,
           model: repRes.payload.model,
-        });
+        };
+        repairHistory.push(entry);
 
         if (verdict.accept) {
           merged = candidate;
           currentModel = candModel;
           currentRec = candRec;
-        } else {
-          break;
         }
+
+        emit({
+          type: roundEvent,
+          stage: roundEvent,
+          round,
+          maxRounds,
+          phase: "done",
+          accepted: entry.accepted,
+          reason: entry.reason,
+          beforeMismatchCount: entry.beforeMismatchCount,
+          afterMismatchCount: entry.afterMismatchCount,
+          weldCount: currentRec?.summary?.weldCount || 0,
+          allPassed: Boolean(currentRec.allPassed),
+          model: entry.model,
+          elapsedMs: Date.now() - started,
+        });
+
+        if (!verdict.accept) break;
       }
 
-      return Response.json({
-        uploadId: resolvedUploadId,
-        mode: "quality_3stage",
-        data: merged,
-        reconciliation: currentRec,
-        repairRounds: repairHistory,
-        vectorTextHintsCount: Array.isArray(vectorTextHints?.items) ? vectorTextHints.items.length : 0,
-        stages: {
-          bom: { ok: true, model: stage1.payload.model, provider: stage1.payload.provider, ms: stage1.payload.ms, usage: stage1.payload.usage },
-          geometry: { ok: true, model: stage2.payload.model, provider: stage2.payload.provider, ms: stage2.payload.ms, usage: stage2.payload.usage },
-          welds: weldsRes?.ok ? weldsRes.payload : null,
-          sheetmarks: sheetmarksRes?.ok ? sheetmarksRes.payload : null,
-          secondGeometry: secondGeomRes?.ok ? secondGeomRes.payload : null,
+      return {
+        ok: true,
+        status: 200,
+        payload: {
+          uploadId: resolvedUploadId,
+          mode: "quality_3stage",
+          data: merged,
+          reconciliation: currentRec,
+          reconciliationReport: currentRec,
+          repairRounds: repairHistory,
+          vectorTextHintsCount: Array.isArray(vectorTextHints?.items) ? vectorTextHints.items.length : 0,
+          stages: {
+            bom: { ok: true, model: stage1.payload.model, provider: stage1.payload.provider, ms: stage1.payload.ms, usage: stage1.payload.usage },
+            geometry: { ok: true, model: stage2.payload.model, provider: stage2.payload.provider, ms: stage2.payload.ms, usage: stage2.payload.usage },
+            welds: weldsRes?.ok ? weldsRes.payload : null,
+            sheetmarks: sheetmarksRes?.ok ? sheetmarksRes.payload : null,
+            secondGeometry: secondGeomRes?.ok ? secondGeomRes.payload : null,
+          },
+          transport,
+          uploadBytes: wireBytes ?? bytes,
+          ms: Date.now() - started,
         },
-        transport,
-        uploadBytes: wireBytes ?? bytes,
-        ms: Date.now() - started,
-      });
+      };
+    };
+
+    // ── Quality-First 3-Stage BOM-Locked Pipeline (`mode === "quality_3stage"`) ──
+    if (mode === "quality_3stage") {
+      if (streamEnabled) {
+        const enc = new TextEncoder();
+        const heartbeatMs = Math.max(50, Math.min(30_000, Number(process.env.EXTRACT_SSE_HEARTBEAT_MS) || 10_000));
+        const stream = new ReadableStream({
+          async start(controller) {
+            let closed = false;
+            let currentStage = "init";
+            const sendEvent = (ev) => {
+              if (closed) return;
+              const eventName = ev?.type || "message";
+              if (eventName !== "heartbeat") currentStage = eventName;
+              try {
+                controller.enqueue(enc.encode(`event: ${eventName}\ndata: ${JSON.stringify(ev)}\n\n`));
+              } catch {
+                closed = true;
+              }
+            };
+
+            const hbTimer = setInterval(() => {
+              sendEvent({
+                type: "heartbeat",
+                stage: currentStage,
+                elapsedMs: Date.now() - started,
+                ts: Date.now(),
+              });
+            }, heartbeatMs);
+
+            try {
+              const outcome = await runQuality3Stage(sendEvent);
+              if (!outcome.ok) {
+                sendEvent({
+                  type: "error",
+                  status: outcome.status || 502,
+                  stage: outcome.payload?.stage || currentStage,
+                  error: outcome.payload?.error || "خطا در استخراج نقشه.",
+                  code: outcome.payload?.code || "EXTRACT_FAILED",
+                  payload: outcome.payload,
+                  elapsedMs: Date.now() - started,
+                });
+              } else {
+                sendEvent({
+                  type: "final_result",
+                  result: outcome.payload,
+                  reconciliationReport: outcome.payload.reconciliationReport || outcome.payload.reconciliation || null,
+                  elapsedMs: Date.now() - started,
+                });
+              }
+            } catch (err) {
+              sendEvent({
+                type: "error",
+                status: 500,
+                stage: currentStage,
+                error: "خطای داخلی: " + String(err?.message || err),
+                code: "INTERNAL_ERROR",
+                elapsedMs: Date.now() - started,
+              });
+            } finally {
+              clearInterval(hbTimer);
+              if (!closed) {
+                closed = true;
+                try { controller.close(); } catch { /* ignore */ }
+              }
+            }
+          },
+        });
+
+        return new Response(stream, {
+          status: 200,
+          headers: {
+            "Content-Type": "text/event-stream; charset=utf-8",
+            "Cache-Control": "no-cache, no-transform",
+            Connection: "keep-alive",
+            "X-Accel-Buffering": "no",
+          },
+        });
+      }
+
+      const outcome = await runQuality3Stage();
+      return Response.json(outcome.payload, { status: outcome.status });
     }
 
     // Multi-pass server-side fan-out (legacy bundle): client uploads ONCE, server runs all passes concurrently.

@@ -18,6 +18,7 @@ def main():
     p.add_argument("--width-pct", type=float, default=28.0)
     p.add_argument("--height-pct", type=float, default=22.0)
     p.add_argument("--logo-only", action="store_true", default=False)
+    p.add_argument("--tile-kind", default="full", choices=["full", "title-strip", "title-bottom-right"])
     p.add_argument("--format", default="JPEG")
     args = p.parse_args()
 
@@ -37,8 +38,22 @@ def main():
     draw = ImageDraw.Draw(rgb)
 
     if args.logo_only:
-        wp = min(14.0, max(5.0, args.width_pct * 0.45)) / 100.0
-        hp = min(9.0, max(4.0, args.height_pct * 0.36)) / 100.0
+        if args.tile_kind == "title-bottom-right":
+            # Bottom-right half of bottom strip (x: 46..100%, y: 76..100%):
+            # Cover ONLY the extreme lower-right logo stamp (~18% of half-width x ~26% of strip height)
+            # so Line No, Piping Class, Test Pressure, Rev, and CL Length stay 100% intact.
+            wp = min(18.0, max(6.0, args.width_pct * 0.60)) / 100.0
+            hp = min(26.0, max(10.0, args.height_pct * 1.05)) / 100.0
+        elif args.tile_kind == "title-strip":
+            # Full-width bottom strip (x: 0..100%, y: 76..100%):
+            # Cover ONLY the extreme lower-right logo corner (~11% of width x ~26% of strip height).
+            wp = min(11.5, max(5.0, args.width_pct * 0.40)) / 100.0
+            hp = min(26.0, max(10.0, args.height_pct * 1.05)) / 100.0
+        else:
+            # Full sheet: cover ONLY the small extreme bottom-right logo corner (<=12% x <=8%)
+            # leaving the entire horizontal technical strip along the bottom readable.
+            wp = min(12.0, max(5.0, args.width_pct * 0.40)) / 100.0
+            hp = min(8.0, max(4.0, args.height_pct * 0.35)) / 100.0
     else:
         wp = max(5.0, min(60.0, args.width_pct)) / 100.0
         hp = max(5.0, min(60.0, args.height_pct)) / 100.0

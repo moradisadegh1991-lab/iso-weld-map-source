@@ -37,7 +37,7 @@ import { loadImage } from "../../lib/client/image-prep.mjs";
 import { prepareMaskedSource } from "../../lib/client/image-redaction.mjs";
 import RedactionPreview from "../../components/RedactionPreview";
 import { isPdf, openPdf, renderPage, prepareSingleSheetUpload, extractVectorTextHints } from "../../lib/client/pdf.mjs";
-import { base64ToBlob, formatKb, uploadMultipartWithProgress } from "../../lib/client/upload.mjs";
+import { base64ToBlob, formatKb, uploadMultipartWithProgress, uploadMultipartStream } from "../../lib/client/upload.mjs";
 import { buildReconciliationReport } from "../../lib/piping/bom-reconciliation.mjs";
 import PdfSheetPicker from "../../components/PdfSheetPicker";
 import PcfImportPanel from "../../components/piping/PcfImportPanel";
@@ -59,7 +59,16 @@ export default function Page() {
   const [pendingCloud, setPendingCloud] = useState(null);
   const [sourceProject, setSourceProject] = useState(null);
   const [busy, setBusy] = useState("");
-  const [uploadState, setUploadState] = useState(null); // { stage: "prepare"|"upload"|"ocr"|"model", pct, bytes, label }
+  const [uploadState, setUploadState] = useState(null); // { stage, pct, bytes, label, startedAt, bomCount, lineNo, nodeCount, edgeCount, weldCount, repairText, heartbeats }
+  const [elapsedSec, setElapsedSec] = useState(0);
+  useEffect(() => {
+    if (!uploadState?.startedAt) { setElapsedSec(0); return; }
+    setElapsedSec(Math.max(0, Math.floor((Date.now() - uploadState.startedAt) / 1000)));
+    const id = setInterval(() => {
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - uploadState.startedAt) / 1000)));
+    }, 1000);
+    return () => clearInterval(id);
+  }, [uploadState?.startedAt]);
   const [err, setErr] = useState(null);
   const [note, setNote] = useState(null);
   const [catalogue, setCatalogue] = useState(null);
@@ -460,23 +469,101 @@ export default function Page() {
         vectorTextHints,
         includeMarks: true,
       });
+      fd.append("streamProgress", "1");
 
+      const startedAt = Date.now();
       const hintsCount = vectorTextHints?.items?.length || 0;
       setNote(`${prefix}${w}×${h} px → ${images.length} برش معنایی باکیفیت (${formatKb(wireBytes)})${hintsCount ? ` · ${hintsCount} متن برداری PDF` : ""}`);
       setBusy(`در حال آپلود برش‌های باکیفیت (${formatKb(wireBytes)})…`);
-      setUploadState({ stage: "upload", pct: 0, bytes: wireBytes, label: `در حال آپلود برش‌های معنایی باکیفیت (${formatKb(wireBytes)})…` });
+      setUploadState({ stage: "upload", pct: 0, bytes: wireBytes, startedAt, label: `در حال آپلود برش‌های معنایی باکیفیت (${formatKb(wireBytes)})…` });
 
-      const bundle = await uploadMultipartWithProgress("/api/extract", fd, {
-        timeoutMs: 260_000,
+      const bundle = await uploadMultipartStream("/api/extract", fd, {
+        totalTimeoutMs: 480_000,
+        idleTimeoutMs: 120_000,
         onUploadProgress: ({ pct }) => {
           const lbl = `در حال آپلود برش‌های باکیفیت (${formatKb(wireBytes)}${pct != null ? ` — ${pct}%` : ""})…`;
           setBusy(lbl);
-          setUploadState({ stage: "upload", pct, bytes: wireBytes, label: lbl });
+          setUploadState((prev) => ({ ...(prev || {}), stage: "upload", pct: pct != null ? Math.round(pct * 0.15) : 8, uploadPct: pct, bytes: wireBytes, startedAt, label: lbl }));
         },
         onUploadComplete: () => {
-          const lbl = `آپلود کامل شد (${formatKb(wireBytes)}) — اجرای پایپ‌لاین ۳ مرحله‌ای قفل‌شده به BOM + خوداصلاحی روی سرور…`;
+          const lbl = `آپلود کامل شد (${formatKb(wireBytes)}) — شروع استریم پیشرفت مرحله‌به‌مرحله روی سرور…`;
           setBusy(lbl);
-          setUploadState({ stage: "model", pct: 100, bytes: wireBytes, label: lbl });
+          setUploadState((prev) => ({ ...(prev || {}), stage: "stage1_start", pct: 18, bytes: wireBytes, startedAt, label: lbl }));
+        },
+        onEvent: (ev) => {
+          if (!ev || !ev.type) return;
+          if (ev.type === "heartbeat") {
+            setUploadState((prev) => prev ? { ...prev, heartbeats: (prev.heartbeats || 0) + 1 } : prev);
+            return;
+          }
+          if (ev.type === "stage1_start") {
+            const lbl = ev.message || "مرحله ۱/۳: در حال استخراج جدول BOM و تایتل‌بلاک…";
+            setBusy(lbl);
+            setUploadState((prev) => ({ ...(prev || {}), stage: "stage1_start", pct: 25, bytes: wireBytes, startedAt, label: lbl }));
+          } else if (ev.type === "stage1_done") {
+            const lineTag = ev.lineNo || ev.drawingNo || "—";
+            const lbl = `مرحله ۱ انجام شد: ${ev.bomCount ?? 0} قلم BOM · خط ${lineTag}`;
+            setBusy(lbl);
+            setUploadState((prev) => ({
+              ...(prev || {}),
+              stage: "stage1_done",
+              pct: 45,
+              bytes: wireBytes,
+              startedAt,
+              bomCount: ev.bomCount ?? 0,
+              lineNo: lineTag,
+              label: lbl,
+            }));
+          } else if (ev.type === "stage2_start") {
+            const lbl = ev.message || "مرحله ۲/۳: در حال استخراج توپولوژی و سرجوش‌گذاری قفل‌شده به BOM…";
+            setBusy(lbl);
+            setUploadState((prev) => ({ ...(prev || {}), stage: "stage2_start", pct: 55, bytes: wireBytes, startedAt, label: lbl }));
+          } else if (ev.type === "stage2_done") {
+            const lbl = `مرحله ۲ انجام شد: ${ev.nodeCount ?? 0} گره · ${ev.edgeCount ?? 0} اتصال · ${ev.weldCount ?? 0} سرجوش`;
+            setBusy(lbl);
+            setUploadState((prev) => ({
+              ...(prev || {}),
+              stage: "stage2_done",
+              pct: 78,
+              bytes: wireBytes,
+              startedAt,
+              nodeCount: ev.nodeCount ?? 0,
+              edgeCount: ev.edgeCount ?? 0,
+              weldCount: ev.weldCount ?? 0,
+              label: lbl,
+            }));
+          } else if (ev.type === "reconcile_done") {
+            const lbl = ev.allPassed
+              ? "بررسی ریاضی ۴ دروازه (BOM / طول / بسته ۳D): همه سبز ✓"
+              : `بررسی ریاضی انجام شد (${ev.mismatchCount ?? 0} مغایرت) — آماده‌سازی اصلاح خودکار…`;
+            setBusy(lbl);
+            setUploadState((prev) => ({
+              ...(prev || {}),
+              stage: "reconcile_done",
+              pct: ev.needsAutoRepair ? 82 : 95,
+              bytes: wireBytes,
+              startedAt,
+              mismatchCount: ev.mismatchCount ?? 0,
+              label: lbl,
+            }));
+          } else if (ev.type.startsWith("repair_round_")) {
+            const rnd = ev.round || 1;
+            const maxR = ev.maxRounds || 2;
+            const lbl = ev.phase === "done"
+              ? `اصلاح خودکار دور ${rnd}/${maxR} ${ev.accepted ? "پذیرفته شد ✓" : "پایان یافت"}`
+              : `مرحله ۳/۳: اصلاح خودکار دور ${rnd} از ${maxR}…`;
+            setBusy(lbl);
+            setUploadState((prev) => ({
+              ...(prev || {}),
+              stage: ev.type,
+              pct: Math.min(96, 84 + rnd * 5),
+              bytes: wireBytes,
+              startedAt,
+              repairText: `دور ${rnd}/${maxR}`,
+              weldCount: ev.weldCount ?? prev?.weldCount,
+              label: lbl,
+            }));
+          }
         },
       });
 
@@ -785,6 +872,55 @@ export default function Page() {
     a.click();
   }
 
+  const uploadStageBadge = (st) => {
+    if (!st) return "";
+    if (st.stage === "prepare") return "آماده‌سازی شیت";
+    if (st.stage === "upload") return `آپلود${st.uploadPct != null ? ` ${st.uploadPct}%` : st.pct != null ? ` ${st.pct}%` : ""}`;
+    if (st.stage === "ocr") return "پردازش OCR سرور";
+    if (st.stage === "stage1_start") return "مرحله ۱/۳ · BOM و تایتل‌بلاک";
+    if (st.stage === "stage1_done") return "مرحله ۱ تکمیل ✓";
+    if (st.stage === "stage2_start") return "مرحله ۲/۳ · هندسه و سرجوش";
+    if (st.stage === "stage2_done") return "مرحله ۲ تکمیل ✓";
+    if (st.stage === "reconcile_done") return "بررسی ریاضی ۴ دروازه";
+    if (String(st.stage || "").startsWith("repair_round_")) return `مرحله ۳/۳ · اصلاح خودکار (${st.repairText || ""})`;
+    return "پردازش مدل سرور";
+  };
+
+  const renderUploadStatusCard = () => uploadState && (
+    <div className="card" data-upload-status={uploadState.stage} style={{ padding: "10px 14px", gap: 6, borderColor: "var(--cy)" }}>
+      <div className="row" style={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+        <span className="b sm" style={{ color: "var(--ink)" }}>{uploadState.label}</span>
+        <div className="row" style={{ gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+          {uploadState.startedAt && (
+            <span className="pill mono" data-upload-elapsed>{elapsedSec} ثانیه</span>
+          )}
+          <span className="pill ok mono">{uploadStageBadge(uploadState)}</span>
+        </div>
+      </div>
+      {(uploadState.bomCount != null || uploadState.nodeCount != null || uploadState.repairText) && (
+        <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+          {uploadState.bomCount != null && (
+            <span className="pill mono">BOM: {uploadState.bomCount} قلم{uploadState.lineNo ? ` · خط ${uploadState.lineNo}` : ""}</span>
+          )}
+          {uploadState.nodeCount != null && (
+            <span className="pill mono">هندسه: {uploadState.nodeCount} گره · {uploadState.edgeCount ?? 0} اتصال · {uploadState.weldCount ?? 0} سرجوش</span>
+          )}
+          {uploadState.repairText && (
+            <span className="pill warn mono">اصلاح خودکار: {uploadState.repairText}</span>
+          )}
+        </div>
+      )}
+      <div style={{ height: 6, width: "100%", borderRadius: 999, background: "var(--rule)", overflow: "hidden" }}>
+        <div style={{
+          height: "100%",
+          width: uploadState.stage === "prepare" ? "12%" : uploadState.pct != null ? `${Math.max(8, Math.min(100, uploadState.pct))}%` : "100%",
+          background: uploadState.stage === "upload" ? "var(--cy)" : "var(--ok)",
+          transition: "width .25s ease",
+        }} />
+      </div>
+    </div>
+  );
+
   return (
     <main dir="rtl" className="page">
       <div className="pagehead">
@@ -966,30 +1102,7 @@ export default function Page() {
             <button className="ghost" disabled={!dim} onClick={loadDemo}>نمونه بدون سرور: SW 265022A</button>
           </div>
 
-          {uploadState && (
-            <div className="card" data-upload-status={uploadState.stage} style={{ padding: "10px 14px", gap: 6, borderColor: "var(--cy)" }}>
-              <div className="row" style={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-                <span className="b sm" style={{ color: "var(--ink)" }}>{uploadState.label}</span>
-                <span className="pill ok mono">
-                  {uploadState.stage === "prepare"
-                    ? "۱/۳ آماده‌سازی"
-                    : uploadState.stage === "upload"
-                      ? `۲/۳ آپلود${uploadState.pct != null ? ` ${uploadState.pct}%` : ""}`
-                      : uploadState.stage === "ocr"
-                        ? "۳/۳ پردازش OCR سرور"
-                        : "۳/۳ پردازش مدل سرور"}
-                </span>
-              </div>
-              <div style={{ height: 6, width: "100%", borderRadius: 999, background: "var(--rule)", overflow: "hidden" }}>
-                <div style={{
-                  height: "100%",
-                  width: uploadState.stage === "prepare" ? "20%" : uploadState.pct != null ? `${Math.max(8, uploadState.pct)}%` : "100%",
-                  background: uploadState.stage === "upload" ? "var(--cy)" : "var(--ok)",
-                  transition: "width .2s ease",
-                }} />
-              </div>
-            </div>
-          )}
+          {renderUploadStatusCard()}
 
           {note && <div className="note mono">{note}</div>}
           {err && <div className="err">{err}</div>}
@@ -1345,30 +1458,7 @@ export default function Page() {
                 <span className="mono sm">{sel.ndt} · پیش‌گرم ۱۰°C min · P1↔P1</span>
               </div>
             )}
-            {uploadState && (
-            <div className="card" data-upload-status={uploadState.stage} style={{ padding: "10px 14px", gap: 6, borderColor: "var(--cy)" }}>
-              <div className="row" style={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-                <span className="b sm" style={{ color: "var(--ink)" }}>{uploadState.label}</span>
-                <span className="pill ok mono">
-                  {uploadState.stage === "prepare"
-                    ? "۱/۳ آماده‌سازی"
-                    : uploadState.stage === "upload"
-                      ? `۲/۳ آپلود${uploadState.pct != null ? ` ${uploadState.pct}%` : ""}`
-                      : uploadState.stage === "ocr"
-                        ? "۳/۳ پردازش OCR سرور"
-                        : "۳/۳ پردازش مدل سرور"}
-                </span>
-              </div>
-              <div style={{ height: 6, width: "100%", borderRadius: 999, background: "var(--rule)", overflow: "hidden" }}>
-                <div style={{
-                  height: "100%",
-                  width: uploadState.stage === "prepare" ? "20%" : uploadState.pct != null ? `${Math.max(8, uploadState.pct)}%` : "100%",
-                  background: uploadState.stage === "upload" ? "var(--cy)" : "var(--ok)",
-                  transition: "width .2s ease",
-                }} />
-              </div>
-            </div>
-          )}
+            {renderUploadStatusCard()}
 
           {note && <div className="note mono">{note}</div>}
             {err && <div className="err">{err}</div>}
