@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { buildPipingSceneGraph, SPOOL_PALETTE } from "../../lib/piping/scene-3d-builder.mjs";
+import { cutList, cutListTable } from "../../lib/register/cut-list.mjs";
 import { usePrefs } from "../../lib/client/prefs.mjs";
 
 /**
@@ -17,6 +18,7 @@ import { usePrefs } from "../../lib/client/prefs.mjs";
  */
 export default function Iso3DViewer({
   model,
+  data = null,
   projectId = null,
   selected = null,
   onSelect = null,
@@ -278,6 +280,21 @@ export default function Iso3DViewer({
     }
   }
 
+  function downloadCutListCsv() {
+    if (!model || model.error) return;
+    const cl = cutList(model, data || {});
+    const { head, rows } = cutListTable(cl);
+    const escCsv = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const csv = [head.map(escCsv).join(","), ...rows.map((r) => r.map(escCsv).join(","))].join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${(built?.graph?.lineNo || "iso").replace(/[^A-Za-z0-9_.-]+/g, "_")}_cut_list.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
   const measuredDistanceMm = measurePts.length === 2
     ? Math.round(measurePts[0].distanceTo(measurePts[1]) * 10) / 10
     : null;
@@ -356,6 +373,9 @@ export default function Iso3DViewer({
             </button>
             <button type="button" className="btn ghost sm" disabled={!!exportBusy} onClick={() => downloadExport("ifc43")}>
               {t("w4.v3d.exportIfc")}
+            </button>
+            <button type="button" className="btn ghost sm" onClick={downloadCutListCsv} data-export-cutlist>
+              دانلود Cut List
             </button>
           </div>
         )}

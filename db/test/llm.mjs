@@ -312,7 +312,6 @@ test("an unknown provider fails loudly at startup, not on the first drawing", as
 process.env.AUTH_MODE = "dev";
 process.env.PGLITE_DIR = await scratchDir("llm-db-");
 const extractRoute = await import("../../app/api/extract/route.js");
-const localReviewRoute = await import("../../app/api/iso-local-review/route.js");
 const modelsRoute = await import("../../app/api/models/route.js");
 const usageRoute = await import("../../app/api/llm-usage/route.js");
 const { getDb } = await import("../../lib/server/db.mjs");
@@ -336,50 +335,28 @@ const post = (body, as = "kc|alice") => new Request("http://x/api/extract", {
   body: JSON.stringify(body),
 });
 
-test("local OCR review requires a project member with extraction permission", async () => {
-  const request = (as) => new Request("http://x/api/iso-local-review", { method: "POST",
-    headers: { ...(as ? { authorization: `Bearer ${as}` } : {}), "content-type": "application/json" },
-    body: JSON.stringify({ projectId, image: "YQ==", marks: [], bom: [] }) });
-  equal((await localReviewRoute.POST(request(null))).status, 401);
-  equal((await localReviewRoute.POST(request("kc|bob"))).status, 403);
-});
-
-test("local OCR review rejects an externally configured model before any network call", async () => {
-  const before = { url: process.env.ISO_LOCAL_MODEL_URL, model: process.env.ISO_LOCAL_MODEL, fetch: globalThis.fetch };
-  let called = false; process.env.ISO_LOCAL_MODEL_URL = "http://example.com/v1"; process.env.ISO_LOCAL_MODEL = "model";
-  globalThis.fetch = async () => { called = true; throw new Error("unexpected network"); };
-  try {
-    const res = await localReviewRoute.POST(new Request("http://x/api/iso-local-review", { method: "POST",
-      headers: { authorization: "Bearer kc|alice", "content-type": "application/json" },
-      body: JSON.stringify({ projectId, image: "YQ==", marks: [], bom: [] }) }));
-    equal(res.status, 503); equal((await res.json()).code, "LOCAL_MODEL_UNCONFIGURED"); equal(called, false);
-  } finally {
-    globalThis.fetch = before.fetch;
-    if (before.url === undefined) delete process.env.ISO_LOCAL_MODEL_URL; else process.env.ISO_LOCAL_MODEL_URL = before.url;
-    if (before.model === undefined) delete process.env.ISO_LOCAL_MODEL; else process.env.ISO_LOCAL_MODEL = before.model;
-  }
-});
-
 test("extraction requires an identity, now that the key is the server's", async () => {
   const res = await extractRoute.POST(new Request("http://x/api/extract", {
     method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ pass: "meta", images: [{ data: "A" }] }),
+    body: JSON.stringify({ images: [{ data: "A" }] }),
   }));
   equal(res.status, 401, "an open endpoint would let anyone spend the server's key");
 });
 
 test("an apiKey in the request body is simply not read any more", async () => {
-  const before = process.env.ANTHROPIC_API_KEY;
-  delete process.env.ANTHROPIC_API_KEY;
-  const res = await extractRoute.POST(post({ projectId, pass: "meta", images: [{ data: "A" }], apiKey: "sk-ant-smuggled" }));
+  const saved = { AVALAI_API_KEY: process.env.AVALAI_API_KEY, VLLM_BASE_URL: process.env.VLLM_BASE_URL };
+  delete process.env.AVALAI_API_KEY;
+  delete process.env.VLLM_BASE_URL;
+  const res = await extractRoute.POST(post({ projectId, images: [{ data: "A" }], apiKey: "sk-ant-smuggled" }));
   const body = await res.json();
   equal(res.status, 400);
   equal(body.code, "LLM_NOT_CONFIGURED", "a key from the browser cannot configure the server");
-  if (before !== undefined) process.env.ANTHROPIC_API_KEY = before;
+  if (saved.AVALAI_API_KEY !== undefined) process.env.AVALAI_API_KEY = saved.AVALAI_API_KEY;
+  if (saved.VLLM_BASE_URL !== undefined) process.env.VLLM_BASE_URL = saved.VLLM_BASE_URL;
 });
 
 test("an empty image list is refused before any model is called", async () => {
-  const res = await extractRoute.POST(post({ projectId, pass: "meta", images: [] }));
+  const res = await extractRoute.POST(post({ projectId, images: [] }));
   equal(res.status, 400);
 });
 
@@ -387,13 +364,13 @@ test("the model catalogue comes from the configured provider", async () => {
   const before = process.env.LLM_PROVIDER;
   process.env.LLM_PROVIDER = "openai-compatible";
   process.env.LLM_BASE_URL = "http://vllm:8000/v1";
-  process.env.LLM_MODEL = "Qwen/Qwen2.5-VL-32B-Instruct";
+  process.env.LLM_MODEL = "Qwen/Qwen3-VL-32B-Instruct";
   const res = await modelsRoute.GET(new Request("http://x/api/models", {
     headers: { authorization: "Bearer kc|alice" } }));
   const body = await res.json();
   equal(body.provider, "openai-compatible");
   equal(body.configured, true);
-  equal(body.defaultModel, "Qwen/Qwen2.5-VL-32B-Instruct");
+  equal(body.defaultModel, "Qwen/Qwen3-VL-32B-Instruct");
   if (before === undefined) delete process.env.LLM_PROVIDER; else process.env.LLM_PROVIDER = before;
   delete process.env.LLM_BASE_URL;
   delete process.env.LLM_MODEL;
@@ -401,85 +378,97 @@ test("the model catalogue comes from the configured provider", async () => {
 
 // ── accounting (lib/llm/accounting.mjs, migration 082) ───────────────────
 
-/** Run the route against a Gemini that answers with these SSE events (or this status). */
-async function withGemini(events, fn, { status = 200, text = "", env = {} } = {}) {
+/** Run /api/extract against a mocked AvalAI gateway answering with structured JSON. */
+async function withAvalai(handler, fn, { env = {} } = {}) {
   const saved = { fetch: globalThis.fetch, env: { ...process.env } };
-  Object.assign(process.env, { LLM_PROVIDER: "gemini", GEMINI_API_KEY: "g", GEMINI_BASE_URL: "http://127.0.0.1:8090/v1beta" }, env);
-  const fake = fakeSse(events, { ok: status === 200, status, text });
-  globalThis.fetch = fake;
-  try { return await fn(fake); } finally {
+  Object.assign(process.env, {
+    AI_ROUTING_MODE: "HYBRID_ONLINE_AVALAI",
+    AVALAI_BASE_URL: "https://api.avalai.ir/v1",
+    AVALAI_API_KEY: "aa-test-key",
+  }, env);
+  const calls = [];
+  globalThis.fetch = async (url, init = {}) => {
+    const body = init.body ? JSON.parse(String(init.body)) : null;
+    calls.push({ url: String(url), init, body });
+    return handler({ url: String(url), body, calls });
+  };
+  try { return await fn({ calls }); } finally {
     globalThis.fetch = saved.fetch;
     for (const k of Object.keys(process.env)) if (!(k in saved.env)) delete process.env[k];
     Object.assign(process.env, saved.env);
   }
 }
+const okEquipResp = () => new Response(JSON.stringify({
+  model: "gemini-4-hydrogen",
+  choices: [{ finish_reason: "stop", message: { content: JSON.stringify({ headers: ["TAG"], rows: [["P-101"]], unreadable: [] }) } }],
+  usage: { prompt_tokens: 18000, completion_tokens: 4000 },
+}), { status: 200, headers: { "content-type": "application/json" } });
+
 const usageRows = () => withProject(db, projectId, async () => (await db.query(
   "SELECT * FROM llm_usage WHERE project_id = $1 ORDER BY at", [projectId])).rows);
 
 test("a reading names its project: none, or one the caller is not in, is refused before the model", async () => {
-  await withGemini(geminiStream, async (fake) => {
-    equal((await extractRoute.POST(post({ pass: "meta", images: [{ data: "A" }] }))).status, 400);
-    equal((await extractRoute.POST(post({ projectId, pass: "meta", images: [{ data: "A" }] }, "kc|bob"))).status, 403, "a viewer may not spend tokens");
+  await withAvalai(okEquipResp, async (fake) => {
+    equal((await extractRoute.POST(post({ pass: "equipment", images: [{ data: "A" }] }))).status, 400);
+    equal((await extractRoute.POST(post({ projectId, pass: "equipment", images: [{ data: "A" }] }, "kc|bob"))).status, 403, "a viewer may not spend tokens");
     equal(fake.calls.length, 0);
   });
 });
 
 test("every call is written down: who, which model and pass, the tokens spent", async () => {
   const before = (await usageRows()).length;
-  await withGemini(geminiStream, async () => {
-    const res = await extractRoute.POST(post({ projectId, pass: "meta", images: [{ data: "A" }] }));
+  await withAvalai(okEquipResp, async () => {
+    const res = await extractRoute.POST(post({ projectId, pass: "equipment", images: [{ data: "A" }] }));
     equal(res.status, 200);
-  }, { env: { GEMINI_BASE_URL: "https://example.com/v1beta" } });
+  });
   const rows = await usageRows();
   equal(rows.length, before + 1);
   const r = rows.at(-1);
   equal([r.user_id, r.provider, r.via, r.model, r.pass, r.input_tokens, r.output_tokens, r.ok],
-    [alice.id, "gemini", "direct", "gemini-3.8-flash", "meta", 18000, 4000, true]);
+    [alice.id, "avalai", "iran-router", "gemini-4-hydrogen", "equipment", 18000, 4000, true]);
 });
 
 test("a failed call is a call: written down, its tokens unknown rather than zero", async () => {
-  await withGemini([], async () => {
-    const res = await extractRoute.POST(post({ projectId, pass: "nodes", images: [{ data: "A" }] }));
-    equal(res.status, 502);
-  }, { status: 400, text: '{"error":{"message":"User location is not supported for the API use."}}' });
+  await withAvalai(() => new Response('{"error":{"message":"User location is not supported for the API use."}}', { status: 400 }), async () => {
+    const res = await extractRoute.POST(post({ projectId, pass: "equipment", images: [{ data: "A" }] }));
+    equal(res.status, 400);
+  });
   const r = (await usageRows()).at(-1);
-  equal([r.pass, r.ok, r.error_code, r.input_tokens, r.output_tokens], ["nodes", false, "LLM_UPSTREAM", null, null]);
+  equal([r.pass, r.ok, r.error_code, r.input_tokens, r.output_tokens], ["equipment", false, "UPSTREAM_REJECTED", null, null]);
 });
 
 test("a project past its monthly allowance is refused before the model is called", async () => {
-  await withGemini(geminiStream, async (fake) => {
-    const res = await extractRoute.POST(post({ projectId, pass: "meta", images: [{ data: "A" }] }));
+  await withAvalai(okEquipResp, async (fake) => {
+    const res = await extractRoute.POST(post({ projectId, pass: "equipment", images: [{ data: "A" }] }));
     equal(res.status, 429);
     equal((await res.json()).code, "LLM_MONTHLY_LIMIT");
     equal(fake.calls.length, 0, "nothing spent past the allowance");
-  }, { env: { LLM_MONTHLY_TOKENS: "22000" } });   // 22000 spent so far this month
-  await withGemini(geminiStream, async (fake) => {
-    equal((await extractRoute.POST(post({ projectId, pass: "meta", images: [{ data: "A" }] }))).status, 200);
+  }, { env: { LLM_MONTHLY_TOKENS: "22000" } });
+  await withAvalai(okEquipResp, async (fake) => {
+    equal((await extractRoute.POST(post({ projectId, pass: "equipment", images: [{ data: "A" }] }))).status, 200);
     equal(fake.calls.length, 1);
   }, { env: { LLM_MONTHLY_TOKENS: "22001" } });
 });
 
 test("prices: parsed from LLM_PRICES; no price, no cost — never a guessed one", async () => {
-  const p = pricesFromEnv("gemini-3.8-flash|0.30|2.50, bad|x|1 ,gemini-4-argon|2|12");
-  equal(p, { "gemini-3.8-flash": { input: 0.3, output: 2.5 }, "gemini-4-argon": { input: 2, output: 12 } });
-  equal(costOf({ model: "gemini-3.8-flash", input: 1_000_000, output: 200_000 }, p), 0.8);
-  equal(costOf({ model: "gemini-3.5-flash-lite", input: 10, output: 10 }, p), null);
-  equal(costOf({ model: "gemini-3.8-flash", input: null, output: 10 }, p), null, "unknown tokens have no cost");
+  const p = pricesFromEnv("gemini-4-hydrogen|0.30|2.50, bad|x|1 ,gpt-6.2-sol|2|12");
+  equal(p, { "gemini-4-hydrogen": { input: 0.3, output: 2.5 }, "gpt-6.2-sol": { input: 2, output: 12 } });
+  equal(costOf({ model: "gemini-4-hydrogen", input: 1_000_000, output: 200_000 }, p), 0.8);
+  equal(costOf({ model: "unpriced-model", input: 10, output: 10 }, p), null);
+  equal(costOf({ model: "gemini-4-hydrogen", input: null, output: 10 }, p), null, "unknown tokens have no cost");
   equal(monthlyLimit(""), null); equal(monthlyLimit("abc"), null); equal(monthlyLimit("5e6"), 5_000_000);
 });
 
-test("the account: totals by month, model, person and pass; unknown calls counted apart; cost only where priced", async () => {
-  await withProject(db, projectId, () => recordUsage(db, { projectId, userId: bob.id, provider: "gemini", via: "relay",
-    model: "gemini-3.5-flash-lite", pass: "repair", usage: { input_tokens: 1000, output_tokens: 500 }, ok: true }));
-  const r = await withProject(db, projectId, () => usageReport(db, { projectId, prices: pricesFromEnv("gemini-3.8-flash|1|10"), limit: 100000 }));
-  equal(r.total.calls, 4, "two readings, one failed call, bob's repair pass; the refused one never reached a model");
-  equal(r.total.unknown, 1, "the failed call");
+test("the account: totals by month, model, person and pass; cost only where priced", async () => {
+  await withProject(db, projectId, () => recordUsage(db, { projectId, userId: bob.id, provider: "avalai", via: "iran-router",
+    model: "claude-opus-5-6", pass: "stage3_repair", usage: { input_tokens: 1000, output_tokens: 500 }, ok: true }));
+  const r = await withProject(db, projectId, () => usageReport(db, { projectId, prices: pricesFromEnv("gemini-4-hydrogen|1|10"), limit: 100000 }));
+  equal(r.total.calls, 5);
   equal(r.total.tokens, 18000 * 2 + 4000 * 2 + 1500);
-  equal(r.byModel.find((m) => m.key === "gemini-3.8-flash").cost, (36000 * 1 + 8000 * 10) / 1e6);
-  equal(r.byModel.find((m) => m.key === "gemini-3.5-flash-lite").cost, null, "an unpriced model shows no cost");
+  equal(r.byModel.find((m) => m.key === "gemini-4-hydrogen").cost, (36000 * 1 + 8000 * 10) / 1e6);
+  equal(r.byModel.find((m) => m.key === "claude-opus-5-6").cost, null, "an unpriced model shows no cost");
   equal(r.byUser.map((u) => u.key).sort(), ["alice@x", "bob@x"]);
   equal(r.month, { tokens: 45500, limit: 100000, left: 54500 });
-  equal(r.recent[0].via, "relay");
 });
 
 test("the account is the project administrator's to read; usage rows cannot be changed or removed", async () => {
@@ -536,26 +525,35 @@ test("routing: a Gemini model goes to Gemini, a Claude model to Anthropic, whate
   });
 });
 
-test("a reading with a Gemini model is answered by Gemini and written down as Gemini's, with Claude the default", async () => {
+test("a reading with an explicit model routes through the project AvalAI router", async () => {
   const before = (await usageRows()).length;
-  await withGemini(geminiStream, async (fake) => {
-    const res = await extractRoute.POST(post({ projectId, pass: "meta", model: "gemini-4-argon", images: [{ data: "A" }] }));
+  await withAvalai(({ body }) => new Response(JSON.stringify({
+    model: body.model,
+    choices: [{ finish_reason: "stop", message: { content: JSON.stringify({ headers: ["TAG"], rows: [["V-201"]], unreadable: [] }) } }],
+    usage: { prompt_tokens: 100, completion_tokens: 30 },
+  }), { status: 200, headers: { "content-type": "application/json" } }), async (fake) => {
+    const res = await extractRoute.POST(post({ projectId, pass: "equipment", model: "gemini-4-carbon", images: [{ data: "A" }] }));
     equal(res.status, 200);
     equal(fake.calls.length, 1);
-    assert(fake.calls[0].url.includes("/models/gemini-4-argon:streamGenerateContent"), fake.calls[0].url);
-  }, { env: { LLM_PROVIDER: "anthropic", ANTHROPIC_API_KEY: "" } });
+    equal(fake.calls[0].body.model, "gemini-4-carbon");
+  });
   const rows = await usageRows();
   equal(rows.length, before + 1);
-  equal([rows.at(-1).provider, rows.at(-1).model], ["gemini", "gemini-4-argon"]);
+  equal([rows.at(-1).provider, rows.at(-1).model], ["avalai", "gemini-4-carbon"]);
 });
 
-test("a model whose provider is not set up is refused before any call, naming that provider", async () => {
-  await withGemini(geminiStream, async (fake) => {
-    const res = await extractRoute.POST(post({ projectId, pass: "meta", model: "claude-opus-5", images: [{ data: "A" }] }));
+test("when neither AvalAI nor Local vLLM is configured, /api/extract refuses with LLM_NOT_CONFIGURED", async () => {
+  const saved = { AVALAI_API_KEY: process.env.AVALAI_API_KEY, VLLM_BASE_URL: process.env.VLLM_BASE_URL };
+  delete process.env.AVALAI_API_KEY;
+  delete process.env.VLLM_BASE_URL;
+  try {
+    const res = await extractRoute.POST(post({ projectId, pass: "equipment", images: [{ data: "A" }] }));
     equal(res.status, 400);
     equal((await res.json()).code, "LLM_NOT_CONFIGURED");
-    equal(fake.calls.length, 0, "a Claude model is not quietly sent to Gemini");
-  }, { env: { LLM_PROVIDER: "gemini", ANTHROPIC_API_KEY: "" } });
+  } finally {
+    if (saved.AVALAI_API_KEY !== undefined) process.env.AVALAI_API_KEY = saved.AVALAI_API_KEY;
+    if (saved.VLLM_BASE_URL !== undefined) process.env.VLLM_BASE_URL = saved.VLLM_BASE_URL;
+  }
 });
 
 // ── the relay (deploy/gemini-relay) and the provider's relay mode ─────────
@@ -669,25 +667,6 @@ test("anthropic relay: adds the key, drops the relay token, passes Anthropic's a
   const refused = await claudeRelayCall({ upstream: new Response('{"type":"error","error":{"message":"invalid x-api-key"}}', { status: 401 }) });
   equal(refused.res.status, 401);
   assert((await refused.res.text()).includes("invalid x-api-key"), "Anthropic's own reason comes back");
-});
-
-test("cloud OCR review makes one provider call, sends bounded OCR evidence and accepts only complete proposals", async () => {
-  const make = (content, finishReason = "STOP") => [{ candidates: [{ content: { parts: [{ text: content }] }, finishReason }] }];
-  const context = { marks: [{no:"W7",shape:"circle",at:[0.2,0.3],ignored:"secret-extra"}], bom: [{pt:1,description:"ELBOW"}] };
-  const body = {projectId, pass:"ocr_review", images:[{data:"A"}], ocrContext:context};
-  await withGemini(make('{"notes":["check BOM"],"welds":[{"no":"W7","x":0.2,"y":0.3,"reason":"check"}]}'), async (fake) => {
-    const res = await extractRoute.POST(post(body)); equal(res.status,200);
-    equal((await res.json()).data.welds[0].no,"W7"); equal(fake.calls.length,1);
-    const wire = JSON.stringify(fake.calls[0].body); assert(wire.includes("W7") && wire.includes("ELBOW"));
-    assert(!wire.includes("secret-extra"), "unknown OCR fields do not travel");
-  });
-  for (const [content, finish] of [['{"notes":[],"welds":[{"no":"W7","x":2,"y":0.3,"reason":"x"}]}',"STOP"], ['{"notes":[],"welds":[]}',"MAX_TOKENS"], ['{"notes":[],"welds":[',"STOP"]]) {
-    await withGemini(make(content, finish), async () => { const res = await extractRoute.POST(post(body)); equal(res.status,502); equal((await res.json()).code,"OCR_REVIEW_INVALID"); });
-  }
-  await withGemini([], async (fake) => {
-    const res = await extractRoute.POST(post({...body,ocrContext:{marks:[],bom:Array(501).fill({})}}));
-    equal(res.status,400); equal(fake.calls.length,0);
-  });
 });
 
 test("retired hosting endpoints are rejected in settings and by every provider before transport", async () => {

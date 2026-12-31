@@ -217,6 +217,8 @@ test("15. Wave 3 & 4 tables (migrations 167..172) enforce FORCE RLS, RESTRICTIVE
     "ai_routing_profile",
     "ai_extraction_audit",
     "project_ai_settings_audit",
+    "piping_extraction_staging",
+    "piping_staging_edit_audit",
   ];
   const { rows: rlsRows } = await db.query(
     `SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity
@@ -226,10 +228,10 @@ test("15. Wave 3 & 4 tables (migrations 167..172) enforce FORCE RLS, RESTRICTIVE
       ORDER BY c.relname`,
     [wave34Tables],
   );
-  equal(rlsRows.length, wave34Tables.length, "all 16 Wave 3-4 tables exist");
+  equal(rlsRows.length, wave34Tables.length, "all Wave 3-4 + staging tables exist");
   assert(
     rlsRows.every((r) => r.relrowsecurity && r.relforcerowsecurity),
-    `every Wave 3-4 table must have ENABLE + FORCE RLS: ${JSON.stringify(rlsRows.filter((r) => !r.relrowsecurity || !r.relforcerowsecurity))}`,
+    `every Wave 3-4 + staging table must have ENABLE + FORCE RLS: ${JSON.stringify(rlsRows.filter((r) => !r.relrowsecurity || !r.relforcerowsecurity))}`,
   );
 
   // Verify cross-project & RESTRICTIVE contract_isolation + Append-Only immutability on ai_extraction_audit under app_rw
@@ -263,6 +265,44 @@ test("15. Wave 3 & 4 tables (migrations 167..172) enforce FORCE RLS, RESTRICTIVE
     () => withProject(db, A, () => db.query(`UPDATE ai_extraction_audit SET tier = 'T5'`)),
     "permission denied",
     "app_rw cannot UPDATE Append-Only ai_extraction_audit",
+  );
+
+  // Migration 176: piping_extraction_staging & Append-Only piping_staging_edit_audit under app_rw
+  let stg1Id = null;
+  await withProject(db, A, async () => {
+    const { rows: [s1] } = await db.query(
+      `INSERT INTO piping_extraction_staging (project_id, contract_id, doc_no, revision, source_track, payload)
+       VALUES ($1,$2,'ISO-PG-1','0','GROUNDED_AI','{}'::jsonb) RETURNING id`,
+      [A, c1.id],
+    );
+    stg1Id = s1.id;
+    await db.query(
+      `INSERT INTO piping_extraction_staging (project_id, contract_id, doc_no, revision, source_track, payload)
+       VALUES ($1,$2,'ISO-PG-2','0','GROUNDED_AI','{}'::jsonb)`,
+      [A, c2.id],
+    );
+    await db.query(
+      `INSERT INTO piping_staging_edit_audit (project_id, contract_id, staging_id, path, field, kind, before_value, after_value)
+       VALUES ($1,$2,$3,'meta.rev','rev','changed','"0"'::jsonb,'"1"'::jsonb)`,
+      [A, c1.id, stg1Id],
+    );
+  });
+  await withProject(db, B, async () => {
+    equal((await db.query(`SELECT count(*)::int AS n FROM piping_extraction_staging`)).rows[0].n, 0, "Project B sees zero Project A staging rows");
+  });
+  const stgC1 = await withContract(db, A, c1.id, () => db.query(`SELECT doc_no FROM piping_extraction_staging ORDER BY doc_no`));
+  const stgC2 = await withContract(db, A, c2.id, () => db.query(`SELECT doc_no FROM piping_extraction_staging ORDER BY doc_no`));
+  equal(stgC1.rows.map((r) => r.doc_no), ["ISO-PG-1"], "Contract 1 sees only its own piping_extraction_staging rows");
+  equal(stgC2.rows.map((r) => r.doc_no), ["ISO-PG-2"], "Contract 2 sees only its own piping_extraction_staging rows");
+  await throws(
+    () => withProject(db, A, () => db.query(`UPDATE piping_staging_edit_audit SET reason = 'tamper'`)),
+    "permission denied",
+    "app_rw cannot UPDATE Append-Only piping_staging_edit_audit",
+  );
+  await throws(
+    () => withProject(db, A, () => db.query(`DELETE FROM piping_staging_edit_audit`)),
+    "permission denied",
+    "app_rw cannot DELETE Append-Only piping_staging_edit_audit",
   );
 });
 

@@ -264,14 +264,14 @@ const ROUTES = walk("app/api").filter((p) => /route\.js$/.test(p)).map(rel);
 const ID_PARAM = /\b(documentId|document_id|accessoryId|allocationId|warningId|markUid|markIdentity)\b/;
 const REVIEWED_ROUTES = {
   // isometric-only: must refuse a non-isometric document / child id through lib/db/run-scope.mjs
-  guarded: ["app/api/bom-allocations/route.js", "app/api/iso-equipment/route.js", "app/api/mark-warnings/route.js", "app/api/overview/route.js", "app/api/piping/standards/route.js", "app/api/runs/route.js",
+  guarded: ["app/api/bom-allocations/route.js", "app/api/extract/route.js", "app/api/iso-equipment/route.js", "app/api/mark-warnings/route.js", "app/api/overview/route.js", "app/api/piping/staging/route.js", "app/api/piping/standards/route.js", "app/api/runs/route.js",
     "app/api/runs/[id]/route.js", "app/api/validation/route.js"],
   // address documents by id but are type-agnostic BY DESIGN (a document / revision / file is any discipline's) or have their own discipline pass
   typeAgnostic: ["app/api/documents/route.js", "app/api/revisions/route.js", "app/api/pid/route.js", "app/api/sld/route.js"],
 };
 const READS_ISO_TABLES = /\b(bom_allocation|iso_equipment|sheet_mark_(identity|warning)|iso_bom_row)\b/;
 const ISO_REPOS = {
-  guarded: ["lib/db/repos/bom-allocation.mjs", "lib/db/repos/iso-equipment.mjs", "lib/db/repos/mark-identity.mjs", "lib/db/repos/validation.mjs", "app/api/mark-warnings/route.js"],
+  guarded: ["lib/db/repos/bom-allocation.mjs", "lib/db/repos/iso-equipment.mjs", "lib/db/repos/mark-identity.mjs", "lib/db/repos/piping-staging.mjs", "lib/db/repos/validation.mjs", "app/api/mark-warnings/route.js"],
   // read or write these tables only as part of a guarded caller's isometric flow (document ids that already passed a guard), never reachable on their own
   reachedOnlyViaGuarded: ["lib/db/repos/line-list.mjs", "lib/db/repos/register-persistence.mjs", "lib/db/repos/revision-lifecycle.mjs", "lib/engineering/validation.mjs", "lib/sheet/weld-list-identity.mjs"],
 };

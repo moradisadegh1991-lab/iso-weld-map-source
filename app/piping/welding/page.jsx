@@ -6,7 +6,6 @@ import TableKit from "../../../components/ui/TableKit";
 import Tabs from "../../../components/ui/Tabs";
 import Fold from "../../../components/ui/Fold";
 import WeldingGovernancePanel from "../../../components/piping/WeldingGovernancePanel";
-import PipingShellHeader from "../../../components/piping/PipingShellHeader";
 import { usePrefs } from "../../../lib/client/prefs.mjs";
 
 /**
@@ -69,7 +68,6 @@ export default function WeldingPage() {
         <h1>{t("pi.wd.title")}</h1>
         <span className="sub">{t("pi.wd.sub", { welders: welders.length, welds: welds.length })}</span>
       </div>
-      <PipingShellHeader active="welding" projectId={projectId} badges={{ welding: welds.filter((w) => !w.is_accepted).length }} />
       {(wdErr || wlErr) && <p className="err" role="alert">{wdErr || wlErr}</p>}
       {msg && <p className="err">{msg}</p>}
 

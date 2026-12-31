@@ -7,7 +7,6 @@ import { AREAS } from "../../lib/platform/areas.mjs";
 import ReportSetup, { UserDuties } from "../../components/workflow/ReportSetup";
 import TableKit from "../../components/ui/TableKit";
 import Fold from "../../components/ui/Fold";
-import HybridRoutingPanel from "../../components/piping/HybridRoutingPanel";
 
 /**
  * Users and access.
@@ -474,8 +473,41 @@ function Usage({ projectId, call }) {
         </TableKit>
       )}
     </div>
-    <HybridRoutingPanel projectId={projectId} />
+    <AdminAiEfficiencySummary projectId={projectId} />
   </>;
+}
+
+function AdminAiEfficiencySummary({ projectId }) {
+  const { call } = usePlatform();
+  const [info, setInfo] = useState(null);
+  useEffect(() => {
+    if (!projectId) return;
+    let gone = false;
+    call(`/api/settings/piping-ai?projectId=${projectId}`).then((r) => { if (!gone) setInfo(r); }).catch(() => {});
+    return () => { gone = true; };
+  }, [projectId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const s = info?.efficiency?.summary;
+  return (
+    <div className="card" data-admin-ai-efficiency>
+      <div className="row" style={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+        <div>
+          <h2 style={{ margin: 0 }}>کارایی خط لوله هیبرید و روتر هوش مصنوعی</h2>
+          <p className="muted sm" style={{ margin: "2px 0 0" }}>
+            تنظیم کلیدهای رمزنگاری‌شده و مدل‌های AvalAI / Local vLLM به‌صورت یکپارچه در تنظیمات پروژه انجام می‌شود.
+          </p>
+        </div>
+        <a className="btn ghost sm" href="/project#piping-ai">تنظیمات پایپینگ و AI</a>
+      </div>
+      {s && (
+        <div className="kpis" style={{ marginTop: 8 }}>
+          <div className="kpi"><div className="v mono">{s.estimatedTokenSavingsPct ?? 0}%</div><div className="l">صرفه‌جویی توکن</div></div>
+          <div className="kpi"><div className="v mono">{s.zeroTokenRuns ?? 0}</div><div className="l">اجراهای بدون توکن (T0–T2)</div></div>
+          <div className="kpi"><div className="v mono">{s.totalCachedTokens ?? 0}</div><div className="l">توکن کش ضمنی</div></div>
+          <div className="kpi"><div className="v mono">${s.totalCostUsd ?? 0}</div><div className="l">هزینه برآوردی</div></div>
+        </div>
+      )}
+    </div>
+  );
 }
 
 const JOB_KIND_FA = {

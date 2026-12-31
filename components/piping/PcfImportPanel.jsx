@@ -3,8 +3,6 @@ import { useEffect, useState } from "react";
 import { usePlatform } from "../../lib/client/platform.mjs";
 import { usePrefs } from "../../lib/client/prefs.mjs";
 import TableKit from "../ui/TableKit";
-import IfcGateAndStandardsPanel from "./IfcGateAndStandardsPanel";
-import HybridRoutingPanel from "./HybridRoutingPanel";
 
 /**
  * Native PCF / IDF Isometric Importer (PR-2.2).
@@ -257,8 +255,6 @@ export default function PcfImportPanel({ projectId: propProjectId = null, onComm
           </TableKit>
         )}
       </div>
-      <IfcGateAndStandardsPanel projectId={projectId} />
-      <HybridRoutingPanel projectId={projectId} />
     </div>
   );
 }

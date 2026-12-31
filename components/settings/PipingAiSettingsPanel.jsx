@@ -264,12 +264,20 @@ export default function PipingAiSettingsPanel({ projectId: propProjectId = null,
               </div>
 
               <div className="field">
-                <label>{t("w4.set.avalaiT3")}</label>
-                <input dir="ltr" disabled={!editable} value={form.avalai_model_t3} onChange={(e) => setForm({ ...form, avalai_model_t3: e.target.value })} />
+                <label>Stage 1 Model — BOM &amp; Title Block (AvalAI)</label>
+                <input dir="ltr" disabled={!editable} value={form.avalai_model_stage1 || "gemini-4-hydrogen"} onChange={(e) => setForm({ ...form, avalai_model_stage1: e.target.value })} />
               </div>
               <div className="field">
-                <label>{t("w4.set.avalaiT4")}</label>
-                <input dir="ltr" disabled={!editable} value={form.avalai_model_t4_secondary} onChange={(e) => setForm({ ...form, avalai_model_t4_secondary: e.target.value })} />
+                <label>Stage 2 Model — SoM Geometry &amp; Welds (AvalAI)</label>
+                <input dir="ltr" disabled={!editable} value={form.avalai_model_stage2 || form.avalai_model_t3 || "gpt-6.2-sol"} onChange={(e) => setForm({ ...form, avalai_model_stage2: e.target.value, avalai_model_t3: e.target.value })} />
+              </div>
+              <div className="field">
+                <label>Stage 3/4 Model — Escalation &amp; Dual Consensus (AvalAI)</label>
+                <input dir="ltr" disabled={!editable} value={form.avalai_model_stage3_escalation || form.avalai_model_t4_secondary || "claude-opus-5-6"} onChange={(e) => setForm({ ...form, avalai_model_stage3_escalation: e.target.value, avalai_model_t4_secondary: e.target.value })} />
+              </div>
+              <div className="field">
+                <label>ICMAP 1-Shot Symbol Legend URI (اختیاری)</label>
+                <input dir="ltr" disabled={!editable} placeholder="/legend/icmap-iso-legend.png یا data:image/png;base64,..." value={form.symbol_legend_uri || ""} onChange={(e) => setForm({ ...form, symbol_legend_uri: e.target.value })} />
               </div>
 
               <div className="field">
@@ -301,12 +309,12 @@ export default function PipingAiSettingsPanel({ projectId: propProjectId = null,
               </div>
 
               <div className="field">
-                <label>{t("w4.set.vllmT3")}</label>
-                <input dir="ltr" disabled={!editable} value={form.vllm_model_t3} onChange={(e) => setForm({ ...form, vllm_model_t3: e.target.value })} />
+                <label>Local vLLM High-Accuracy (Primary)</label>
+                <input dir="ltr" disabled={!editable} value={form.vllm_model_t3 || "Qwen/Qwen3-VL-32B-Instruct"} onChange={(e) => setForm({ ...form, vllm_model_t3: e.target.value })} />
               </div>
               <div className="field">
-                <label>{t("w4.set.vllmT4")}</label>
-                <input dir="ltr" disabled={!editable} value={form.vllm_model_t4} onChange={(e) => setForm({ ...form, vllm_model_t4: e.target.value })} />
+                <label>Local vLLM Compact 24GB GPU (Secondary)</label>
+                <input dir="ltr" disabled={!editable} value={form.vllm_model_t4 || "Qwen/Qwen3-VL-8B-Instruct"} onChange={(e) => setForm({ ...form, vllm_model_t4: e.target.value })} />
               </div>
 
               <div className="field">
@@ -334,10 +342,41 @@ export default function PipingAiSettingsPanel({ projectId: propProjectId = null,
                 </div>
               </div>
             </div>
-            <label className="sm" style={{ display: "inline-flex", gap: 6, alignItems: "center", marginTop: 8 }}>
-              <input type="checkbox" disabled={!editable} checked={Boolean(form.use_flex_tier)} onChange={(e) => setForm({ ...form, use_flex_tier: e.target.checked })} />
-              {t("w4.ai.flex")}
-            </label>
+            <div className="row" style={{ gap: 14, flexWrap: "wrap", alignItems: "center", marginTop: 8 }}>
+              <label className="sm" style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
+                <input type="checkbox" disabled={!editable} checked={Boolean(form.use_flex_tier)} onChange={(e) => setForm({ ...form, use_flex_tier: e.target.checked })} />
+                {t("w4.ai.flex")}
+              </label>
+              <label className="sm" style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
+                <input type="checkbox" disabled={!editable} checked={Boolean(form.enable_dual_consensus)} onChange={(e) => setForm({ ...form, enable_dual_consensus: e.target.checked })} />
+                اجماع دوخانواده‌ای خودکار روی برگ‌های با اطمینان پایین (Dual-Family Consensus)
+              </label>
+              {editable && (
+                <button
+                  type="button"
+                  className="btn ghost sm"
+                  onClick={() => setForm({
+                    ...form,
+                    quality_profile: "MAX_ACCURACY",
+                    vision_detail: "high",
+                    max_output_tokens: 12288,
+                    request_timeout_sec: 240,
+                    reasoning_effort: "medium",
+                    auto_repair_rounds: 2,
+                    redact_logo_only: true,
+                    avalai_model_stage1: "gemini-4-hydrogen",
+                    avalai_model_stage2: "gpt-6.2-sol",
+                    avalai_model_stage3_escalation: "claude-opus-5-6",
+                    avalai_model_t3: "gpt-6.2-sol",
+                    avalai_model_t4_secondary: "claude-opus-5-6",
+                    vllm_model_t3: "Qwen/Qwen3-VL-32B-Instruct",
+                    vllm_model_t4: "Qwen/Qwen3-VL-8B-Instruct",
+                  })}
+                >
+                  بازنشانی به مدل‌های ۲۰۲۶ (Late-2026 Defaults)
+                </button>
+              )}
+            </div>
           </Fold>
 
           {/* CARD 2: Data Sovereignty & Title-Block Redaction */}

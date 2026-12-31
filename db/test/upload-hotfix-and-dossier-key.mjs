@@ -101,25 +101,35 @@ test("1. Multi-page real isometric PDF extracts single sheet via pdf-lib and upl
   }
 });
 
-test("2. /api/extract uploads images ONCE via multipart, fans out passes server-side, and reuses uploadId for repair with 0 bytes re-upload", async () => {
+test("2. /api/extract uploads images ONCE via multipart, runs unified grounded hybrid stages, and enforces per-user uploadId isolation", async () => {
   const saved = { fetch: globalThis.fetch, env: { ...process.env } };
   let upstreamCalls = 0;
   Object.assign(process.env, {
-    LLM_PROVIDER: "openai-compatible",
-    LLM_BASE_URL: "http://127.0.0.1:8099/v1",
-    LLM_API_KEY: "test-key",
-    LLM_MODEL: "test-vlm",
+    AI_ROUTING_MODE: "HYBRID_ONLINE_AVALAI",
+    AVALAI_BASE_URL: "https://api.avalai.ir/v1",
+    AVALAI_API_KEY: "aa-hotfix-test-key",
   });
 
   globalThis.fetch = async (_url, init) => {
     upstreamCalls += 1;
     const reqBody = JSON.parse(String(init.body || "{}"));
-    const promptText = JSON.stringify(reqBody.messages || []);
-    const payload = promptText.includes("CURRENT EXTRACTION")
-      ? { meta: { drawingNo: "ISO-100" }, nodes: [], edges: [], repairNotes: ["fixed"] }
-      : promptText.includes("Extract ONLY the route geometry")
-        ? { nps: 4, nodes: [{ id: "N1", type: "tie-in", E: 0, N: 0, EL: 1000 }], edges: [] }
-        : { meta: { drawingNo: "ISO-100", rev: "0", sheet: "1/1", nps: 4 }, bom: [] };
+    const sysText = String(reqBody.messages?.[0]?.content || "");
+    const payload = sysText.includes("STAGE 1")
+      ? {
+          meta: { drawingNo: "ISO-100", rev: "0", sheet: "1/1", nps: 4, materialFamily: "METALLIC", materialClass: "CS", mtoCoversWholeLine: false },
+          bom: [{ itemNo: 1, pt: 1, group: "PIPE", category: "pipe", description: "PIPE 4 IN", nps: 4, endType: "BW", materialFamily: "METALLIC", qty: 2, lengthMeters: 2 }],
+          cutLengths: [], notes: [], unreadable: [], uncertainties: [],
+        }
+      : {
+          nps: 4,
+          nodes: [
+            { id: "N1", anchorId: "J1", bomItemNo: null, pt: null, type: "tie-in", ref: "CONT-1", faceToFace: null, E: 0, N: 0, EL: 1000, px: 0.2, py: 0.5, confidence: 0.96, evidenceBox: [450, 150, 550, 250] },
+            { id: "N2", anchorId: "J2", bomItemNo: null, pt: null, type: "tie-in", ref: "CONT-2", faceToFace: null, E: 2000, N: 0, EL: 1000, px: 0.6, py: 0.5, confidence: 0.96, evidenceBox: [450, 550, 550, 650] },
+          ],
+          edges: [{ from: "N1", to: "N2", nps: 4, printedLengthMm: 2000, fittingToFitting: false }],
+          joints: [{ anchorId: "J1", bomItemNoA: null, bomItemNoB: 1, weldCategory: "FW", fittingToFitting: false, evidenceBox: [450, 150, 550, 250], confidence: 0.95 }],
+          unreadable: [],
+        };
     const sse =
       `data: ${JSON.stringify({ choices: [{ delta: { content: JSON.stringify(payload) }, finish_reason: "stop" }] })}\n\n` +
       `data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 100, completion_tokens: 40 } })}\n\n` +
@@ -128,11 +138,9 @@ test("2. /api/extract uploads images ONCE via multipart, fans out passes server-
   };
 
   try {
-    // 1x1 valid JPEG bytes (binary multipart — zero Base64 wire overhead)
     const tinyJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xd9]);
     const fd = new FormData();
     fd.append("projectId", projectId);
-    fd.append("passes", JSON.stringify(["meta", "nodes"]));
     fd.append("labels", JSON.stringify(["FULL SHEET"]));
     fd.append("image", new Blob([tinyJpeg], { type: "image/jpeg" }), "tile-0.jpg");
 
@@ -142,35 +150,19 @@ test("2. /api/extract uploads images ONCE via multipart, fans out passes server-
       body: fd,
     }));
     const body = await res.json();
-    equal(res.status, 200, `multipart bundle failed: ${JSON.stringify(body)}`);
+    equal(res.status, 200, `multipart grounded pipeline failed: ${JSON.stringify(body)}`);
     equal(body.transport, "multipart");
     equal(body.uploadBytes, tinyJpeg.length);
     assert(body.uploadId, "Expected server to return reusable uploadId");
-    equal(body.results?.meta?.ok, true);
-    equal(body.results?.nodes?.ok, true);
-    equal(upstreamCalls, 2, "Server must execute meta + nodes in parallel from ONE client upload");
+    assert(body.stagingId, "Expected raw AI output to persist into Staging Gate");
+    equal(body.stagingStatus, "STAGING_DRAFT");
+    equal(upstreamCalls, 2, "Server executes Stage 1 BOM + Stage 2 Geometry from ONE client upload");
 
-    // Repair pass reuses uploadId with 0 image bytes uploaded
-    const repRes = await extractRoute.POST(new Request("http://x/api/extract", {
-      method: "POST",
-      headers: { authorization: "Bearer hf|alice", "content-type": "application/json" },
-      body: JSON.stringify({
-        projectId,
-        pass: "repair",
-        uploadId: body.uploadId,
-        json: { meta: { drawingNo: "ISO-100" }, nodes: [] },
-        issues: ["check failed"],
-      }),
-    }));
-    const repBody = await repRes.json();
-    equal(repRes.status, 200, `repair via uploadId failed: ${JSON.stringify(repBody)}`);
-    equal(repBody.data?.repairNotes?.[0], "fixed");
-
-    // Cross-user isolation: bob cannot use alice's uploadId
+    // Cross-user isolation: bob cannot reuse alice's cached uploadId
     const bobRes = await extractRoute.POST(new Request("http://x/api/extract", {
       method: "POST",
       headers: { authorization: "Bearer hf|bob", "content-type": "application/json" },
-      body: JSON.stringify({ projectId, pass: "repair", uploadId: body.uploadId, json: {}, issues: [] }),
+      body: JSON.stringify({ projectId, uploadId: body.uploadId }),
     }));
     equal(bobRes.status, 410, "Another user must never be able to reference alice's cached uploadId");
   } finally {
@@ -227,12 +219,11 @@ test("3. Ed25519 key normalization handles quoted + escaped \\n, Base64 PEM, and
   }
 });
 
-test("4. PipingShellHeader active tab enforces pure white #ffffff contrast over dark blue background", async () => {
-  const hdrSrc = await readFile(path.join(process.cwd(), "components/piping/PipingShellHeader.jsx"), "utf8");
-  const cssSrc = await readFile(path.join(process.cwd(), "app/design.css"), "utf8");
-  assert(hdrSrc.includes("piping-station-tab--active"), "Active tab class missing");
-  assert(hdrSrc.includes("#ffffff"), "Active tab must set pure white #ffffff");
-  assert(cssSrc.includes("piping-station-tab--active") && cssSrc.includes("color:#ffffff !important"), "design.css must enforce #ffffff !important on active station tab");
+test("4. Duplicate PipingShellHeader is permanently deleted and /piping uses single-line active-profile pill linking to /project#piping-ai", async () => {
+  const pipingSrc = await readFile(path.join(process.cwd(), "app/piping/page.jsx"), "utf8");
+  assert(!pipingSrc.includes("PipingShellHeader"), "Duplicate PipingShellHeader navbar must be removed");
+  assert(pipingSrc.includes("data-active-profile-pill"), "Single-line active-profile status pill must be present in /piping header");
+  assert(pipingSrc.includes('href="/project#piping-ai"'), "Active profile pill must link to /project#piping-ai");
 });
 
 await run();

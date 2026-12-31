@@ -45,7 +45,7 @@ header .sub{font-size:11px;color:var(--dim)}
 .chip{font-family:var(--mono);font-size:10px;padding:3px 7px;border:1px solid var(--rule);border-radius:3px}
 
 /* intake */
-.intake{max-width:760px;margin:0 auto;padding:40px 20px;display:flex;flex-direction:column;gap:18px;width:100%}
+.intake{max-width:1120px;margin:0 auto;padding:24px 20px;display:flex;flex-direction:column;gap:18px;width:100%}
 .drop{border:1px dashed var(--rule);border-radius:6px;padding:56px 20px;text-align:center;cursor:pointer;
   transition:border-color .2s,background .2s}
 .drop:hover{border-color:var(--cy);background:rgba(67,160,180,.04)}

@@ -6,7 +6,6 @@ import TableKit from "../../components/ui/TableKit";
 import Fold from "../../components/ui/Fold";
 import { useRemove } from "../../lib/client/remove.mjs";
 import Tabs from "../../components/ui/Tabs";
-import PipingShellHeader from "../../components/piping/PipingShellHeader";
 import FlangeIntegrityPanel from "../../components/piping/FlangeIntegrityPanel";
 import NonMetallicQcPanel from "../../components/piping/NonMetallicQcPanel";
 import { usePrefs } from "../../lib/client/prefs.mjs";
@@ -55,7 +54,6 @@ export default function NdtJointsPage() {
         <h1>{t("ndtj.title")}</h1>
         <span className="sub">{t("ndtj.sub", { total: c.total, welded: c.welded, done: c.done, unknown: c.unknown })}</span>
       </div>
-      <PipingShellHeader active="qc" projectId={projectId} badges={{ qc: c.unknown }} />
       {msg && <p className={msg.ok ? "muted" : "err"}>{msg.text}</p>}
 
       {/* the same four counts as the line above, as summary cards */}

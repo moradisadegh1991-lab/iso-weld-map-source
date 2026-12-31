@@ -5,7 +5,6 @@ import { can, ACTIONS } from "../../../lib/authz.mjs";
 import TableKit from "../../../components/ui/TableKit";
 import Tabs from "../../../components/ui/Tabs";
 import Fold from "../../../components/ui/Fold";
-import PipingShellHeader from "../../../components/piping/PipingShellHeader";
 import { usePrefs } from "../../../lib/client/prefs.mjs";
 
 /**
@@ -44,7 +43,6 @@ export default function PipingOverview() {
         <h1>{tr("pi.ov.title")}</h1>
         <span className="sub">{tr("pi.ov.sub", { lines: data.lines.length, dwg: t.drawings, appr: t.drawingsApproved, welds: t.welds })}</span>
       </div>
-      <PipingShellHeader active="overview" projectId={projectId} badges={{ overview: open.length }} />
 
       <div className="kpis">
         <Kpi v={pct(t.welded, t.welds)} l={tr("pi.ov.k.welded")} b={tr("pi.ov.k.ofN", { a: t.welded, b: t.welds })} />
