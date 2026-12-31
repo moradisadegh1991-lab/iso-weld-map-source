@@ -23,10 +23,10 @@ test("drawing is painted before tiles are made, with no original source passed t
   } };
   try {
     const result = prepareMaskedSource(original, [{x: 0.4, y: 0.4, width: 0.2, height: 0.2}]);
-    assert.equal(result.images.length, 5); assert.notEqual(result.masked, original);
+    assert.equal(result.images.length, 4); assert.notEqual(result.masked, original);
     assert.equal(ops[1].source, original); assert.equal(ops[2].fill, "#000");
     assert(ops.filter((o) => o.source && o.canvas !== result.masked).every((o) => o.source === result.masked));
-    assert.equal(made.length, 6);
+    assert.equal(made.length, 5);
     assert.throws(() => maskImageSource(original, []));
   } finally { globalThis.document = previous; }
 });

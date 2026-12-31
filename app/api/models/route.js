@@ -9,25 +9,31 @@ import { resolveEndpoints } from "../../../lib/db/repos/llm-endpoints.mjs";
 import { resolveRuntimeAiRouterConfig } from "../../../lib/db/repos/ai-routing.mjs";
 
 const CHAT_VISION_MODEL_RE = /^(gemini|gpt-4|gpt-5|o1|o3|o4|claude|qwen|llama|mistral|pixtral|deepseek|grok)/i;
+const FRONTIER_VISION_RE = /^(claude-sonnet-4|claude-opus-4|gemini-2\.5-pro|gemini-3|gpt-5(?!-mini|-nano)|gpt-4\.1(?!-mini|-nano)|gpt-4o(?!-mini)|qwen.*vl-32b|qwen.*vl-72b)/i;
 const NON_CHAT_MODEL_RE = /(embed|embedding|whisper|tts|dall-e|imagen|moderation|rerank|audio|realtime|transcribe)/i;
 
-function buildModelEntries(ids, { provider, primaryId, secondaryId, notePrimary, noteSecondary }) {
+function buildModelEntries(ids, { provider, primaryId, secondaryId, notePrimary, noteSecondary, maxAccuracy = true }) {
   const ordered = [];
   const seen = new Set();
   const push = (id, note = "") => {
     const clean = String(id || "").trim();
     if (!clean || seen.has(clean)) return;
     seen.add(clean);
-    ordered.push({ id: clean, label: clean, note, provider, configured: true });
+    ordered.push({ id: clean, label: clean, note, provider, configured: true, frontier: FRONTIER_VISION_RE.test(clean) });
   };
   if (primaryId) push(primaryId, notePrimary);
   if (secondaryId && secondaryId !== primaryId) push(secondaryId, noteSecondary);
 
-  const filtered = (Array.isArray(ids) ? ids : [])
+  const candidates = (Array.isArray(ids) ? ids : [])
     .filter((id) => !NON_CHAT_MODEL_RE.test(id))
-    .filter((id) => provider === "local_vllm" || CHAT_VISION_MODEL_RE.test(id))
-    .slice(0, 40);
-  for (const id of filtered) push(id, "");
+    .filter((id) => provider === "local_vllm" || CHAT_VISION_MODEL_RE.test(id));
+  // Sort frontier vision models ahead of mini/lite variants in MAX_ACCURACY mode
+  if (maxAccuracy) {
+    candidates.sort((a, b) => Number(FRONTIER_VISION_RE.test(b)) - Number(FRONTIER_VISION_RE.test(a)));
+  }
+  for (const id of candidates.slice(0, 40)) {
+    push(id, FRONTIER_VISION_RE.test(id) ? "مدل پرچم‌دار بینایی (حداکثر دقت)" : "");
+  }
   return ordered;
 }
 
@@ -69,7 +75,13 @@ export async function GET(request) {
 
     const routingProfile = {
       routing_mode: mode,
+      quality_profile: profile.quality_profile || "MAX_ACCURACY",
+      vision_detail: profile.vision_detail || "high",
+      max_output_tokens: Number(profile.max_output_tokens) || 8192,
+      auto_repair_rounds: Number.isFinite(Number(profile.auto_repair_rounds)) ? Number(profile.auto_repair_rounds) : 2,
+      reasoning_effort: profile.reasoning_effort || "medium",
       redact_title_block: Boolean(profile.redact_title_block),
+      redact_logo_only: profile.redact_logo_only !== false,
       avalai_base_url: rt.avalaiBaseUrl,
       avalai_model_t3: rt.avalaiModelT3,
       avalai_model_t4_secondary: rt.avalaiModelT4Secondary,

@@ -186,11 +186,49 @@ export default function PipingAiSettingsPanel({ projectId: propProjectId = null,
                 </select>
               </div>
               <div className="field">
+                <label>{t("w4.set.qualityProfile")}</label>
+                <select
+                  disabled={!editable}
+                  value={form.quality_profile || "MAX_ACCURACY"}
+                  onChange={(e) => {
+                    const qp = e.target.value;
+                    setForm({
+                      ...form,
+                      quality_profile: qp,
+                      ...(qp === "MAX_ACCURACY"
+                        ? { vision_detail: "high", max_output_tokens: Math.max(8192, Number(form.max_output_tokens) || 8192), reasoning_effort: "medium", auto_repair_rounds: Math.max(2, Number(form.auto_repair_rounds) || 2), redact_logo_only: true }
+                        : { vision_detail: "auto", reasoning_effort: "low" }),
+                    });
+                  }}
+                >
+                  <option value="MAX_ACCURACY">{t("w4.set.qualityMax")}</option>
+                  <option value="BALANCED">{t("w4.set.qualityBalanced")}</option>
+                </select>
+              </div>
+              <div className="field">
                 <label>{t("w4.set.reasoning")}</label>
-                <select disabled={!editable} value={form.reasoning_effort} onChange={(e) => setForm({ ...form, reasoning_effort: e.target.value })}>
+                <select disabled={!editable} value={form.reasoning_effort || "medium"} onChange={(e) => setForm({ ...form, reasoning_effort: e.target.value })}>
                   <option value="none">none</option>
                   <option value="low">low</option>
+                  <option value="medium">medium (MAX_ACCURACY)</option>
+                  <option value="high">high</option>
                 </select>
+              </div>
+              <div className="field">
+                <label>{t("w4.set.visionDetail")}</label>
+                <select disabled={!editable} value={form.vision_detail || "high"} onChange={(e) => setForm({ ...form, vision_detail: e.target.value })}>
+                  <option value="high">high (Recommended)</option>
+                  <option value="auto">auto</option>
+                  <option value="low">low</option>
+                </select>
+              </div>
+              <div className="field">
+                <label>{t("w4.set.maxTokens")}</label>
+                <input type="number" min="2048" max="32768" step="1024" disabled={!editable} value={form.max_output_tokens ?? 8192} onChange={(e) => setForm({ ...form, max_output_tokens: Number(e.target.value) })} />
+              </div>
+              <div className="field">
+                <label>{t("w4.set.autoRepair")}</label>
+                <input type="number" min="0" max="3" disabled={!editable} value={form.auto_repair_rounds ?? 2} onChange={(e) => setForm({ ...form, auto_repair_rounds: Number(e.target.value) })} />
               </div>
 
               <div className="field">
@@ -300,10 +338,16 @@ export default function PipingAiSettingsPanel({ projectId: propProjectId = null,
 
           {/* CARD 2: Data Sovereignty & Title-Block Redaction */}
           <Fold title={t("w4.set.card2")}>
-            <label className="sm" style={{ display: "inline-flex", gap: 6, alignItems: "center", marginBottom: 10 }}>
-              <input type="checkbox" disabled={!editable} checked={Boolean(form.redact_title_block)} onChange={(e) => setForm({ ...form, redact_title_block: e.target.checked })} />
-              {t("w4.ai.redact")}
-            </label>
+            <div style={{ display: "grid", gap: 6, marginBottom: 10 }}>
+              <label className="sm" style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
+                <input type="checkbox" disabled={!editable} checked={Boolean(form.redact_title_block)} onChange={(e) => setForm({ ...form, redact_title_block: e.target.checked })} />
+                {t("w4.ai.redact")}
+              </label>
+              <label className="sm" style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
+                <input type="checkbox" disabled={!editable || !form.redact_title_block} checked={form.redact_logo_only !== false} onChange={(e) => setForm({ ...form, redact_logo_only: e.target.checked })} />
+                {t("w4.set.redactLogoOnly")}
+              </label>
+            </div>
             <div className="grid2" style={{ gap: 10 }}>
               <div className="field">
                 <label>{t("w4.set.tbWidth")}</label>
