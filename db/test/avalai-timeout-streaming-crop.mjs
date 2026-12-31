@@ -442,7 +442,7 @@ test("2. POST /api/extract streams live SSE stage progress + heartbeats (streamP
     equal(jsonRes.status, 200);
     assert(String(jsonRes.headers.get("content-type") || "").includes("application/json"), "Non-stream request returns standard JSON");
     const jsonBody = await jsonRes.json();
-    equal(jsonBody.mode, "quality_3stage");
+    equal(jsonBody.mode, "quality_grounded_hybrid");
     equal(jsonBody.reconciliationReport.allPassed, true);
   } finally {
     globalThis.fetch = savedFetch;

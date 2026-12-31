@@ -22,14 +22,14 @@
 
 ---
 
-## نقشه ماژول‌های پیاده‌سازی‌شده (۱۵۵ میگریشن تا شماره `166` · ۸۷ صفحه · ۱۳۴ API)
+## نقشه ماژول‌های پیاده‌سازی‌شده (۱۷۶ میگریشن تا شماره `176` · پلتفرم جامع Digital EPC)
 
 | فاز چرخه عمر | ماژول‌ها و مسیرهای کلیدی |
 |---|---|
 | **۱. Pre-EPC & FEED** | ارزیابی صلاحیت (PQ)، مناقصات لیسانسور/طراح (ITB/TBE/CBE چندارزی در `/tenders`)، پورتال طراح و کنترل مدارک (`/documents/designer`, `/documents`)، استخراج P&ID و ایمپورت `DEXPI` (`/pid`). |
 | **۲. خرید، تدارکات و انبار** | لیست وندور مجاز با گیت سخت روی PO (`AVL` در `/tenders`)، MR/RFQ/PO (`/procurement`)، مایلستون‌های Expediting/FAT/TPI (`162`)، انبار MESC، قرنطینه MIR/MTC، رزرو اتمی (`/warehouse`) و ردیابی کامل `Heat Number` تا سرجوش (`161`). |
 | **۳. قراردادها و کنترل پروژه** | قراردادها، الحاقیه‌ها، ضمانت‌نامه‌ها، ادعاها (`/contracts`)، EPS/PMS/WBS/Activities/Planning/Progress (`/eps/*`)، ایمپورت MS Project XML و Primavera P6 `.xer` (`/api/eps/xer`)، EVM (`/controls`)، صورت‌وضعیت و کارکرد تأییدشده (`/work-approval`). |
-| **۴. مهندسی تفصیلی و پایپینگ** | ایزومتریک ۲D/3D، BOM Allocation، Cut Model، Tie-in، ایمپورت Native `PCF/IDF` (`/api/piping/pcf`)، Revision Delta، OCR محلی + مرور اختیاری AI (`/piping`) و دیسیپلین‌های سیویل، استراکچر، تجهیزات، رنگ و عایق، برق و ابزاردقیق. |
+| **۴. مهندسی تفصیلی و پایپینگ** | خط لوله یکپارچه **Quality-First Grounded Hybrid** (تریاژ چندصفحه‌ای A3، برداری PDF.js + RapidOCR ONNX + برچسب‌گذاری SoM `J1..Jn`، قفل BOM با `Zod`، حل‌کننده `Cauchy IRLS`، خوداصلاحی ۲ مرحله‌ای، روتر دوحالته `AvalAI` با مدل‌های ۲۰۲۶ `gemini-4-hydrogen` / `gpt-6.2-sol` / `claude-opus-5-6` و `Air-Gapped Local vLLM` با `Qwen3-VL-32B/8B`)، ایمپورت Native `PCF/IDF` (`/api/piping/pcf`)، **دروازه بازبینی و تأیید مهندس ناظر (HITL Staging Gate)** (`/api/piping/staging/**`) پیش از ثبت قطعی و قفل در دیتابیس تولید، دوقلوی سه‌بعدی `WebGPU` (`<= 100 draw calls`) + صادرات `PCF / GLB / IFC 4.3 / Cut List` (`/piping`) و دیسیپلین‌های سیویل، استراکچر، تجهیزات، رنگ و عایق، برق و ابزاردقیق. |
 | **۵. ساخت، AWP، کیفیت و HSE** | **Smart Work Front (AWP/CWP/IWP)** با ماتریس ۷-گیت (`/workfront`)، جوشکاری ASME IX و NDT تدریجی B31.3 (`/piping/welding`, `/ndt-joints`)، ITP/NCR/Punch (`/inspection`, `/quality`)، ایمنی e-PTW/گاز/LOTO/SIMOPS (`/hse`)، کار میدانی آفلاین PWA+QR (`/field`). |
 | **۶. گردش کار، فرم‌ساز و هوش پیش‌بینانه** | موتور گردش کار چندمرحله‌ای، فرم‌ساز پویا با فیلدهای شرطی قطعی (`lib/forms/conditional-engine.mjs`)، شماره‌گذاری درختی خودکار (`/project`)، بازیابی ۲۴ ساعته درخواست‌ها (`/desk`)، گزارش روزانه قراردادی (`/contract-reports`)، کنترل‌تاور ۹ ایجنت با HITL (`/agents`)، گراف واحد DAG + Blast Radius → RFSU + Material Swap (`/api/intelligence`). |
 | **۷. پیش‌راه‌اندازی، تحویل و O&M** | سیستم‌بندی (`/subsystems`)، Test Pack و Preservation (`/precom`)، گواهی‌های MC/RFC/RFSU (`/completions`)، کتابچه نهایی کیفیت مهروموم‌شده با Ed25519 و QR (`/api/dossier`, `/verify/[code]`)، استاندارد `CFIHOS 1.5` و ماژول O&M/WO/TAR/RBI + آداپتور SAP PM/Maximo (`/maintenance`). |
@@ -75,7 +75,7 @@ node --import ./tools/register.mjs tools/worker.mjs
 | `SESSION_SECRET` | کلید امضای کوکی نشست (دست‌کم ۳۲ کاراکتر) |
 | `ATTESTATION_PRIVATE_KEY_PEM` | کلید خصوصی دائمی Ed25519 برای امضای گواهی‌ها و کتابچه نهایی کیفیت |
 | `STORAGE_DRIVER` / `S3_*` | درایور ذخیره‌سازی فایل (`local` یا `s3` متصل به MinIO) |
-| `LLM_PROVIDER` / `LLM_BASE_URL` | ارائه‌دهنده اختیاری AI (فقط روی سرور؛ کلید API هرگز به مرورگر ارسال نمی‌شود) |
+| `AVALAI_API_KEY` / `VLLM_BASE_URL` | فال‌بک سرور برای روتر دوحالته پایپینگ (اولویت اول با خزانه رمزنگاری‌شده AES-256-GCM هر پروژه در `/project#piping-ai`؛ پیش‌فرض ۲۰۲۶: `gemini-4-hydrogen` → `gpt-6.2-sol` → `claude-opus-5-6` و محلی `Qwen/Qwen3-VL-32B-Instruct` / `8B`) |
 
 فهرست کامل متغیرها در [`.env.example`](.env.example) و راهنمای VPS در [`docs/DEPLOY-VPS.md`](docs/DEPLOY-VPS.md).
 

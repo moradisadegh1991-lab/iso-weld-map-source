@@ -180,7 +180,7 @@ test("2. 3-Stage BOM-Locked Pipeline catches missing BOM fitting in Stage 2 and 
     }));
     const body = await res.json();
     equal(res.status, 200, `3-stage extract failed: ${JSON.stringify(body)}`);
-    equal(body.mode, "quality_3stage");
+    equal(body.mode, "quality_grounded_hybrid");
     equal(body.repairRounds.length, 1, "Auto-repair ran 1 targeted round automatically on server");
     equal(body.repairRounds[0].accepted, true);
     equal(body.reconciliation.allPassed, true, `All 4 reconciliation gates must pass after auto-repair: ${JSON.stringify(body.reconciliation.gates)}`);

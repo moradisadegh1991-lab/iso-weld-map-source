@@ -8,8 +8,8 @@ import { withProject } from "../../../lib/db/scope.mjs";
 import { resolveEndpoints } from "../../../lib/db/repos/llm-endpoints.mjs";
 import { resolveRuntimeAiRouterConfig } from "../../../lib/db/repos/ai-routing.mjs";
 
-const CHAT_VISION_MODEL_RE = /^(gemini|gpt-4|gpt-5|o1|o3|o4|claude|qwen|llama|mistral|pixtral|deepseek|grok)/i;
-const FRONTIER_VISION_RE = /^(claude-sonnet-4|claude-opus-4|gemini-2\.5-pro|gemini-3|gpt-5(?!-mini|-nano)|gpt-4\.1(?!-mini|-nano)|gpt-4o(?!-mini)|qwen.*vl-32b|qwen.*vl-72b)/i;
+const CHAT_VISION_MODEL_RE = /^(gemini|gpt-4|gpt-5|gpt-6|o1|o3|o4|claude|qwen|llama|mistral|pixtral|deepseek|grok)/i;
+const FRONTIER_VISION_RE = /^(gpt-6\.2-sol|claude-opus-5-6|claude-sonnet-5-6|gemini-4-hydrogen|gemini-4-carbon|claude-sonnet-4|claude-opus-4|gemini-2\.5-pro|gemini-3|gpt-5(?!-mini|-nano)|gpt-4\.1(?!-mini|-nano)|gpt-4o(?!-mini)|qwen.*vl-32b|qwen.*vl-72b)/i;
 const NON_CHAT_MODEL_RE = /(embed|embedding|whisper|tts|dall-e|imagen|moderation|rerank|audio|realtime|transcribe)/i;
 
 function buildModelEntries(ids, { provider, primaryId, secondaryId, notePrimary, noteSecondary, maxAccuracy = true }) {
@@ -83,11 +83,16 @@ export async function GET(request) {
       redact_title_block: Boolean(profile.redact_title_block),
       redact_logo_only: profile.redact_logo_only !== false,
       avalai_base_url: rt.avalaiBaseUrl,
+      avalai_model_stage1: rt.avalaiModelStage1,
+      avalai_model_stage2: rt.avalaiModelStage2,
+      avalai_model_stage3_escalation: rt.avalaiModelStage3Escalation,
       avalai_model_t3: rt.avalaiModelT3,
       avalai_model_t4_secondary: rt.avalaiModelT4Secondary,
       vllm_base_url: rt.vllmBaseUrl,
       vllm_model_t3: rt.vllmModelT3,
       vllm_model_t4: rt.vllmModelT4,
+      enable_dual_consensus: rt.enableDualConsensus,
+      symbol_legend_uri: rt.symbolLegendUri || "",
       avalaiConfigured,
       vllmConfigured,
       avalaiSource: secretsMeta.avalaiApiKey.source,
@@ -124,12 +129,12 @@ export async function GET(request) {
         liveError: avalaiRemote.ok ? null : avalaiRemote.error,
       });
       projectModels.push(
-        ...buildModelEntries(avalaiRemote.models, {
+        ...buildModelEntries([rt.avalaiModelStage1, ...avalaiRemote.models], {
           provider: "avalai",
-          primaryId: rt.avalaiModelT3,
-          secondaryId: rt.avalaiModelT4Secondary,
-          notePrimary: "مدل پیش‌فرض استخراج پروژه (T3)",
-          noteSecondary: "مدل پیش‌فرض اصلاح / ارزیابی ثانویه (T4)",
+          primaryId: rt.avalaiModelStage2 || rt.avalaiModelT3,
+          secondaryId: rt.avalaiModelStage3Escalation || rt.avalaiModelT4Secondary,
+          notePrimary: "مرحله ۲: سرجوش‌گذاری و هندسه (پیش‌فرض ۲۰۲۶)",
+          noteSecondary: "مرحله ۳/۴: تشدید خوداصلاحی و اجماع دوگانه",
         }),
       );
     }
@@ -158,8 +163,8 @@ export async function GET(request) {
 
     const useVllmAsPrimary = mode === ROUTING_MODES.AIR_GAPPED_VLLM_ONLY || (!avalaiConfigured && vllmConfigured);
     const primaryProvider = useVllmAsPrimary ? "local_vllm" : "avalai";
-    const defaultModel = useVllmAsPrimary ? rt.vllmModelT3 : rt.avalaiModelT3;
-    const repairModel = useVllmAsPrimary ? (rt.vllmModelT4 || rt.vllmModelT3) : (rt.avalaiModelT4Secondary || rt.avalaiModelT3);
+    const defaultModel = useVllmAsPrimary ? rt.vllmModelT3 : (rt.avalaiModelStage2 || rt.avalaiModelT3);
+    const repairModel = useVllmAsPrimary ? (rt.vllmModelT3 || rt.vllmModelT4) : (rt.avalaiModelStage3Escalation || rt.avalaiModelT4Secondary || rt.avalaiModelT3);
 
     // Keep legacy providers visible (configured ones first) without overriding project router defaults
     const legacyProviders = legacy.providers.filter((p) => !projectProviders.some((pp) => pp.id === p.id));

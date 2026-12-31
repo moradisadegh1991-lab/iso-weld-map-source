@@ -366,24 +366,3 @@ input[type="checkbox"],input[type="radio"]{accent-color:var(--cy)}
   .lp-tile{min-height:0}
 }
 .dtable tr.warn td{color:var(--warn)}
-
-/* PipingShellHeader active lifecycle station tab: override `.card span { color: var(--dim) }` and `.page a { color: var(--cy) }` for crisp white contrast in all themes & languages (fa/en/ar). */
-.page [data-piping-shell-header] a.piping-station-tab,
-[data-piping-shell-header] a.piping-station-tab{text-decoration:none}
-.page [data-piping-shell-header] a.piping-station-tab.ghost span,
-[data-piping-shell-header] a.piping-station-tab.ghost span{color:var(--ink) !important}
-.page [data-piping-shell-header] a.piping-station-tab--active,
-.page [data-piping-shell-header] a.piping-station-tab--active span,
-[data-piping-shell-header] a.piping-station-tab--active,
-[data-piping-shell-header] a.piping-station-tab--active span{
-  background:#1d4ed8;
-  border-color:#1d4ed8;
-  color:#ffffff !important;
-  text-decoration:none;
-}
-.page [data-piping-shell-header] a.piping-station-tab--active:hover,
-[data-piping-shell-header] a.piping-station-tab--active:hover{
-  background:#1e40af;
-  border-color:#1e40af;
-  color:#ffffff !important;
-}

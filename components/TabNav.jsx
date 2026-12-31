@@ -2,30 +2,19 @@
 import { badgeFor } from "../lib/client/tab-badges.mjs";
 
 /**
- * The navigator for the right-hand pane.
- *
- * It replaced a plain strip of six buttons, and the reason is a real one.
- * On the first live extraction the engine raised exactly one warning — the
- * MTO listed a weld-neck flange that the model had not put in the geometry —
- * and that warning sat inside the اعتبارسنجی tab where nobody would see it
- * without going looking. A drawing that extracts cleanly and a drawing that
- * is quietly missing a component looked identical from here.
- *
- * So each entry carries the number that says whether it is worth opening. The
- * counts are neutral; only a real problem takes the warning colour, because a
- * badge that is always lit is a badge nobody reads.
+ * Display-only table navigator for the Supervisory Engineer Review Workbench.
+ * Raw JSON editing tab removed per CLAUDE.md (all edits strictly via FormDialog
+ * `MarkForm`, `BomForm`, `CutForm` or sheet right-click menu).
  */
-
 const TABS = [
-  { k: "weld",   label: "سرجوش",       hint: "رجیستر جوش‌ها" },
-  { k: "check",  label: "اعتبارسنجی",  hint: "تطابق هندسه با MTO" },
-  { k: "line",   label: "Line Data",   hint: "مشخصات خط" },
-  { k: "mto",    label: "MTO",         hint: "لیست متریال" },
-  { k: "cut",    label: "لیست برش",    hint: "قطعه‌های لوله برای کارگاه" },
-  { k: "json",   label: "JSON",        hint: "دادهٔ خام و ویرایش" },
-  { k: "equip",  label: "لیست تجهیزات", hint: "استخراج تگ و زیرسیستم" },
-  { k: "truth",  label: "حقیقت مرجع",  hint: "رجیستر پیمانکار و دقت" },
-  { k: "review", label: "بازبینی",     hint: "ثبت و تأیید" },
+  { k: "weld",   label: "سرجوش‌ها",     hint: "رجیستر سرجوش و نشانه‌ها" },
+  { k: "mto",    label: "BOM / MTO",    hint: "لیست متریال (ویرایش با BomForm)" },
+  { k: "cut",    label: "اسپول و برش",  hint: "قطعه‌های لوله و جدول برش" },
+  { k: "check",  label: "۴ دروازه",     hint: "تطابق ریاضی و Cauchy IRLS" },
+  { k: "delta",  label: "تفاوت رویژن",  hint: "Revision Delta پیش از ثبت تولید" },
+  { k: "ifc",    label: "گیت IFC",      hint: "چک‌لیست انتشار IFC و استانداردها" },
+  { k: "truth",  label: "حقیقت مرجع",   hint: "مقایسه با رجیستر پیمانکار" },
+  { k: "review", label: "سابقه تولید",  hint: "سوابق اجراهای تأییدشده" },
 ];
 
 export default function TabNav({ tab, setTab, model, data }) {
@@ -37,6 +26,7 @@ export default function TabNav({ tab, setTab, model, data }) {
         return (
           <button
             key={k}
+            type="button"
             className={on ? "on" : ""}
             onClick={() => setTab(k)}
             aria-current={on ? "page" : undefined}

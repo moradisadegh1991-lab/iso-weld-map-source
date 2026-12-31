@@ -72,7 +72,7 @@ export async function renderMarkedPng(src, items) {
   return cv.toDataURL("image/png");
 }
 
-export default function SheetMarkup({ protect = null, src, items = [], onChange, readOnly = false, height = 680, fileName = "iso-marked", onSeedEngine = null,
+export default function SheetMarkup({ protect = null, src, items = [], somAnchors = [], irlsOutliers = [], onChange, readOnly = false, height = 680, fileName = "iso-marked", onSeedEngine = null,
   selectedId: selectedProp, onSelect, attachId: attachProp, onAttach, states = null, legend = [], onEdit = null, onView = null, onAdd = null,
   hidden: hiddenProp = null, onToggleLayer = null, cuts = [] }) {
   const [zoom, setZoom] = useState(1);
@@ -400,6 +400,37 @@ export default function SheetMarkup({ protect = null, src, items = [], onChange,
                   width: 12, height: 12, borderRadius: "50%", background: "transparent",
                   border: on ? "2px solid #b8860b" : 0, cursor: on && !readOnly ? "grab" : "default", touchAction: "none",
                   pointerEvents: on && !readOnly ? "auto" : "none" }} />);
+          })}
+          {somAnchors.length > 0 && somAnchors.map((a) => {
+            const badge = a.badge || "HIGH";
+            const bg = badge === "MISS" ? "#dc2626" : badge === "MEDIUM" ? "#d97706" : "#15803d";
+            const hasOutlier = irlsOutliers.some((o) => String(o.edgeId || "").includes(a.anchorId));
+            return (
+              <div
+                key={`som-${a.anchorId}`}
+                data-som-anchor={a.anchorId}
+                data-som-badge={badge}
+                title={`${a.anchorId} · ${a.weldCategory || a.kindHint || "anchor"} · ${badge}${a.confidence != null ? ` (${Math.round(a.confidence * 100)}%)` : ""}${hasOutlier ? " · IRLS OUTLIER" : ""}`}
+                style={{
+                  position: "absolute",
+                  left: `${(Number(a.xNorm) || 0) * 100}%`,
+                  top: `${(Number(a.yNorm) || 0) * 100}%`,
+                  transform: "translate(-50%,-100%)",
+                  padding: "1px 4px",
+                  borderRadius: 4,
+                  fontSize: 10,
+                  fontWeight: 700,
+                  fontFamily: "monospace",
+                  background: hasOutlier ? "#991b1b" : bg,
+                  color: "#ffffff",
+                  border: "1px solid rgba(255,255,255,0.85)",
+                  pointerEvents: "none",
+                  zIndex: 5,
+                }}
+              >
+                {a.anchorId}{badge !== "HIGH" ? `·${badge}` : ""}
+              </div>
+            );
           })}
           {shown.map((m, mi) => {
             const p = isMark(m, drag?.id) && drag.p && drag.part !== "anchor" ? drag.p : m;

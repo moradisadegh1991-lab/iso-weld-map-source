@@ -186,7 +186,7 @@ test("PR-4.6 API + RBAC + Zero Leakage + Audit Log + Live Diagnostics + Router D
 });
 
 test("PR-4.6 & PR-4.7 Tri-Lingual i18n (fa/en/ar) covers Settings Center & Unified Piping Workbench", () => {
-  for (const key of ["w4.set.tabTitle", "w4.set.card1", "w4.set.card6", "w4.wb.step1", "w4.wb.step5", "w4.wb.dropTitle", "w4.wb.qcTabFlange"]) {
+  for (const key of ["w4.set.tabTitle", "w4.set.card1", "w4.set.card6", "w4.wb.view2d", "w4.wb.view3d", "w4.wb.viewSplit", "w4.wb.qcTabFlange"]) {
     assert(translate("fa", key) !== key && translate("en", key) !== key && translate("ar", key) !== key, `key ${key} translated in fa/en/ar`);
   }
 });

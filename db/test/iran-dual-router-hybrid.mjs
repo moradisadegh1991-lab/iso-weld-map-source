@@ -130,7 +130,7 @@ test("PR-4.4: Circuit Breaker trips after 3 consecutive AvalAI failures and fail
       const r = await router.readRois({ tier: "T3", rois: [{ edgeId: "SEG-1" }] });
       equal(r.status, "failover");
       equal(r.provider, "local_vllm");
-      equal(r.model, "Qwen/Qwen3-VL-8B-Instruct");
+      equal(r.model, "Qwen/Qwen3-VL-32B-Instruct");
       equal(r.usage.estimatedCostUsd, 0, "local vLLM costs $0");
     }
     equal(router.getState().breakerOpen, true, "circuit breaker tripped OPEN after 3 consecutive online failures");
@@ -140,7 +140,7 @@ test("PR-4.4: Circuit Breaker trips after 3 consecutive AvalAI failures and fail
     const r4 = await router.readRois({ tier: "T4", rois: [{ edgeId: "SEG-1" }] });
     equal(avalaiHits, 3, "open circuit breaker avoids calling dead AvalAI");
     equal(r4.provider, "local_vllm");
-    equal(r4.model, "Qwen/Qwen3-VL-32B-Instruct");
+    equal(r4.model, "Qwen/Qwen3-VL-8B-Instruct");
     equal(vllmHits, 4);
 
     // AIR_GAPPED_VLLM_ONLY guarantees ZERO external calls even if AvalAI URL is configured
