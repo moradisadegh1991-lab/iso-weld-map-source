@@ -14,6 +14,10 @@ import {
   recordProjectBreakerState,
 } from "../../../lib/db/repos/ai-routing.mjs";
 import { redactOutboundImagesForExternalApi } from "../../../lib/piping/title-block-redactor.mjs";
+import { buildReconciliationReport, detectLineMaterialFamily } from "../../../lib/piping/bom-reconciliation.mjs";
+import { buildModel } from "../../../lib/engine";
+import { sanitize, acceptQualityRepair } from "../../../lib/extraction/sanitize.mjs";
+import { mergePasses } from "../../../lib/extraction/merge.mjs";
 import { ocrReviewContext, checkedOcrReview } from "../../../lib/llm/ocr-cloud-review.mjs";
 import { parseLoose, cleanJsonText } from "../../../lib/llm/parse.mjs";
 import { authenticate, errorResponse } from "../../../lib/server/session.mjs";
@@ -383,11 +387,98 @@ Rules
 
 const OCR_REVIEW_PROMPT = `Review the OCR candidates against the provided isometric sheet. Suggest missing, extra or unreadable weld marks and material items. Return only JSON: {"notes":["..."],"welds":[{"no":"printed number or empty","x":0.5,"y":0.5,"reason":"why to inspect"}]}. Coordinates are fractions of the FULL SHEET, measured from top left, not tile coordinates. If unsure of a point omit it. Do not invent numbers, dimensions, field/shop classification or approval. All findings are proposals for a human engineer.`;
 
+const STAGE1_BOM_PROMPT = `${COMMON}
+
+STAGE 1 — EXACT TITLE BLOCK, MATERIAL SPEC & COMPLETE BILL OF MATERIAL (BOM) EXTRACTION.
+Do NOT output pipe routing geometry yet. Focus 100% of attention on reading EVERY SINGLE ROW of the BOM (both FABRICATION MATERIALS and ERECTION MATERIALS), the Title Block, and any CUT PIPE LENGTH table with ZERO digit mistakes.
+
+If VECTOR_TEXT_HINTS from the CAD PDF are provided below, treat their exact spelling/numbers as the authoritative numerical reference and cross-verify against the high-resolution BOM and Title Block crops.
+
+Return ONLY this JSON object:
+{
+  "meta": {
+    "drawingNo": string, "rev": string, "revDate": string|null, "sheet": string, "project": string,
+    "unit": string, "area": string, "lineNo": string, "pipingClass": string,
+    "nps": number, "schedule": string, "clLengthM": number|null,
+    "testFluid": string, "testPressureBarg": number|null,
+    "insulation": string, "heatTrace": string,
+    "pipeSpec": string, "fittingSpec": string,
+    "materialClass": "CS"|"SS"|"ALLOY"|"GRE"|"GRP"|"HDPE"|"OTHER",
+    "pupLength": number|null, "pupNote": string,
+    "mtoCoversWholeLine": boolean
+  },
+  "bom": [{
+    "pt": number,
+    "group": "FABRICATION"|"ERECTION"|"PIPE"|"FITTINGS"|"FLANGES"|"VALVES"|"BOLTING"|"GASKETS",
+    "category": "pipe"|"elbow90"|"elbow45"|"tee"|"reducer"|"olet"|"flange_wn"|"flange_so"|"flange_blind"|"valve_bw"|"valve_flg"|"valve_wafer"|"spacer"|"gasket"|"bolt"|"coupling"|"cap"|"stub_end"|"instrument"|"other",
+    "description": string,
+    "diam": number,
+    "nps2": number|null,
+    "endType": "BW"|"SW"|"THD"|"FLG"|"BONDED"|"LAMINATED"|"BUTT-FUSION"|"ELECTROFUSION"|"OTHER",
+    "materialClass": "CS"|"SS"|"ALLOY"|"GRE"|"GRP"|"HDPE"|"OTHER",
+    "stockCode": string,
+    "qty": number
+  }],
+  "cutLengths": [{ "piece": number|string, "lengthMm": number, "nps": number }],
+  "notes": [string],
+  "unreadable": [string]
+}
+
+CRITICAL STAGE 1 RULES:
+1. Read EVERY single BOM line item from PT 1 to the last PT. Never merge two PT numbers.
+2. Distinguish PIPE (qty in metres) vs FITTINGS / FLANGES / VALVES (qty in integer pieces) vs GASKETS / BOLTS.
+3. Explicitly identify non-metallic materials (GRE, GRP, FRP, RTRP, HDPE, PE100) in materialClass and endType (BONDED / LAMINATED / BUTT-FUSION / ELECTROFUSION).
+4. Extract CL LENGTH (total centreline length in metres) if printed in the title block.
+5. Keep every BOM "description" concise (< 100 chars) and exact.`;
+
+const STAGE2_GEOMETRY_PROMPT = `${NODES_PROMPT}
+
+STAGE 2 — BOM-LOCKED TOPOLOGY & COORDINATE EXTRACTION (HIGH-ACCURACY MODE).
+You are given:
+  1. High-resolution DRAWING AREA crop(s) + FULL SHEET image
+  2. Exact PDF VECTOR_TEXT_HINTS (when available)
+  3. The AUTHORITATIVE Stage 1 BOM table below
+
+HARD BOM-TO-GRAPH LOCK RULES (NON-NEGOTIABLE):
+1. EVERY fitting, flange, valve, olet, reducer, spacer, cap node MUST include "bomItemNo" (integer matching "pt" in the Stage 1 BOM table) AND "pt" set to the same integer!
+2. EXACT FITTING COUNT MATCH: Count every elbow90, elbow45, tee, reducer, olet, flange, valve, spacer, cap in the Stage 1 BOM (excluding gaskets, bolts, nuts, pipe). Every single one drawn on this sheet MUST appear in "nodes" with its exact "bomItemNo".
+3. FITTING-TO-FITTING DIRECT JOINTS: Whenever two fittings connect directly with ZERO straight pipe between them (e.g., elbow welded directly to flange, reducer welded directly to tee), include "fittingToFitting": true on that edge in "edges" so the engine emits ONE single joint instead of double-counting!
+4. PRINTED DIMENSIONS & CLOSURE: On each edge in "edges", include "printedLengthMm" (number or null) if the drawing prints a dimension along that leg, so our mathematical engine can verify 3D closure (ΔE, ΔN, ΔEL) against every printed dimension.
+5. SLOPES & ROLLING OFFSETS: Accurately transcribe slope ratios and 3D rolling offsets using the exact printed coordinates at start/end/tie-in nodes.
+
+Return ONLY this JSON object:
+{
+  "nps": number,
+  "nodes": [{ "id": string, "bomItemNo": number|null, "pt": number|null,
+              "type": "tie-in"|"elbow90"|"elbow45"|"tee"|"reducer"|"olet"|"cap"|"flange-wn"|"flange-blind"|"spacer"|"valve-bw"|"valve-flanged"|"valve-wafer"|"instrument",
+              "ref": string, "faceToFace": number|null,
+              "E": number, "N": number, "EL": number,
+              "px": number|null, "py": number|null }],
+  "edges": [{ "from": string, "to": string, "nps": number, "printedLengthMm": number|null, "fittingToFitting": boolean }],
+  "unreadable": [string]
+}`;
+
+const STAGE3_AUTO_REPAIR_PROMPT = `${COMMON}
+
+STAGE 3 — TARGETED MATHEMATICAL RECONCILIATION & AUTO-REPAIR PASS.
+Our deterministic piping engine checked your Stage 2 graph against the Stage 1 BOM, pipe length balance, 3D coordinate closure (ΔE / ΔN / ΔEL), and ASME B16.9 take-outs, and found SPECIFIC MISMATCHES listed below under RECONCILIATION MISMATCHES.
+
+Re-inspect the high-resolution DRAWING AREA and BOM images carefully and fix ONLY what is wrong:
+- If a BOM fitting item is missing from "nodes" (e.g. BOM has 3 elbows item #4 but graph has 2), locate the missing fitting on the drawing and add it with its exact "bomItemNo", coordinates (E, N, EL), and connected edges.
+- If pipe length or ΔE/ΔN/ΔEL closure failed, find the misread coordinate digit or missing fitting-to-fitting flag ("fittingToFitting": true) or missing faceToFace hub/body length.
+- NEVER delete valid tie-ins or collapse the route to pass a check.
+- Keep EVERY node's "bomItemNo" / "pt" accurate.
+
+Return ONLY the complete corrected JSON object with keys: "meta", "bom", "cutLengths", "nodes", "edges", "notes", "unreadable", "repairNotes".`;
+
 const PASSES = {
   ocr_review: { prompt: OCR_REVIEW_PROMPT, maxTokens: 2000 },
-  meta: { prompt: META_PROMPT, maxTokens: 4000 },
-  nodes: { prompt: NODES_PROMPT, maxTokens: 4000 },
-  repair: { prompt: REPAIR_PROMPT, maxTokens: 5000 },
+  meta: { prompt: META_PROMPT, maxTokens: 8192 },
+  nodes: { prompt: NODES_PROMPT, maxTokens: 8192 },
+  repair: { prompt: REPAIR_PROMPT, maxTokens: 8192 },
+  stage1_bom: { prompt: STAGE1_BOM_PROMPT, maxTokens: 8192 },
+  stage2_geometry: { prompt: STAGE2_GEOMETRY_PROMPT, maxTokens: 8192 },
+  stage3_repair: { prompt: STAGE3_AUTO_REPAIR_PROMPT, maxTokens: 8192 },
   // A sheet carries up to ~70 markers; each is a short object.
   welds: { prompt: WELDS_PROMPT, maxTokens: 6000 },
   // every numbered marker with its place on the sheet, to start the marks drawn on the isometric from
@@ -398,7 +489,7 @@ const PASSES = {
   equipment: { prompt: EQUIPMENT_PROMPT, maxTokens: 8000 },
 };
 
-const MAX_IMAGE_BYTES = 4_000_000;
+const MAX_IMAGE_BYTES = 12_000_000;
 const UPLOAD_CACHE_TTL_MS = 10 * 60 * 1000;
 const UPLOAD_CACHE_MAX = 32;
 
@@ -445,18 +536,23 @@ async function parseExtractRequest(req) {
   if (ct.includes("multipart/form-data")) {
     const fd = await req.formData();
     const projectId = String(fd.get("projectId") || "").trim();
+    const mode = fd.get("mode") ? String(fd.get("mode")) : undefined;
     const pass = fd.get("pass") ? String(fd.get("pass")) : undefined;
     const passesRaw = fd.get("passes") ? String(fd.get("passes")) : null;
     const passes = passesRaw ? JSON.parse(passesRaw) : null;
     const model = fd.get("model") ? String(fd.get("model")) : undefined;
     const provider = fd.get("provider") ? String(fd.get("provider")) : undefined;
+    const repairModel = fd.get("repairModel") ? String(fd.get("repairModel")) : undefined;
+    const repairProvider = fd.get("repairProvider") ? String(fd.get("repairProvider")) : undefined;
     const secondModel = fd.get("secondModel") ? String(fd.get("secondModel")) : undefined;
     const secondProvider = fd.get("secondProvider") ? String(fd.get("secondProvider")) : undefined;
     const uploadId = fd.get("uploadId") ? String(fd.get("uploadId")) : undefined;
     const json = fd.get("json") ? JSON.parse(String(fd.get("json"))) : undefined;
     const issues = fd.get("issues") ? JSON.parse(String(fd.get("issues"))) : undefined;
     const ocrContext = fd.get("ocrContext") ? JSON.parse(String(fd.get("ocrContext"))) : undefined;
+    const vectorTextHints = fd.get("vectorTextHints") ? JSON.parse(String(fd.get("vectorTextHints"))) : undefined;
     const labels = fd.get("labels") ? JSON.parse(String(fd.get("labels"))) : [];
+    const includeMarks = fd.get("includeMarks") === "true" || fd.get("includeMarks") === "1";
 
     const files = fd.getAll("image").filter((f) => f && typeof f !== "string" && typeof f.arrayBuffer === "function");
     let wireBytes = 0;
@@ -472,7 +568,7 @@ async function parseExtractRequest(req) {
       });
     }
     return {
-      body: { projectId, pass, passes, model, provider, secondModel, secondProvider, uploadId, json, issues, ocrContext, images },
+      body: { projectId, mode, pass, passes, model, provider, repairModel, repairProvider, secondModel, secondProvider, uploadId, json, issues, ocrContext, vectorTextHints, includeMarks, images },
       transport: "multipart",
       wireBytes,
     };
@@ -482,8 +578,33 @@ async function parseExtractRequest(req) {
   return { body, transport: "json", wireBytes: null };
 }
 
+function formatVectorHints(hints, zone = "all") {
+  const items = Array.isArray(hints?.items) ? hints.items : (Array.isArray(hints) ? hints : []);
+  if (!items.length) return "";
+  const filtered = items.filter((it) => {
+    const x = Number(it?.x ?? 0.5);
+    const y = Number(it?.y ?? 0.5);
+    if (zone === "bom_title") return x >= 0.62 || y >= 0.66;
+    if (zone === "drawing") return x <= 0.76 && y <= 0.88;
+    return true;
+  }).slice(0, 450);
+  if (!filtered.length) return "";
+  const lines = filtered.map((it) => `(${Number(it.x).toFixed(2)},${Number(it.y).toFixed(2)}) ${String(it.text).slice(0, 120)}`);
+  return `CAD PDF VECTOR_TEXT_HINTS (exact text & normalized x,y — authoritative numeric reference):\n${lines.join("\n")}`;
+}
+
+function selectImagesForStage(list, stage) {
+  if (!Array.isArray(list) || list.length <= 2) return list;
+  const full = list.filter((im) => /FULL\s*SHEET/i.test(im.label || ""));
+  const bomTitle = list.filter((im) => /BOM|TITLE\s*BLOCK/i.test(im.label || ""));
+  const drawing = list.filter((im) => /DRAWING/i.test(im.label || ""));
+  if (stage === "bom" && bomTitle.length) return [...bomTitle, ...full];
+  if (stage === "drawing" && drawing.length) return [...drawing, ...full];
+  return list;
+}
+
 async function executeOnePass({
-  db, user, projectId, router, iranRouter, projectAi, list, passName, modelName, providerName, json, issues, ocrContext,
+  db, user, projectId, router, iranRouter, projectAi, list, passName, modelName, providerName, json, issues, ocrContext, extraContextText = null,
 }) {
   const started = Date.now();
   let reviewContext = null;
@@ -511,12 +632,14 @@ async function executeOnePass({
     }
   }
 
-  const extraText = passName === "repair"
-    ? `CURRENT EXTRACTION:\n${JSON.stringify(json)}\n\nFAILED CHECKS:\n` +
-      (issues || []).map((i) => `- ${i}`).join("\n")
-    : passName === "ocr_review"
-      ? `OCR CANDIDATES (unverified):\n${JSON.stringify(reviewContext)}`
-      : null;
+  const extraText = extraContextText
+    ? extraContextText
+    : passName === "repair" || passName === "stage3_repair"
+      ? `CURRENT EXTRACTION:\n${JSON.stringify(json)}\n\nRECONCILIATION MISMATCHES / FAILED CHECKS:\n` +
+        (issues || []).map((i) => `- ${i}`).join("\n")
+      : passName === "ocr_review"
+        ? `OCR CANDIDATES (unverified):\n${JSON.stringify(reviewContext)}`
+        : null;
 
   // Decide whether to route through the project's Iran Dual-Router (AvalAI / Air-Gapped Local vLLM)
   // vs a legacy explicit provider (anthropic / gemini / openai-compatible).
@@ -557,11 +680,12 @@ async function executeOnePass({
       : (passName === "repair" ? (rt.avalaiModelT4Secondary || rt.avalaiModelT3) : rt.avalaiModelT3);
     const effectiveModel = modelName || defaultModelForPass;
 
-    // Server-side Title-Block Redaction Shield when sending to external AvalAI
+    // Server-side Logo-Only / Title-Block Redaction Shield when sending to external AvalAI
     let outboundImages = list;
     if (isExternalTarget && prof.redact_title_block) {
       const redacted = await redactOutboundImagesForExternalApi(list, {
         redactTitleBlock: true,
+        logoOnly: prof.redact_logo_only !== false,
         widthPct: prof.title_block_width_pct ?? 28,
         heightPct: prof.title_block_height_pct ?? 22,
       });
@@ -806,7 +930,7 @@ export async function POST(req) {
         { status: 413 });
     }
 
-    const { images, imageBase64, mediaType, model, provider, secondModel, secondProvider, pass, passes, uploadId, json, issues, projectId, ocrContext } = body || {};
+    const { images, imageBase64, mediaType, mode, model, provider, repairModel, repairProvider, secondModel, secondProvider, pass, passes, uploadId, json, issues, projectId, ocrContext, vectorTextHints, includeMarks } = body || {};
 
     let db, user, membership;
     try {
@@ -858,7 +982,162 @@ export async function POST(req) {
     const router = createLlmRouter({ endpoints });
     const iranRouter = createIranDualRouter(projectAi.runtime);
 
-    // Multi-pass server-side fan-out: client uploads ONCE, server runs all passes concurrently.
+    // ── Quality-First 3-Stage BOM-Locked Pipeline (`mode === "quality_3stage"`) ──
+    if (mode === "quality_3stage") {
+      const bomImages = selectImagesForStage(list, "bom");
+      const drawingImages = selectImagesForStage(list, "drawing");
+      const bomHints = formatVectorHints(vectorTextHints, "bom_title");
+      const drawingHints = formatVectorHints(vectorTextHints, "drawing");
+
+      // STAGE 1: Exact Title Block + Complete BOM Extraction (BOM & Title Block high-res crops + PDF vector text)
+      const stage1 = await executeOnePass({
+        db, user, projectId, router, iranRouter, projectAi,
+        list: bomImages,
+        passName: "stage1_bom",
+        modelName: model,
+        providerName: provider,
+        extraContextText: bomHints || null,
+      });
+      if (!stage1.ok) {
+        return Response.json(
+          { ...stage1.payload, uploadId: resolvedUploadId, stage: "stage1_bom" },
+          { status: stage1.status || 502 },
+        );
+      }
+
+      const bomData = stage1.payload.data || {};
+      const matFamily = detectLineMaterialFamily(bomData.meta, bomData.bom);
+
+      // STAGE 2: BOM-Constrained Geometry & Topology Pass (locked to Stage 1 BOM + drawing high-res crops)
+      const stage2Context = [
+        `STAGE 1 AUTHORITATIVE BOM TABLE (${(bomData.bom || []).length} items — EVERY fitting MUST be mapped with its exact "bomItemNo"/"pt"):`,
+        JSON.stringify({ meta: bomData.meta || {}, bom: bomData.bom || [], cutLengths: bomData.cutLengths || [] }),
+        matFamily.isNonMetallic ? `DETECTED NON-METALLIC LINE: ${matFamily.family} (${matFamily.defaultJointKind}) — do NOT treat joints as carbon-steel butt welds.` : "",
+        drawingHints,
+      ].filter(Boolean).join("\n\n");
+
+      const stage2Tasks = [
+        executeOnePass({
+          db, user, projectId, router, iranRouter, projectAi,
+          list: drawingImages,
+          passName: "stage2_geometry",
+          modelName: model,
+          providerName: provider,
+          extraContextText: stage2Context,
+        }),
+      ];
+      if (includeMarks) {
+        stage2Tasks.push(
+          executeOnePass({ db, user, projectId, router, iranRouter, projectAi, list: drawingImages, passName: "welds", modelName: model, providerName: provider }),
+          executeOnePass({ db, user, projectId, router, iranRouter, projectAi, list: drawingImages, passName: "sheetmarks", modelName: model, providerName: provider }),
+        );
+      }
+      if (secondModel) {
+        stage2Tasks.push(
+          executeOnePass({ db, user, projectId, router, iranRouter, projectAi, list: drawingImages, passName: "stage2_geometry", modelName: secondModel, providerName: secondProvider, extraContextText: stage2Context }),
+        );
+      }
+
+      const [stage2, weldsRes, sheetmarksRes, secondGeomRes] = await Promise.all(stage2Tasks);
+      if (!stage2.ok) {
+        // Still return Stage 1 BOM so engineer doesn't lose work
+        return Response.json({
+          uploadId: resolvedUploadId,
+          mode: "quality_3stage",
+          partial: true,
+          data: { ...bomData, nodes: [], edges: [] },
+          error: stage2.payload?.error || "مرحله ۲ (استخراج توپولوژی لوله) ناموفق بود.",
+          stages: { bom: stage1.payload, geometry: stage2.payload },
+          transport,
+          uploadBytes: wireBytes ?? bytes,
+          ms: Date.now() - started,
+        }, { status: 200 });
+      }
+
+      let merged = mergePasses(stage1.payload, stage2.payload);
+      sanitize(merged);
+      let currentModel = buildModel(merged, { strictBom: true });
+      let currentRec = buildReconciliationReport(merged, currentModel);
+
+      // STAGE 3: Deterministic 4-Gate Mathematical Check + Server-Side Auto-Repair Loop (up to 2 rounds)
+      const maxRounds = Math.max(0, Math.min(3, Number(projectAi?.runtime?.autoRepairRounds ?? 2)));
+      const repairHistory = [];
+
+      for (let round = 1; round <= maxRounds && currentRec.needsAutoRepair; round++) {
+        const repairContext = [
+          `AUTO-REPAIR ROUND ${round}/${maxRounds}`,
+          `STAGE 1 AUTHORITATIVE BOM:\n${JSON.stringify(merged.bom || [])}`,
+          `CURRENT EXTRACTION TO FIX:\n${JSON.stringify({ meta: merged.meta, nodes: merged.nodes, edges: merged.edges, cutLengths: merged.cutLengths })}`,
+          `RECONCILIATION MISMATCHES (MUST FIX EVERY ITEM):\n${currentRec.repairFeedbackLines.map((l) => `- ${l}`).join("\n")}`,
+          drawingHints,
+        ].filter(Boolean).join("\n\n");
+
+        const repRes = await executeOnePass({
+          db, user, projectId, router, iranRouter, projectAi,
+          list: [...drawingImages, ...bomImages.filter((im) => /BOM/i.test(im.label || ""))],
+          passName: "stage3_repair",
+          modelName: repairModel || model,
+          providerName: repairProvider || provider,
+          extraContextText: repairContext,
+        });
+
+        if (!repRes.ok) {
+          repairHistory.push({ round, accepted: false, reason: repRes.payload?.error || "auto-repair call failed" });
+          break;
+        }
+
+        const candidate = {
+          ...merged,
+          ...repRes.payload.data,
+          // Keep authoritative Stage 1 BOM if repair omitted it
+          bom: Array.isArray(repRes.payload.data?.bom) && repRes.payload.data.bom.length ? repRes.payload.data.bom : merged.bom,
+          meta: { ...(merged.meta || {}), ...(repRes.payload.data?.meta || {}) },
+        };
+        sanitize(candidate);
+        const candModel = buildModel(candidate, { strictBom: true });
+        const candRec = buildReconciliationReport(candidate, candModel);
+        const verdict = acceptQualityRepair(currentModel, candModel, merged, candidate, currentRec, candRec);
+
+        repairHistory.push({
+          round,
+          accepted: verdict.accept,
+          reason: verdict.why || "مغایرت‌های BOM/هندسه برطرف یا کاهش یافت",
+          notes: repRes.payload.data?.repairNotes || [],
+          beforeMismatchCount: currentRec.repairFeedbackLines.length,
+          afterMismatchCount: candRec.repairFeedbackLines.length,
+          model: repRes.payload.model,
+        });
+
+        if (verdict.accept) {
+          merged = candidate;
+          currentModel = candModel;
+          currentRec = candRec;
+        } else {
+          break;
+        }
+      }
+
+      return Response.json({
+        uploadId: resolvedUploadId,
+        mode: "quality_3stage",
+        data: merged,
+        reconciliation: currentRec,
+        repairRounds: repairHistory,
+        vectorTextHintsCount: Array.isArray(vectorTextHints?.items) ? vectorTextHints.items.length : 0,
+        stages: {
+          bom: { ok: true, model: stage1.payload.model, provider: stage1.payload.provider, ms: stage1.payload.ms, usage: stage1.payload.usage },
+          geometry: { ok: true, model: stage2.payload.model, provider: stage2.payload.provider, ms: stage2.payload.ms, usage: stage2.payload.usage },
+          welds: weldsRes?.ok ? weldsRes.payload : null,
+          sheetmarks: sheetmarksRes?.ok ? sheetmarksRes.payload : null,
+          secondGeometry: secondGeomRes?.ok ? secondGeomRes.payload : null,
+        },
+        transport,
+        uploadBytes: wireBytes ?? bytes,
+        ms: Date.now() - started,
+      });
+    }
+
+    // Multi-pass server-side fan-out (legacy bundle): client uploads ONCE, server runs all passes concurrently.
     const passList = Array.isArray(passes) && passes.length
       ? passes.map((p) => String(p)).filter((p) => p in PASSES)
       : null;

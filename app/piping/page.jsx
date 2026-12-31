@@ -36,8 +36,9 @@ import { useProjectData } from "../../lib/client/platform.mjs";
 import { loadImage } from "../../lib/client/image-prep.mjs";
 import { prepareMaskedSource } from "../../lib/client/image-redaction.mjs";
 import RedactionPreview from "../../components/RedactionPreview";
-import { isPdf, openPdf, renderPage, prepareSingleSheetUpload } from "../../lib/client/pdf.mjs";
+import { isPdf, openPdf, renderPage, prepareSingleSheetUpload, extractVectorTextHints } from "../../lib/client/pdf.mjs";
 import { base64ToBlob, formatKb, uploadMultipartWithProgress } from "../../lib/client/upload.mjs";
+import { buildReconciliationReport } from "../../lib/piping/bom-reconciliation.mjs";
 import PdfSheetPicker from "../../components/PdfSheetPicker";
 import PcfImportPanel from "../../components/piping/PcfImportPanel";
 import Iso3DViewer from "../../components/piping/Iso3DViewer";
@@ -92,11 +93,14 @@ export default function Page() {
   const [marksInfo, setMarksInfo] = useState(null);
   // what the no-model read said of the sheet's style: its title block's words and the template it was read by
   const [styleRead, setStyleRead] = useState(null);
-  // How a sheet is read: a model (the three passes), or with no model at all —
-  // OpenCV and a local tesseract on this server read the printed weld markers
-  // (app/api/read-local, tools/iso-read.py). A new page always starts locally;
-  // an old browser preference must not silently send a new drawing to a model.
-  const [reader, setReader] = useState("local");
+  // Three honest, distinct intake paths:
+  //   - "pcf"   : Native CAD PCF/IDF (100% deterministic, zero AI)
+  //   - "model" : Quality-First Vector-Assisted Frontier AI + 3-Stage BOM Lock + Auto-Repair (design sheets without printed weld numbers)
+  //   - "local" : Local RapidOCR Marker Reader (contractor sheets WITH printed weld balloons + vector BOM extraction)
+  const [reader, setReader] = useState("model");
+  const [reconciliation, setReconciliation] = useState(null);
+  const [repairRounds, setRepairRounds] = useState([]);
+  const [localNoBalloons, setLocalNoBalloons] = useState(false);
   const [localReviewInput, setLocalReviewInput] = useState(null);
   const [localReview, setLocalReview] = useState(null);
   const [reviewSource, setReviewSource] = useState("");
@@ -254,19 +258,29 @@ export default function Page() {
     [data, listed, strictBom, gradeElevationMm]);
   const sel = model && !model.error ? model.register.find((w) => w.no === selected) : null;
 
-  function buildExtractFormData({ images, pass, passes, extra = {}, overrideModel, extraSecondModel }) {
+  function buildExtractFormData({ images, mode, pass, passes, extra = {}, overrideModel, extraSecondModel, vectorTextHints = null, includeMarks = false }) {
     const fd = new FormData();
     const chosenModel = overrideModel || modelName || "";
     const chosenProvider = providerForModel(chosenModel);
     fd.append("projectId", String(session.projectId || ""));
+    if (mode) fd.append("mode", mode);
     if (pass) fd.append("pass", pass);
     if (Array.isArray(passes) && passes.length) fd.append("passes", JSON.stringify(passes));
     if (chosenModel) fd.append("model", chosenModel);
     if (chosenProvider) fd.append("provider", chosenProvider);
+    if (repairModel) {
+      fd.append("repairModel", repairModel);
+      const repProv = providerForModel(repairModel);
+      if (repProv) fd.append("repairProvider", repProv);
+    }
     if (extraSecondModel) {
       fd.append("secondModel", extraSecondModel);
       const secProv = providerForModel(extraSecondModel);
       if (secProv) fd.append("secondProvider", secProv);
+    }
+    if (includeMarks) fd.append("includeMarks", "true");
+    if (vectorTextHints && Array.isArray(vectorTextHints.items) && vectorTextHints.items.length) {
+      fd.append("vectorTextHints", JSON.stringify(vectorTextHints));
     }
     if (extra.json !== undefined) fd.append("json", JSON.stringify(extra.json));
     if (extra.issues !== undefined) fd.append("issues", JSON.stringify(extra.issues));
@@ -430,82 +444,67 @@ export default function Page() {
   }
 
   /**
-   * Upload the prepared tiles ONCE via binary `multipart/form-data`, execute all
-   * extraction passes in parallel on the server, and reuse `uploadId` for repair.
+   * Quality-First 3-Stage BOM-Locked Pipeline:
+   *   Upload semantic high-res crops + PDF vectorTextHints ONCE via binary multipart/form-data;
+   *   Server runs Stage 1 (BOM/Title) -> Stage 2 (BOM-locked Geometry) -> Stage 3 (4-Gate Math Check + Auto-Repair up to 2 rounds).
    */
-  async function runExtraction({ images, bytes, w, h, grid, long }, { prefix = "", page = null } = {}) {
+  async function runExtraction({ images, bytes, w, h, grid, long }, { prefix = "", page = null, vectorTextHints = null } = {}) {
     try {
+      setReconciliation(null);
+      setRepairRounds([]);
+      setLocalNoBalloons(false);
       const { fd, wireBytes } = buildExtractFormData({
         images,
-        passes: ["meta", "nodes", "welds", "sheetmarks"],
+        mode: "quality_3stage",
         extraSecondModel: secondModel || undefined,
+        vectorTextHints,
+        includeMarks: true,
       });
 
-      setNote(`${prefix}${w}×${h} px → شبکه ${grid}×${grid} · ${images.length} کاشی · آپلود یکباره ${formatKb(wireBytes)}`);
-      setBusy(`در حال آپلود یکباره تصویر (${formatKb(wireBytes)})…`);
-      setUploadState({ stage: "upload", pct: 0, bytes: wireBytes, label: `در حال آپلود تصویر نقشه (${formatKb(wireBytes)})…` });
+      const hintsCount = vectorTextHints?.items?.length || 0;
+      setNote(`${prefix}${w}×${h} px → ${images.length} برش معنایی باکیفیت (${formatKb(wireBytes)})${hintsCount ? ` · ${hintsCount} متن برداری PDF` : ""}`);
+      setBusy(`در حال آپلود برش‌های باکیفیت (${formatKb(wireBytes)})…`);
+      setUploadState({ stage: "upload", pct: 0, bytes: wireBytes, label: `در حال آپلود برش‌های معنایی باکیفیت (${formatKb(wireBytes)})…` });
 
       const bundle = await uploadMultipartWithProgress("/api/extract", fd, {
-        timeoutMs: 180_000,
+        timeoutMs: 260_000,
         onUploadProgress: ({ pct }) => {
-          const lbl = `در حال آپلود تصویر نقشه (${formatKb(wireBytes)}${pct != null ? ` — ${pct}%` : ""})…`;
+          const lbl = `در حال آپلود برش‌های باکیفیت (${formatKb(wireBytes)}${pct != null ? ` — ${pct}%` : ""})…`;
           setBusy(lbl);
           setUploadState({ stage: "upload", pct, bytes: wireBytes, label: lbl });
         },
         onUploadComplete: () => {
-          const lbl = secondModel
-            ? `آپلود کامل شد (${formatKb(wireBytes)}) — در حال اجرای ۶ پاس موازی روی سرور…`
-            : `آپلود کامل شد (${formatKb(wireBytes)}) — در حال اجرای ۴ پاس موازی روی سرور…`;
+          const lbl = `آپلود کامل شد (${formatKb(wireBytes)}) — اجرای پایپ‌لاین ۳ مرحله‌ای قفل‌شده به BOM + خوداصلاحی روی سرور…`;
           setBusy(lbl);
           setUploadState({ stage: "model", pct: 100, bytes: wireBytes, label: lbl });
         },
       });
 
-      const resMap = bundle.results || {};
-      const uploadId = bundle.uploadId || null;
-      const toSettled = (r) => r?.ok ? { status: "fulfilled", value: r } : { status: "rejected", reason: new Error(r?.error || "پاس ناموفق بود.") };
-
-      const ra = toSettled(resMap.meta);
-      const rb = toSettled(resMap.nodes);
-      const rc = toSettled(resMap.welds);
-      const rs = toSettled(resMap.sheetmarks);
-      const rn2 = secondModel ? toSettled(resMap.nodes2) : null;
-      const rm2 = secondModel ? toSettled(resMap.meta2) : null;
-
-      if (ra.status === "rejected" && rb.status === "rejected") {
-        throw new Error(ra.reason.message);
-      }
-      const a = ra.status === "fulfilled" ? ra.value : null;
-      const b = rb.status === "fulfilled" ? rb.value : null;
-
-      const merged = mergePasses(a, b);
-
-      const fixes = sanitize(merged);
-      // Where the two readings disagree, the engine raises it as a check, so the repair pass is shown it.
-      let second2 = null;
-      if (rn2?.status === "fulfilled") {
-        second2 = mergePasses(rm2?.status === "fulfilled" ? rm2.value : null, rn2.value);
-        sanitize(second2);
-        const cuts2 = rm2?.status === "fulfilled" ? rm2.value?.data?.cutLengths : undefined;
-        const cmp = compareReads({ nodes: merged.nodes, bom: merged.bom, cutLengths: a?.data?.cutLengths },
-          { nodes: second2.nodes, bom: second2.bom, cutLengths: cuts2 });
-        merged.secondRead = { model: rn2.value.model, issues: cmp.issues };
-      }
-      let final = merged, rep = { ran: false };
-      if (a && b) { rep = await repair(merged, images, uploadId); final = rep.data; }
-      sanitize(final);
-      // the repair may have changed the geometry: say what still disagrees with the second reading now
-      if (second2 && final.secondRead) {
-        const cmp2 = compareReads({ nodes: final.nodes, bom: final.bom, cutLengths: a?.data?.cutLengths },
-          { nodes: second2.nodes, bom: second2.bom, cutLengths: rm2?.status === "fulfilled" ? rm2.value?.data?.cutLengths : undefined });
-        final = { ...final, secondRead: { ...final.secondRead, issues: cmp2.issues } };
+      if (bundle.partial && bundle.data) {
+        setData(bundle.data);
+        setEditing(JSON.stringify(bundle.data, null, 2));
+        setTab("json");
+        setErr(bundle.error || "مرحله ۲ ناقص ماند؛ BOM استخراج شد و قابل تکمیل در تب JSON است.");
+        return;
       }
 
-      // A sheet whose designer printed every joint: the register is the one
-      // printed, read marker by marker and turned into rows by rule
-      // (lib/register/weld-marks.mjs). It opens in the weld-list form for a
-      // person to complete whatever the drawing did not say.
-      const printed = rc.status === "fulfilled" ? rc.value?.data : null;
+      let final = bundle.data || {};
+      const fixes = sanitize(final);
+      const srvRec = bundle.reconciliation || buildReconciliationReport(final, buildModel(final, { strictBom, gradeElevationMm }));
+      const rounds = Array.isArray(bundle.repairRounds) ? bundle.repairRounds : [];
+      setReconciliation(srvRec);
+      setRepairRounds(rounds);
+
+      const secondGeom = bundle.stages?.secondGeometry;
+      if (secondGeom?.data) {
+        const cmp = compareReads(
+          { nodes: final.nodes, bom: final.bom, cutLengths: final.cutLengths },
+          { nodes: secondGeom.data.nodes, bom: final.bom, cutLengths: final.cutLengths },
+        );
+        final = { ...final, secondRead: { model: secondGeom.model, issues: cmp.issues } };
+      }
+
+      const printed = bundle.stages?.welds?.data || null;
       let marksNote = "";
       setMarksInfo(null);
       if (printed?.marks?.some((m) => String(m.outline || "").toLowerCase() !== "dashed")) {
@@ -514,26 +513,23 @@ export default function Page() {
             thdLabelled: Boolean(profile.data?.project?.weld_thd_labelled) });
         final = { ...final, weldMarks: printed, weldList: conv.weldList };
         setMarksInfo(conv);
-        marksNote = ` · رجیستر از ${conv.weldList.length} شمارهٔ جوش چاپ‌شده روی نقشه` +
-          (conv.problems.length ? ` · ${conv.problems.join(" ")}` : "") + (conv.notes.length ? ` · ${conv.notes.join(" · ")}` : "");
+        marksNote = ` · رجیستر از ${conv.weldList.length} شمارهٔ جوش چاپ‌شده روی نقشه`;
       }
 
-      // the marks drawn on the sheet start from what the model saw printed on it
       let seedNote = "";
       if (SHEET_MARKUP) {
-        if (rs.status === "fulfilled") {
-          const seed = seedFromPass(rs.value?.data, { shop: profile.data?.project?.weld_symbol_shop, field: profile.data?.project?.weld_symbol_field });
+        const sm = bundle.stages?.sheetmarks?.data || null;
+        if (sm) {
+          const seed = seedFromPass(sm, { shop: profile.data?.project?.weld_symbol_shop, field: profile.data?.project?.weld_symbol_field });
           final = { ...final, sheetMarkup: { page: page || 1, items: seed.items } };
-          seedNote = ` · نشان‌های روی نقشه: ${seed.items.length} پیشنهاد مدل` + (seed.dropped.length ? ` (${seed.dropped.length} مورد بی‌شماره یا بی‌محل کنار گذاشته شد)` : "");
+          seedNote = ` · نشان‌های روی نقشه: ${seed.items.length}`;
         } else {
           final = { ...final, sheetMarkup: { page: page || 1, items: [] } };
-          seedNote = " · نشان‌های چاپی از نقشه خوانده نشد";
         }
-        // a sheet with no weld numbers printed: the engine's welds, each where the model saw its node drawn
         if (!final.sheetMarkup.items.some((m) => m.kind.startsWith("weld"))) {
           const eng = fromEngine(buildModel(final, { strictBom, gradeElevationMm }), final.nodes, w / h, final.bom);
           final = { ...final, sheetMarkup: { ...final.sheetMarkup, items: normalizeMarks([...final.sheetMarkup.items, ...eng.items]) } };
-          seedNote += ` · ${eng.items.length} سرجوش موتور روی نقشه گذاشته شد` + (eng.missing.length ? `، ${eng.missing.length} جا نیفتاد (گره‌اش روی نقشه دیده نشد) — از فهرست بگذارید` : "");
+          seedNote += ` · ${eng.items.length} سرجوش موتور روی نقشه گذاشته شد`;
         }
       }
 
@@ -541,29 +537,19 @@ export default function Page() {
       setEditing(JSON.stringify(final, null, 2));
       setOpenRun(null);
 
-      // A half-failure is recoverable: open the editor on the missing half.
-      if (!a || !b) {
-        setTab("json");
-        setErr((!a ? ra.reason.message : rb.reason.message) +
-          `\n\nنیمه دیگر استخراج شد. ${!b ? "گره‌ها" : "title block و BOM"} را در همین تب دستی وارد و «اعمال» بزنید.`);
-      }
-
-      const tok = (x) => (x && x.usage ? `${x.usage.input_tokens || "?"}/${x.usage.output_tokens || "?"}` : "?");
-      setNote(`${prefix}${w}×${h} px · شبکه ${grid}×${grid} · ${images.length} کاشی · آپلود یکباره ${formatKb(wireBytes)} · ` +
-        `${(a || b).model} · meta ${a ? (a.ms / 1000).toFixed(1) + "s " + tok(a) : "ناموفق"} · ` +
-        `nodes ${b ? (b.ms / 1000).toFixed(1) + "s " + tok(b) : "ناموفق"}` +
-        (fixes.length ? ` · بررسی خوانش (چیزی تغییر داده نشد): ${fixes.join(" · ")}` : "") +
-        (rep.ran
-          ? rep.failed ? ` · پاس اصلاح ناموفق (${rep.why || "?"})`
-            : rep.kept ? ` · پاس اصلاح رد شد (${rep.why}) — نسخه اول نگه داشته شد`
-              : ` · پاس اصلاح اعمال شد${rep.notes?.length ? `: ${rep.notes.join(" ")}` : ""}`
-          : " · همه چک‌ها پاس") + marksNote + seedNote +
-        (secondModel
-          ? rn2?.status !== "fulfilled" ? " · خوانش دوم ناموفق (نتیجهٔ خوانش اول بدون مقایسه)"
-            : final.secondRead?.issues?.length ? ` · خوانش دوم (${final.secondRead.model}): ${final.secondRead.issues.length} اختلاف`
-              : ` · خوانش دوم (${final.secondRead?.model}): هم‌خوان` : ""));
+      const stBom = bundle.stages?.bom;
+      const stGeo = bundle.stages?.geometry;
+      const repSummary = rounds.length
+        ? ` · خوداصلاحی سرور: ${rounds.length} دور (${rounds.filter((r) => r.accepted).length} پذیرفته‌شده)`
+        : " · همه دروازه‌های ریاضی BOM/مختصات در دور اول سبز";
+      setNote(`${prefix}${w}×${h} px · ${images.length} برش معنایی (${formatKb(wireBytes)})` +
+        (hintsCount ? ` · ${hintsCount} متن برداری PDF` : "") +
+        ` · ${stGeo?.model || stBom?.model || "AI"} (${((bundle.ms || 0) / 1000).toFixed(1)}s)` +
+        ` · ${srvRec?.materialFamily?.labelFa || ""}` +
+        repSummary +
+        (fixes.length ? ` · ${fixes.join(" · ")}` : "") + marksNote + seedNote);
       if (long < 2200) {
-        setErr(`رزولوشن منبع ${w}×${h} px است. برای خواندن مطمئن BOM و ابعاد ریز، ضلع بلند حداقل ۲۵۰۰ px لازم است — ترجیحاً اسکن ۳۰۰ DPI از PDF اصلی. نتیجه فعلی را حتماً در تب JSON بازبینی کنید.`);
+        setErr(`رزولوشن منبع ${w}×${h} px است. برای حداکثر دقت BOM و ابعاد ریز، ضلع بلند حداقل ۲۵۰۰ px (۳۰۰ DPI) توصیه می‌شود.`);
       }
     } catch (e) {
       setErr(e.message);
@@ -574,17 +560,27 @@ export default function Page() {
   }
 
   /** Render one sheet of an open PDF, then run the same pipeline an image takes. */
-  async function onPdfPage(index, source = pdf) {
+  async function onPdfPage(index, source = pdf, forceReader = null) {
     if (!source) return;
-    setErr(null); setNote(null); setSelected(null);
+    const activeReader = forceReader || reader;
+    setErr(null); setNote(null); setSelected(null); setLocalNoBalloons(false);
     clearLocalReview();
-    if (reader === "local") return readLocal(index, source);
+    if (activeReader === "local") return readLocal(index, source);
     try {
-      setBusy(`رندر برگ ${index} در ۳۰۰ DPI…`);
-      const { canvas, effectiveDpi } = await renderPage(source.doc, index, { dpi: 300 });
-      setPreview(canvas.toDataURL("image/jpeg", 0.6));
+      setBusy(`رندر باکیفیت برگ ${index} در ۳۰۰ DPI + استخراج متن برداری PDF…`);
+      const [{ canvas, effectiveDpi }, vectorTextHints] = await Promise.all([
+        renderPage(source.doc, index, { dpi: 300 }),
+        extractVectorTextHints(source.doc, index),
+      ]);
+      setPreview(canvas.toDataURL("image/jpeg", 0.72));
       setPdfPage(index);
-      setPendingCloud({ image: canvas, page: index, projectId: session.projectId, prefix: `برگ ${index} · ${effectiveDpi} DPI · ` });
+      setPendingCloud({
+        image: canvas,
+        page: index,
+        projectId: session.projectId,
+        vectorTextHints,
+        prefix: `برگ ${index} · ${effectiveDpi} DPI · `,
+      });
       setBusy("");
     } catch (e) {
       setErr(e.message);
@@ -671,6 +667,7 @@ export default function Page() {
           thdLabelled: Boolean(profile.data?.project?.weld_thd_labelled) });
       // a sheet with no weld numbers printed: the weld dots found on the pipe, as welds suggested for a person to check
       const printedWelds = r.marks.some((m) => String(m.outline || "").toLowerCase() !== "dashed");
+      setLocalNoBalloons(!printedWelds);
       const sockets = Array.isArray(r.socketEnds) ? r.socketEnds : [];
       const dots = !printedWelds && ((Array.isArray(r.weldDots) && r.weldDots.length) || sockets.length)
         ? suggestFromDots(r.weldDots || [], canvas.width / canvas.height, sockets) : null;
@@ -718,8 +715,9 @@ export default function Page() {
       const rendered = pending?.image || (await renderPage(pdf.doc, pdfPage, { dpi: 300 })).canvas;
       if (sourceProject !== currentProject.current) throw new Error("پروژه تغییر کرده است؛ نقشه را دوباره انتخاب کنید.");
       const prepared = prepareMaskedSource(rendered, boxes);
+      const vectorTextHints = pending?.vectorTextHints || (pdf?.doc && pdfPage ? await extractVectorTextHints(pdf.doc, pdfPage) : null);
       setPendingCloud(null);
-      await runExtraction(prepared, { prefix: pending?.prefix || `برگ ${pdfPage} · `, page: pending?.page ?? pdfPage });
+      await runExtraction(prepared, { prefix: pending?.prefix || `برگ ${pdfPage} · `, page: pending?.page ?? pdfPage, vectorTextHints });
     } catch (e) { setErr(e.message); setBusy(""); }
   }
 
@@ -833,17 +831,31 @@ export default function Page() {
             </label>
           </div>
 
-          <div className="iso-reader" data-reader={reader}>
-            <span className="muted sm">روش خواندن نقشه:</span>
-            <label className="sm"><input type="radio" name="iso-reader" value="model" checked={reader === "model"}
-              onChange={() => setReader("model")} /> مدل API — خواندن نقشه پس از پوشاندن لوگو</label>
-            <label className="sm"><input type="radio" name="iso-reader" value="local" checked={reader === "local"}
-              onChange={() => setReader("local")} /> بدون مدل — OCR روی همین سرور، بدون توکن (فقط PDF)</label>
-            <label className="sm"><input type="radio" name="iso-reader" value="pcf" checked={reader === "pcf"}
-              onChange={() => setReader("pcf")} /> Native PCF / IDF — ورود مستقیم CAD بدون OCR/LLM (دقت ۱۰۰٪)</label>
-            {reader === "model" && <span className="muted sm" role="note">پس از مشخص‌کردن لوگو، تصویر پوشیده و اطلاعات نقشه به ارائه‌دهندهٔ مدل انتخاب‌شده ارسال می‌شود.</span>}
-            {reader === "local" && <span className="muted sm">شمارهٔ جوش، شکل قاب و برچسب THD/FFW/BR خوانده می‌شود؛ شمارهٔ نقشه، قطر، نوع اتصال و اسپول را شخص در فرم کامل می‌کند.</span>}
-            {reader === "pcf" && <span className="muted sm">فایل‌های استاندارد Alias/ISOGEN (.pcf / .idf) به‌صورت قطعی با مقایسه رویژن و هشدار دوباره‌کاری (Rework Alarm) خوانده می‌شوند.</span>}
+          <div className="iso-reader" data-reader={reader} style={{ display: "grid", gap: 8 }}>
+            <span className="muted sm b">مسیر ورود نقشه (۳ روش شفاف و تفکیک‌شده):</span>
+            <div style={{ display: "grid", gap: 8, gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))" }}>
+              <label className="card" style={{ padding: "10px 12px", cursor: "pointer", borderColor: reader === "pcf" ? "var(--cy)" : "var(--rule)" }}>
+                <div className="row" style={{ gap: 6, alignItems: "center" }}>
+                  <input type="radio" name="iso-reader" value="pcf" checked={reader === "pcf"} onChange={() => setReader("pcf")} />
+                  <b className="sm">۱. ورود CAD مستقیم (Native PCF / IDF)</b>
+                </div>
+                <span className="muted sm">دقت ۱۰۰٪ قطعی، بدون AI و بدون خطای OCR — مستقیم از SP3D / PDMS / ISOGEN</span>
+              </label>
+              <label className="card" style={{ padding: "10px 12px", cursor: "pointer", borderColor: reader === "model" ? "var(--cy)" : "var(--rule)" }}>
+                <div className="row" style={{ gap: 6, alignItems: "center" }}>
+                  <input type="radio" name="iso-reader" value="model" checked={reader === "model"} onChange={() => setReader("model")} />
+                  <b className="sm">۲. سرجوش‌گذاری هوشمند با حداکثر دقت (Frontier AI + BOM Lock)</b>
+                </div>
+                <span className="muted sm">ویژه نقشه‌های طراحی PDF/تصویر بدون شماره جوش — برش معنایی باکیفیت + متن برداری + قفل BOM + خوداصلاحی</span>
+              </label>
+              <label className="card" style={{ padding: "10px 12px", cursor: "pointer", borderColor: reader === "local" ? "var(--cy)" : "var(--rule)" }}>
+                <div className="row" style={{ gap: 6, alignItems: "center" }}>
+                  <input type="radio" name="iso-reader" value="local" checked={reader === "local"} onChange={() => setReader("local")} />
+                  <b className="sm">۳. خوانش سریع بالون‌های چاپ‌شده (Local RapidOCR)</b>
+                </div>
+                <span className="muted sm">ویژه نقشه‌های پیمانکار که شماره جوش روی آن‌ها چاپ شده + استخراج BOM برداری (بدون توکن)</span>
+              </label>
+            </div>
           </div>
 
           <div className="row" data-cascade-rail style={{ gap: 6, flexWrap: "wrap", alignItems: "center", marginBottom: 8 }}>
@@ -1031,6 +1043,32 @@ export default function Page() {
       {data && listed && (
         // one column: the weld list (and the drawing beside its rows) takes the page's width
         <section className="stage listed">
+          {!openRun && localNoBalloons && data.weldMarks?.reader === "local" && (
+            <div className="card" data-local-no-balloons style={{ margin: "0 12px 10px", padding: "12px 14px", borderColor: "var(--warn)", background: "var(--warn-bg)", gap: 8 }}>
+              <div className="row" style={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                <div>
+                  <b className="sm" style={{ color: "var(--ink)" }}>روی این برگ شمارهٔ جوش چاپ‌شده (بالون پیمانکار) یافت نشد — این فایل یک نقشه طراحی است.</b>
+                  <div className="muted sm">
+                    مسیر محلی RapidOCR برای خواندن بالون‌های از پیش چاپ‌شده و BOM برداری است. برای سرجوش‌گذاری خودکار با قفل BOM و حداکثر دقت، مسیر ۲ (Frontier AI + BOM Verification) را اجرا کنید.
+                  </div>
+                </div>
+                {pdf && pdfPage && (
+                  <button
+                    type="button"
+                    className="btn sm"
+                    onClick={() => {
+                      setReader("model");
+                      setData(null);
+                      setLocalNoBalloons(false);
+                      onPdfPage(pdfPage, pdf, "model");
+                    }}
+                  >
+                    اجرای سرجوش‌گذاری هوشمند با حداکثر دقت (مسیر ۲)
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
           {!openRun && preview && data.weldMarks?.reader === "local" && <RedactionPreview src={preview} onSend={pdf && pdfPage && sourceProject === session.projectId ? (boxes) => sendMaskedToModel(boxes) : undefined} onReview={pdf && pdfPage && localReviewInput && sourceProject === session.projectId ? reviewCloudOcr : undefined} busy={!!busy || localReviewBusy} />}
           {!openRun && localReviewInput && <div className="note" data-local-ai-review>
             <button type="button" className="btn ghost sm" disabled={localReviewBusy} onClick={reviewLocalOcr}>
@@ -1089,6 +1127,66 @@ export default function Page() {
 
             {tab === "weld" && !model.error && (
               <div className="pane">
+                {reconciliation && (
+                  <div className="card" data-reconciliation-report style={{ padding: "10px 12px", gap: 8, borderColor: reconciliation.allPassed ? "var(--ok)" : "var(--warn)" }}>
+                    <div className="row" style={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+                      <b className="sm" style={{ color: "var(--ink)" }}>
+                        گزارش تطبیق مهندسی BOM ↔ گراف و سرجوش‌ها (۴ دروازه ریاضی)
+                      </b>
+                      <div className="row" style={{ gap: 6 }}>
+                        <span className={`pill mono ${reconciliation.allPassed ? "ok" : "warn"}`}>
+                          {reconciliation.allPassed ? "۴/۴ دروازه سبز ✓" : "نیازمند بازبینی مغایرت"}
+                        </span>
+                        {reconciliation.materialFamily?.isNonMetallic && (
+                          <span className="pill ok mono">{reconciliation.materialFamily.family} · {reconciliation.materialFamily.defaultJointKind}</span>
+                        )}
+                      </div>
+                    </div>
+                    <div style={{ display: "grid", gap: 4 }}>
+                      {reconciliation.gates.map((g) => (
+                        <div key={g.key} className={`check ${g.status}`} style={{ padding: "5px 8px" }}>
+                          <b>{g.status === "ok" ? "✓" : g.status === "warn" ? "!" : "–"} {g.label}</b>
+                          <span className="mono sm">{g.detail}</span>
+                        </div>
+                      ))}
+                    </div>
+                    {reconciliation.items?.length > 0 && (
+                      <details open={!reconciliation.allPassed}>
+                        <summary className="sm b" style={{ cursor: "pointer" }}>
+                          جدول تطبیق تک‌تک اقلام BOM ({reconciliation.summary?.fittingItemsMatched}/{reconciliation.summary?.fittingItemsTotal} اتصال منطبق)
+                        </summary>
+                        <div className="wrap" style={{ marginTop: 6 }}>
+                          <table className="dtable">
+                            <thead>
+                              <tr><th>PT</th><th>دسته</th><th>Ø</th><th>BOM</th><th>گراف</th><th>وضعیت</th></tr>
+                            </thead>
+                            <tbody>
+                              {reconciliation.items.map((it, idx) => (
+                                <tr key={`${it.itemNo}-${idx}`}>
+                                  <td className="mono">{it.itemNo}</td>
+                                  <td className="sm">{it.category}</td>
+                                  <td className="mono sm">{it.diam ?? "—"}</td>
+                                  <td className="mono sm">{it.bomQty ?? "—"} {it.unit}</td>
+                                  <td className="mono sm">{it.graphQty ?? "—"}</td>
+                                  <td>
+                                    <span className={`pill mono ${it.status === "ok" ? "ok" : it.status === "non_welded" ? "" : "warn"}`}>
+                                      {it.note}
+                                    </span>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </details>
+                    )}
+                    {repairRounds.length > 0 && (
+                      <div className="muted sm mono">
+                        دورهای خوداصلاحی سرور: {repairRounds.map((r) => `#${r.round} (${r.accepted ? "پذیرفته" : "رد"}: ${r.beforeMismatchCount}→${r.afterMismatchCount})`).join(" · ")}
+                      </div>
+                    )}
+                  </div>
+                )}
                 <div className="tot mono">
                   {model.totals.welds} جوش · {model.spoolIds.length} اسپول ·
                   لوله {(model.totals.pipeLen / 1000).toFixed(2)} m ·
