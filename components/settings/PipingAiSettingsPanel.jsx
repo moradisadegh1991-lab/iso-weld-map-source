@@ -196,8 +196,8 @@ export default function PipingAiSettingsPanel({ projectId: propProjectId = null,
                       ...form,
                       quality_profile: qp,
                       ...(qp === "MAX_ACCURACY"
-                        ? { vision_detail: "high", max_output_tokens: Math.max(8192, Number(form.max_output_tokens) || 8192), reasoning_effort: "medium", auto_repair_rounds: Math.max(2, Number(form.auto_repair_rounds) || 2), redact_logo_only: true }
-                        : { vision_detail: "auto", reasoning_effort: "low" }),
+                        ? { vision_detail: "high", max_output_tokens: Math.max(8192, Number(form.max_output_tokens) || 8192), request_timeout_sec: Math.max(240, Number(form.request_timeout_sec) || 240), reasoning_effort: "medium", auto_repair_rounds: Math.max(2, Number(form.auto_repair_rounds) || 2), redact_logo_only: true }
+                        : { vision_detail: "auto", request_timeout_sec: 90, reasoning_effort: "low" }),
                     });
                   }}
                 >
@@ -225,6 +225,10 @@ export default function PipingAiSettingsPanel({ projectId: propProjectId = null,
               <div className="field">
                 <label>{t("w4.set.maxTokens")}</label>
                 <input type="number" min="2048" max="32768" step="1024" disabled={!editable} value={form.max_output_tokens ?? 8192} onChange={(e) => setForm({ ...form, max_output_tokens: Number(e.target.value) })} />
+              </div>
+              <div className="field">
+                <label>{t("w4.set.reqTimeout")}</label>
+                <input type="number" dir="ltr" min="30" max="600" step="10" disabled={!editable} value={form.request_timeout_sec ?? (form.quality_profile === "MAX_ACCURACY" ? 240 : 90)} onChange={(e) => setForm({ ...form, request_timeout_sec: Number(e.target.value) })} />
               </div>
               <div className="field">
                 <label>{t("w4.set.autoRepair")}</label>

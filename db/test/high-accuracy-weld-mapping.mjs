@@ -42,15 +42,16 @@ const proj = await projects.createProject(db, { code: "P0ACC", name: "High-Accur
 const projectId = proj.id;
 
 test("1. Semantic High-Res Cropping replaces blind 3x3 with purposeful Drawing, BOM, and Title Block zones + Vector BOM extraction", () => {
-  // Wide 300-DPI landscape A3 (4959x3505) -> FULL + 2 overlapping DRAWING halves (25%+ overlap) + BOM + TITLE BLOCK = 5 crisp crops (NOT 10 blind 3x3 tiles!)
+  // Wide 300-DPI landscape A3 (4959x3505) -> FULL + 2 overlapping DRAWING halves + BOM + UPPER-RIGHT BOM ZOOM + 2 BOTTOM TITLE halves = 7 crisp crops (NOT blind 3x3!)
   const wide = computeSemanticCropDefs(4959, 3505);
-  equal(wide.length, 5);
+  equal(wide.length, 7);
   const drawCrops = wide.filter((c) => c.zone === "drawing");
   equal(drawCrops.length, 2, "Wide sheet splits drawing into at most 2 overlapping halves");
   const overlapWidth = (drawCrops[0].x + drawCrops[0].w) - drawCrops[1].x;
   assert(overlapWidth >= 0.15, `Drawing halves must overlap generously, got ${(overlapWidth * 100).toFixed(1)}%`);
-  assert(wide.some((c) => c.zone === "bom" && c.x >= 0.60), "Dedicated BOM column crop present");
-  assert(wide.some((c) => c.zone === "title" && c.y >= 0.65), "Dedicated Title Block + Notes crop present");
+  assert(wide.some((c) => c.zone === "bom" && Math.abs(c.x - 0.58) < 0.001 && c.x + c.w >= 0.99), "Dedicated BOM column crop (58%..100%) present");
+  assert(wide.some((c) => c.zone === "bom" && Math.abs(c.x - 0.62) < 0.001 && c.h <= 0.46), "Dedicated upper-right BOM zoom crop present");
+  assert(wide.filter((c) => c.zone === "title" && Math.abs(c.y - 0.76) < 0.001).length === 2, "Wide A3 Title Block splits full bottom strip into 2 overlapping halves");
 
   // Standard landscape sheet (2400x1700) -> 4 crops (FULL + single DRAWING + BOM + TITLE)
   const std = computeSemanticCropDefs(2400, 1700);
@@ -185,8 +186,12 @@ test("2. 3-Stage BOM-Locked Pipeline catches missing BOM fitting in Stage 2 and 
     equal(body.reconciliation.allPassed, true, `All 4 reconciliation gates must pass after auto-repair: ${JSON.stringify(body.reconciliation.gates)}`);
     equal(body.data.nodes.length, 3);
     equal(body.reconciliation.summary.weldCount, 4, "2 tie-ins + 2 elbow welds = 4 exact welds");
-    assert(seenRequests[0].max_tokens >= 8192, "Output token ceiling must be >= 8192 in MAX_ACCURACY");
-    equal(seenRequests[0].reasoning_effort, "medium", "MAX_ACCURACY uses reasoning_effort: medium");
+    equal(seenRequests[0].max_tokens, 4096, "Stage 1 BOM uses fast 4096 token budget");
+    equal(seenRequests[0].reasoning_effort, "low", "Stage 1 BOM uses fast low reasoning_effort");
+    assert(seenRequests[1].max_tokens >= 8192, "Stage 2 Geometry output token ceiling must be >= 8192 in MAX_ACCURACY");
+    equal(seenRequests[1].reasoning_effort, "medium", "Stage 2 Geometry uses reasoning_effort: medium");
+    assert(seenRequests[2].max_tokens >= 8192, "Stage 3 Repair output token ceiling must be >= 8192 in MAX_ACCURACY");
+    equal(seenRequests[2].reasoning_effort, "medium", "Stage 3 Repair uses reasoning_effort: medium");
   } finally {
     globalThis.fetch = savedFetch;
   }
